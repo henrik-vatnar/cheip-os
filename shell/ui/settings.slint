@@ -20,6 +20,7 @@ component GroupItem inherits Rectangle {
 
 // Voce del menu principale con icona colorata
 component MainRow inherits GroupItem {
+    cache-rendering-hint: true;
     in property <string> icon;
     in property <string> label;
     in property <string> detail;

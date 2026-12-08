@@ -21,6 +21,9 @@ mod tests;
 
 pub trait FullscreenRenderer {
     fn as_core_renderer(&self) -> &dyn i_slint_core::renderer::Renderer;
+    fn snapshot_at_size(&self, _size: PhysicalWindowSize) -> Option<Snapshot> {
+        None
+    }
     fn render_and_present(&self, rotation: RenderingRotation)
     -> Result<DrawOutcome, PlatformError>;
     /// Puts a frame that [`Self::render_and_present`] left pending on the screen.
@@ -29,6 +32,18 @@ pub trait FullscreenRenderer {
         Ok(())
     }
     fn size(&self) -> PhysicalWindowSize;
+}
+
+pub type Snapshot = Result<
+    i_slint_core::graphics::SharedPixelBuffer<i_slint_core::graphics::Rgba8Pixel>,
+    PlatformError,
+>;
+
+pub fn snapshot_at_size(window: &i_slint_core::api::Window, size: PhysicalWindowSize) -> Option<Snapshot> {
+    let adapter = i_slint_core::window::WindowInner::from_pub(window).window_adapter();
+    let internal = adapter.internal(i_slint_core::InternalToken)?;
+    let fullscreen = (internal as &dyn std::any::Any).downcast_ref::<FullscreenWindowAdapter>()?;
+    fullscreen.renderer.snapshot_at_size(size)
 }
 
 pub struct FullscreenWindowAdapter {

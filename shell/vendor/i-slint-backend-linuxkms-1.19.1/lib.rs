@@ -7,6 +7,8 @@
 
 #[cfg(target_os = "linux")]
 mod fullscreenwindowadapter;
+#[cfg(target_os = "linux")]
+pub use fullscreenwindowadapter::snapshot_at_size;
 
 #[cfg(target_os = "linux")]
 use std::os::fd::OwnedFd;
@@ -67,6 +69,20 @@ mod display;
 #[cfg(target_os = "linux")]
 pub use display::set_runtime_rotation;
 pub use display::{frame_rate, hold_full_rate, note_input, panel_refresh_hz, set_frame_rate};
+
+/// Mark a UI-thread phase on the same clock as DRM events during a lab trace.
+/// The trace instance may be started and stopped while the UI is running.
+#[cfg(target_os = "linux")]
+pub fn trace_frame_phase(phase: &str) {
+    use std::io::Write;
+    static MARKER: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+    let marker = MARKER.get_or_init(|| std::env::var_os("CHEIP_FRAME_TRACE_MARKER"));
+    if let Some(path) = marker {
+        if let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(path) {
+            let _ = file.write_all(phase.as_bytes());
+        }
+    }
+}
 #[cfg(target_os = "linux")]
 pub use calloop_backend::{set_clipboard_hook, set_touch_hook};
 

@@ -96,5 +96,6 @@ panic = "unwind"
 # Cheip OS: linuxkms with double-buffered dumb buffers (partial redraws on the phone)
 [patch.crates-io]
 i-slint-backend-linuxkms = { path = "vendor/i-slint-backend-linuxkms-1.19.1" }
+i-slint-renderer-femtovg = { path = "vendor/i-slint-renderer-femtovg-1.19.1" }
 i-slint-renderer-skia = { path = "vendor/i-slint-renderer-skia-1.19.1" }
 smithay = { path = "vendor/smithay-0.7.0" }

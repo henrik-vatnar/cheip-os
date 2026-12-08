@@ -261,6 +261,7 @@ library!(gbm, "libgbm.so.1", gbm_sys, {
         flags: u32,
     ) -> *mut gbm_surface;
     fn gbm_surface_destroy(surface: *mut gbm_surface);
+    fn gbm_surface_has_free_buffers(surface: *mut gbm_surface) -> c_int;
     fn gbm_surface_lock_front_buffer(surface: *mut gbm_surface) -> *mut gbm_bo;
     fn gbm_surface_release_buffer(surface: *mut gbm_surface, bo: *mut gbm_bo);
 });

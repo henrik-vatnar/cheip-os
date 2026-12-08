@@ -2060,16 +2060,31 @@ thread_local! {
     static SHOTS: RefCell<std::collections::HashMap<String, slint::Image>> = RefCell::new(Default::default());
 }
 
-/// Picture of the app on screen, a third of the size (240 x 427): one
-/// offscreen render and a read back, taken while the app is still full screen
+/// Picture of the app on screen at one third of the window dimensions.
 fn capture_app(ui: &AppWindow) {
     let g = ui.global::<Shell>();
     if !g.get_app_open() {
         return;
     }
     let id = g.get_app_id().to_string();
+    let size = ui.window().size();
+    if size.width < 3 || size.height < 3 {
+        return;
+    }
     ui.global::<Shell>().set_capturing(true);
-    let buf = ui.window().take_snapshot();
+    #[cfg(feature = "device")]
+    i_slint_backend_linuxkms::trace_frame_phase("snapshot_begin");
+    #[cfg(feature = "device")]
+    let small = i_slint_backend_linuxkms::snapshot_at_size(
+        ui.window(),
+        slint::PhysicalSize::new(size.width / 3, size.height / 3),
+    ).and_then(Result::ok);
+    #[cfg(not(feature = "device"))]
+    let small = None;
+    let is_thumbnail = small.is_some();
+    let buf = small.map(Ok).unwrap_or_else(|| ui.window().take_snapshot());
+    #[cfg(feature = "device")]
+    i_slint_backend_linuxkms::trace_frame_phase("snapshot_read_end");
     ui.global::<Shell>().set_capturing(false);
     let buf = match buf {
         Ok(b) => b,
@@ -2082,24 +2097,19 @@ fn capture_app(ui: &AppWindow) {
             return;
         }
     };
-    let (w, h) = (buf.width() as usize, buf.height() as usize);
-    if w < 3 || h < 3 {
-        return;
-    }
-    let (tw, th) = (w / 3, h / 3);
-    let src = buf.as_slice();
-    let mut out = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(tw as u32, th as u32);
-    let dst = out.make_mut_slice();
-    for y in 0..th {
-        for x in 0..tw {
-            // average of a 2x2 block inside each 3x3 cell: smooth enough, cheap
-            let (sx, sy) = (x * 3, y * 3);
-            let p = |dx: usize, dy: usize| src[(sy + dy) * w + sx + dx];
-            let (a, b, c, d) = (p(0, 0), p(1, 0), p(0, 1), p(1, 1));
-            let avg = |f: fn(&slint::Rgba8Pixel) -> u8| ((f(&a) as u16 + f(&b) as u16 + f(&c) as u16 + f(&d) as u16) / 4) as u8;
-            dst[y * tw + x] = slint::Rgba8Pixel { r: avg(|p| p.r), g: avg(|p| p.g), b: avg(|p| p.b), a: 255 };
+    let out = if is_thumbnail {
+        let mut buf = buf;
+        for pixel in buf.make_mut_slice() {
+            pixel.a = 255;
         }
-    }
+        buf
+    } else {
+        let Some(out) = resize_app_snapshot(&buf) else { return };
+        out
+    };
+    let (tw, th) = (out.width() as usize, out.height() as usize);
+    #[cfg(feature = "device")]
+    i_slint_backend_linuxkms::trace_frame_phase("snapshot_resize_end");
     // a black read back (the GPU gave nothing, or an outside app drawn by
     // the compositor): no picture, the card shows the app's icon instead
     let lit = out.as_slice().iter().step_by(7).filter(|p| p.r as u16 + p.g as u16 + p.b as u16 > 30).count();
@@ -2115,7 +2125,7 @@ fn capture_app(ui: &AppWindow) {
         });
         thread_local! { static SHOT_LOGS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
         if SHOT_LOGS.with(|c| { let n = c.get(); c.set(n + 1); n < 5 }) {
-            eprintln!("recents: picture of {id} {w}x{h}, lit {}%", lit * 7 * 100 / (tw * th).max(1));
+            eprintln!("recents: picture of {id} {tw}x{th}, thumbnail readback={is_thumbnail}, lit {}%", lit * 7 * 100 / (tw * th).max(1));
         }
     }
     if lit * 7 < tw * th / 50 {
@@ -2127,6 +2137,30 @@ fn capture_app(ui: &AppWindow) {
     g.set_app_shot(img.clone());
     g.set_has_app_shot(true);
     SHOTS.with(|m| m.borrow_mut().insert(id, img));
+}
+
+fn resize_app_snapshot(buf: &slint::SharedPixelBuffer<slint::Rgba8Pixel>) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
+    let (w, h) = (buf.width() as usize, buf.height() as usize);
+    if w < 3 || h < 3 {
+        return None;
+    }
+    let (tw, th) = (w / 3, h / 3);
+    let mut out = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(tw as u32, th as u32);
+    // Average the same 2x2 samples in each 3x3 cell, including when the
+    // physical window width or height isn't divisible by three.
+    let avg = |a: u8, b: u8, c: u8, d: u8| ((a as u16 + b as u16 + c as u16 + d as u16) / 4) as u8;
+    for (rows, dst) in buf.as_slice().chunks_exact(w * 3).zip(out.make_mut_slice().chunks_exact_mut(tw)) {
+        let (top, rest) = rows.split_at(w);
+        for ((ab, cd), pixel) in top.chunks_exact(3).zip(rest[..w].chunks_exact(3)).zip(dst) {
+            *pixel = slint::Rgba8Pixel {
+                r: avg(ab[0].r, ab[1].r, cd[0].r, cd[1].r),
+                g: avg(ab[0].g, ab[1].g, cd[0].g, cd[1].g),
+                b: avg(ab[0].b, ab[1].b, cd[0].b, cd[1].b),
+                a: 255,
+            };
+        }
+    }
+    Some(out)
 }
 
 pub fn push_recents(ui: &AppWindow, st: &State) {

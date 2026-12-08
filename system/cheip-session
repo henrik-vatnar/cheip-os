@@ -48,6 +48,18 @@ for v in 3.0 4.0; do
 	fi
 done
 
+# The Pixel 2 uses the DRM driver for both scanout and rendering. The
+# Lumia-specific MDP backends program a different display controller.
+dt=/sys/firmware/devicetree/base/compatible
+if [ -r "$dt" ] && tr '\000' '\n' < "$dt" | grep -Fxq google,walleye; then
+	export SLINT_SCALE_FACTOR="${SLINT_SCALE_FACTOR:-3}"
+	if [ -z "$SLINT_BACKEND" ] && [ ! -e /var/lib/cheip/gpu-ui-off ] && [ -e /dev/dri/renderD128 ]; then
+		export SLINT_BACKEND=linuxkms-femtovg
+	fi
+	if [ "$SLINT_BACKEND" = linuxkms-femtovg ]; then
+		export CHEIP_WL_DMABUF_V4="${CHEIP_WL_DMABUF_V4:-all}"
+	fi
+fi
 if [ -z "$SLINT_BACKEND" ]; then
 	if [ ! -e /var/lib/cheip/gpu-ui-off ] && [ -e /dev/dri/renderD128 ]; then
 		# GPU (Adreno 305B) straight to the display pipe, see mdpdisplay.rs

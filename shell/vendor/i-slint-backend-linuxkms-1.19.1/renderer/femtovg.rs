@@ -28,7 +28,6 @@ pub struct FemtoVGRendererAdapter {
 struct GlContextWrapper {
     glutin_context: glutin::context::PossiblyCurrentContext,
     glutin_surface: glutin::surface::Surface<glutin::surface::WindowSurface>,
-    gbm_display: Rc<GbmDisplay>,
 }
 
 impl GlContextWrapper {
@@ -111,7 +110,6 @@ impl GlContextWrapper {
         Ok(Self {
             glutin_context: context,
             glutin_surface: surface,
-            gbm_display: gbm_display.clone(),
         })
     }
 }
@@ -129,14 +127,13 @@ unsafe impl i_slint_renderer_femtovg::opengl::OpenGLInterface for GlContextWrapp
     }
 
     fn swap_buffers(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        // Make sure the in-flight font-buffer from the previous swap_buffers call has been
-        // posted to the screen.
-        self.gbm_display.drm_output.wait_for_page_flip();
+        crate::trace_frame_phase("egl_swap_begin");
         self.glutin_surface.swap_buffers(&self.glutin_context).map_err(
             |glutin_error| -> PlatformError {
                 format!("FemtoVG: Error swapping buffers: {glutin_error}").into()
             },
         )?;
+        crate::trace_frame_phase("egl_swap_end");
         Ok(())
     }
 
@@ -181,6 +178,10 @@ impl FemtoVGRendererAdapter {
 }
 
 impl crate::fullscreenwindowadapter::FullscreenRenderer for FemtoVGRendererAdapter {
+    fn snapshot_at_size(&self, size: i_slint_core::api::PhysicalSize) -> Option<crate::fullscreenwindowadapter::Snapshot> {
+        Some(self.renderer.take_snapshot_at_size(size))
+    }
+
     fn as_core_renderer(&self) -> &dyn i_slint_core::renderer::Renderer {
         &self.renderer
     }
@@ -189,14 +190,26 @@ impl crate::fullscreenwindowadapter::FullscreenRenderer for FemtoVGRendererAdapt
         &self,
         rotation: RenderingRotation,
     ) -> Result<DrawOutcome, PlatformError> {
+        // A double-buffered surface can run out of rendering buffers while
+        // KMS owns the scanout and pending buffers. With a spare, submit GPU
+        // work before waiting for KMS so the two can progress together.
+        if !self.gbm_display.has_free_buffers() {
+            crate::trace_frame_phase("buffer_wait_begin");
+            self.gbm_display.drm_output.wait_for_page_flip();
+        }
+        crate::trace_frame_phase("render_begin");
         let outcome = self.renderer.render_transformed(
             rotation.degrees(),
             rotation.translation_after_rotation(self.size),
             self.size,
         )?;
         if matches!(outcome, DrawOutcome::Success) {
+            crate::trace_frame_phase("flip_wait_begin");
+            self.gbm_display.drm_output.wait_for_page_flip();
+            crate::trace_frame_phase("gbm_present_begin");
             self.gbm_display.present()?;
         }
+        crate::trace_frame_phase("render_end");
         Ok(outcome)
     }
     fn size(&self) -> i_slint_core::api::PhysicalSize {

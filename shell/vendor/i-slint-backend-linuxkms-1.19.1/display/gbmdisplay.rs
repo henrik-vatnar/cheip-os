@@ -44,6 +44,10 @@ impl GbmDisplay {
         })
     }
 
+    pub fn has_free_buffers(&self) -> bool {
+        self.gbm_surface.has_free_buffers()
+    }
+
     pub fn config_template_builder(&self) -> glutin::config::ConfigTemplateBuilder {
         let mut config_template_builder = glutin::config::ConfigTemplateBuilder::new();
 

@@ -57,5 +57,23 @@ fn main() -> Result<(), slint::PlatformError> {
     cheip_shell::keys::listen(|k| {
         let _ = slint::invoke_from_event_loop(move || controller::on_key(k));
     });
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    if let Ok(value) = std::env::var("CHEIP_UI_CPU_MASK") {
+        match u64::from_str_radix(value.trim_start_matches("0x"), 16) {
+            Ok(mask) if mask != 0 => unsafe {
+                let mut cpus: libc::cpu_set_t = std::mem::zeroed();
+                for cpu in 0..u64::BITS {
+                    if mask & (1u64 << cpu) != 0 {
+                        libc::CPU_SET(cpu as usize, &mut cpus);
+                    }
+                }
+                // pid 0 selects this thread. Existing renderer and input workers keep their masks.
+                if libc::sched_setaffinity(0, std::mem::size_of_val(&cpus), &cpus) != 0 {
+                    eprintln!("cheip-shell: UI affinity: {}", std::io::Error::last_os_error());
+                }
+            },
+            _ => eprintln!("cheip-shell: invalid CHEIP_UI_CPU_MASK: {value}"),
+        }
+    }
     ui.run()
 }

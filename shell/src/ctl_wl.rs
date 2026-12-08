@@ -275,14 +275,25 @@ static WAITING: Waiting = Waiting(std::sync::Mutex::new(None));
 
 pub fn start(ui: &AppWindow) {
     let weak = ui.as_weak();
-    let h = wl::start(move |ev| {
+    let on_event_from_compositor = move |ev| {
         let weak = weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
                 on_event(&ui, ev);
             }
         });
-    });
+    };
+    let backend = std::env::var("SLINT_BACKEND").unwrap_or_default();
+    let size = ui.window().size();
+    let h = if backend.starts_with("linuxkms") && size.width > 0 && size.height > 0 {
+        // The fullscreen adapter applies SLINT_SCALE_FACTOR when shown,
+        // after this compositor starts. wl_output needs an integer scale.
+        let scale = std::env::var("SLINT_SCALE_FACTOR").ok().and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0).unwrap_or(ui.window().scale_factor());
+        wl::start_with_output((size.width as i32, size.height as i32), scale.ceil().max(1.0) as i32, on_event_from_compositor)
+    } else {
+        wl::start(on_event_from_compositor)
+    };
     match &h {
         Some(h) => eprintln!("wayland: apps connect to {}", h.socket),
         None => eprintln!("wayland: compositor not started"),
@@ -290,7 +301,8 @@ pub fn start(ui: &AppWindow) {
     // GPU import of app pictures (dmabuf zero copy, kept textures for shared
     // memory) whenever the shell draws with GL; a failed import turns it off
     // again (ToWl::Gpu(false)) and the CPU path takes over
-    if h.is_some() && std::env::var("CHEIP_RENDERER").map(|r| r == "gpu").unwrap_or(false) && gpu::available() {
+    let gl_renderer = std::env::var("CHEIP_RENDERER").map(|r| r == "gpu").unwrap_or(backend == "linuxkms-femtovg");
+    if h.is_some() && gl_renderer && gpu::available() {
         if let Some(h) = &h {
             let _ = h.tx.send(ToWl::Gpu(true));
             GPU_IMPORT.store(true, Ordering::Relaxed);

@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use smithay::backend::allocator::{dmabuf::Dmabuf, Buffer, Format, Fourcc, Modifier};
+use smithay::backend::renderer::utils::Buffer as WaylandBuffer;
 use smithay::delegate_compositor;
 use smithay::delegate_dmabuf;
 use smithay::delegate_text_input_manager;
@@ -67,7 +68,7 @@ use smithay::wayland::socket::ListeningSocketSource;
 /// The shell imports app buffers as GPU textures (set by ToWl::Gpu)
 static GPU: AtomicBool = AtomicBool::new(false);
 
-/// Logical size of the screen (the shell's 360x640 points at scale 2)
+/// Default for the standalone compositor (360×640 points at scale 2).
 pub const SCALE: i32 = 2;
 
 /// One surface of a window on the GPU path, in window points
@@ -147,7 +148,9 @@ pub struct Handle {
 
 /// The surface's current GPU buffer, kept (not released) while on screen
 struct SurfaceDma {
-    buf: wl_buffer::WlBuffer,
+    // The committed surface and each imported texture share responsibility
+    // for the buffer. Smithay releases it when the last reference goes away.
+    buf: WaylandBuffer,
     dma: Dmabuf,
     fresh: bool,
     scale: i32,
@@ -283,7 +286,7 @@ struct State {
     touch_focus: HashMap<i32, (WlSurface, Point<f64, Logical>)>,
     /// textures from app buffers in the shell (zero copy)
     gpu: bool,
-    held: HashMap<u64, wl_buffer::WlBuffer>,
+    held: HashMap<u64, WaylandBuffer>,
     next_token: u64,
     _text_input: TextInputManagerState,
     _viewporter: ViewporterState,
@@ -338,7 +341,8 @@ impl CompositorHandler for State {
             // damage piles up from commit to commit until it is taken: taken
             // here every time (it grew without end before)
             let damage: Vec<Damage> = attrs.damage.drain(..).collect();
-            if let Some(BufferAssignment::NewBuffer(buf)) = attrs.buffer.take() {
+            let assignment = attrs.buffer.take();
+            if let Some(BufferAssignment::NewBuffer(buf)) = assignment {
                 let px = states.data_map.get_or_insert_threadsafe(|| Mutex::new(SurfacePixels::default()));
                 let mut px = px.lock().unwrap();
                 if let Ok(dma) = get_dmabuf(&buf) {
@@ -346,23 +350,17 @@ impl CompositorHandler for State {
                         // zero copy: the shell samples the buffer itself
                         let slot = states.data_map.get_or_insert_threadsafe(|| Mutex::new(None::<SurfaceDma>));
                         let mut slot = slot.lock().unwrap();
-                        if let Some(old) = slot.take() {
-                            if old.fresh {
-                                old.buf.release();
-                            }
-                        }
-                        *slot = Some(SurfaceDma { buf: buf.clone(), dma: dma.clone(), fresh: true, scale });
+                        let committed = slot.as_ref().filter(|old| old.buf == buf)
+                            .map(|old| old.buf.clone())
+                            .unwrap_or_else(|| WaylandBuffer::with_implicit(buf.clone()));
+                        *slot = Some(SurfaceDma { buf: committed, dma: dma.clone(), fresh: true, scale });
                         px.w = 0;
                         return;
                     }
                     copy_dmabuf(dma, &mut px, scale);
                 }
                 if let Some(slot) = states.data_map.get::<Mutex<Option<SurfaceDma>>>() {
-                    if let Some(old) = slot.lock().unwrap().take() {
-                        if old.fresh {
-                            old.buf.release();
-                        }
-                    }
+                    slot.lock().unwrap().take();
                 }
                 let gpu = GPU.load(Ordering::Relaxed);
                 let _ = with_buffer_contents(&buf, |ptr, len, d| {
@@ -414,7 +412,10 @@ impl CompositorHandler for State {
                     px.version += 1;
                 });
                 buf.release();
-            } else if let Some(BufferAssignment::Removed) = attrs.buffer.take() {
+            } else if let Some(BufferAssignment::Removed) = assignment {
+                if let Some(slot) = states.data_map.get::<Mutex<Option<SurfaceDma>>>() {
+                    slot.lock().unwrap().take();
+                }
                 if let Some(px) = states.data_map.get::<Mutex<SurfacePixels>>() {
                     let mut px = px.lock().unwrap();
                     px.w = 0;
@@ -451,6 +452,10 @@ impl CompositorHandler for State {
         }
     }
 }
+
+/// An xdg popup which requested the seat (e.g. a menu rather than GTK's
+/// insertion handle). Stored on the surface so it vanishes with the popup.
+struct GrabbingPopup;
 
 impl XdgShellHandler for State {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
@@ -562,7 +567,9 @@ impl XdgShellHandler for State {
             }
         }
     }
-    fn grab(&mut self, _: PopupSurface, _: wl_seat::WlSeat, _: Serial) {}
+    fn grab(&mut self, surface: PopupSurface, _: wl_seat::WlSeat, _: Serial) {
+        with_states(surface.wl_surface(), |s| s.data_map.insert_if_missing(|| GrabbingPopup));
+    }
     fn reposition_request(&mut self, surface: PopupSurface, positioner: PositionerState, token: u32) {
         let g = self.popup_geometry(&surface, &positioner);
         surface.with_pending_state(|s| s.geometry = g);
@@ -776,7 +783,7 @@ fn debug_tree(surface: &WlSurface, off: Point<i32, Logical>) {
 }
 
 /// Draw a surface tree into `out` (RGBA, ow x oh pixels) at `at` (points)
-fn paint_tree(surface: &WlSurface, at: Point<i32, Logical>, out: &mut [u8], ow: i32, oh: i32) {
+fn paint_tree(surface: &WlSurface, at: Point<i32, Logical>, out: &mut [u8], ow: i32, oh: i32, scale: i32) {
     with_surface_tree_downward(
         surface,
         at,
@@ -820,12 +827,12 @@ fn paint_tree(surface: &WlSurface, at: Point<i32, Logical>, out: &mut [u8], ow: 
                     }
                 }
             };
-            // Buffer pixels to screen pixels: the screen is SCALE pixels per
+            // Buffer pixels to screen pixels: the screen is `scale` pixels per
             // point; the size in points comes from the viewport or the scale
             let (pw, ph) = surface_points(states, px.w, px.h, px.scale);
-            let (dx, dy) = (loc.x * SCALE, loc.y * SCALE);
-            let dw = (pw * SCALE as f32) as i32;
-            let dh = (ph * SCALE as f32) as i32;
+            let (dx, dy) = (loc.x * scale, loc.y * scale);
+            let dw = (pw * scale as f32) as i32;
+            let dh = (ph * scale as f32) as i32;
             let (kx, ky) = (dw.max(1) as f32 / px.w as f32, dh.max(1) as f32 / px.h as f32);
             // One buffer pixel per screen pixel (a browser at scale 2, or with
             // a viewport): whole rows at once, no per-pixel scaling maths
@@ -910,7 +917,8 @@ impl State {
             self.awaiting = Some((id, Instant::now(), sent));
             return;
         }
-        let (ow, oh) = (self.size.0 * SCALE, self.size.1 * SCALE);
+        let scale = self.output.current_scale().integer_scale();
+        let (ow, oh) = (self.size.0 * scale, self.size.1 * scale);
         // drawn straight into the buffer the shell's image takes: no copy on
         // the UI side
         let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(ow as u32, oh as u32);
@@ -919,13 +927,13 @@ impl State {
             debug_tree(w.top.wl_surface(), off);
         }
         let out = buf.make_mut_bytes();
-        paint_tree(w.top.wl_surface(), Point::from((-off.x, -off.y)), out, ow, oh);
+        paint_tree(w.top.wl_surface(), Point::from((-off.x, -off.y)), out, ow, oh, scale);
         for (p, pid) in &self.popups {
             if *pid != id {
                 continue;
             }
             let g = p.with_pending_state(|s| s.geometry);
-            paint_tree(p.wl_surface(), Point::from((g.loc.x - off.x, g.loc.y - off.y)), out, ow, oh);
+            paint_tree(p.wl_surface(), Point::from((g.loc.x - off.x, g.loc.y - off.y)), out, ow, oh, scale);
         }
         self.taken.store(false, Ordering::Release);
         (self.ui)(ToUi::Frame { id, buf });
@@ -977,10 +985,11 @@ impl State {
                     let mut slot = slot.lock().unwrap();
                     if let Some(d) = slot.as_mut() {
                         let size = d.dma.size();
-                        let sc = d.scale.max(1) as f32;
-                        let content = if d.fresh {
-                            d.fresh = false;
+                        // The UI drops its imported textures on hide. A
+                        // static client need not commit again on reopen.
+                        let content = if d.fresh || !self.last_layout.iter().any(|l| l.0 == key) {
                             let fd = d.dma.handles().next().and_then(|f| f.try_clone_to_owned().ok())?;
+                            d.fresh = false;
                             let fmt = d.dma.format();
                             Some((
                                 LayerContent::Dma {
@@ -998,7 +1007,6 @@ impl State {
                         } else {
                             Some((LayerContent::Keep, None))
                         }?;
-                        let _ = sc;
                         let (pw, ph) = surface_points(st, size.w, size.h, d.scale);
                         return Some((pw, ph, content));
                     }
@@ -1171,9 +1179,7 @@ impl State {
                 self.taken.store(true, Ordering::Release);
             }
             ToWl::Release(token) => {
-                if let Some(b) = self.held.remove(&token) {
-                    b.release();
-                }
+                self.held.remove(&token);
             }
             ToWl::Show(id) => {
                 self.shown = id;
@@ -1215,9 +1221,12 @@ impl State {
             self.ti_focus = focus;
             self.ti_seen = n;
         }
-        // a menu or a dropdown open: no keyboard over it (GTK keeps the text
-        // field active behind its popovers, and the keyboard covered the list)
-        let want = self.text_active() && self.popups.is_empty();
+        // Menus can keep an underlying text field active. GTK also creates
+        // an ungrabbed popup for the caret when a document is tapped; that
+        // handle must coexist with the keyboard.
+        let want = self.text_active() && !self.popups.iter().any(|(popup, id)| {
+            Some(*id) == self.shown && with_states(popup.wl_surface(), |s| s.data_map.get::<GrabbingPopup>().is_some())
+        });
         if want != self.kb_wanted && std::env::var_os("CHEIP_WL_DEBUG").is_some() {
             eprintln!("text input: active {want}, focused instances {n}");
         }
@@ -1357,10 +1366,11 @@ fn peer_is_browser(stream: &std::os::unix::net::UnixStream) -> bool {
 /// without a copy. Every other app (Linux apps, Waydroid, Firefox) keeps v3
 /// exactly as before: the Adreno has 64 MB of graphics memory in all, and a
 /// GL app nobody tuned for that could starve the shell's own drawing.
-/// CHEIP_WL_DMABUF_V4=0 turns v4 off for the browser too
+/// CHEIP_WL_DMABUF_V4=0 turns v4 off for the browser too. Devices with
+/// enough graphics memory can select `all` to let GTK use their render node.
 fn dmabuf_globals(dh: &smithay::reexports::wayland_server::DisplayHandle, dmabuf: &mut DmabufState, formats: Vec<Format>) -> DmabufGlobal {
-    let v4_ok = std::env::var("CHEIP_WL_DMABUF_V4").map(|v| v != "0").unwrap_or(true);
-    let feedback = if v4_ok {
+    let policy = std::env::var("CHEIP_WL_DMABUF_V4").unwrap_or_default();
+    let feedback = if policy != "0" {
         render_node().and_then(|dev| smithay::wayland::dmabuf::DmabufFeedbackBuilder::new(dev, formats.clone()).build().ok())
     } else {
         None
@@ -1368,6 +1378,9 @@ fn dmabuf_globals(dh: &smithay::reexports::wayland_server::DisplayHandle, dmabuf
     let Some(feedback) = feedback else {
         return dmabuf.create_global::<State>(dh, formats);
     };
+    if policy == "all" {
+        return dmabuf.create_global_with_default_feedback::<State>(dh, &feedback);
+    }
     let v4 = dmabuf.create_global_with_filter_and_default_feedback::<State, _>(dh, &feedback, |c| client_is_browser(c));
     // (the handle is only an id: the global stays as long as the display)
     let _ = dmabuf.create_global_with_filter::<State, _>(dh, formats, |c| !client_is_browser(c));
@@ -1377,6 +1390,10 @@ fn dmabuf_globals(dh: &smithay::reexports::wayland_server::DisplayHandle, dmabuf
 /// Start the compositor thread. `ui` is called on that thread with every
 /// event for the shell (it should hand it over to the UI thread)
 pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
+    start_with_output((720, 1280), SCALE, ui)
+}
+
+pub(crate) fn start_with_output(pixels: (i32, i32), scale: i32, ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
     let (tx, rx) = channel::channel::<ToWl>();
     let taken = Arc::new(AtomicBool::new(true));
     let taken2 = taken.clone();
@@ -1409,8 +1426,8 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
                 "cheip".into(),
                 PhysicalProperties { size: (62, 110).into(), subpixel: Subpixel::Unknown, make: "Cheip".into(), model: "Phone".into() },
             );
-            let mode = Mode { size: (360 * SCALE, 640 * SCALE).into(), refresh: 60_000 };
-            output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Integer(SCALE)), Some((0, 0).into()));
+            let mode = Mode { size: pixels.into(), refresh: 60_000 };
+            output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Integer(scale)), Some((0, 0).into()));
             output.set_preferred(mode);
             let _ = output.create_global::<State>(&dh);
             let mut dmabuf = DmabufState::new();
@@ -1438,7 +1455,7 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
                 popups: Vec::new(),
                 next_id: 0,
                 shown: None,
-                size: (360, 612),
+                size: ((pixels.0 / scale).max(1), (pixels.1 / scale - 28).max(1)),
                 ui: Box::new(ui),
                 taken: taken2,
                 start: Instant::now(),
