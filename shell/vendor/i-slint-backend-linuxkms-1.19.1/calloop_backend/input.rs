@@ -126,7 +126,7 @@ pub struct LibInputHandler<'a> {
     /// identifier is available, so we replay the last known position.
     /// Fixed-capacity to avoid heap allocation — touchscreens rarely report
     /// more than 5 simultaneous contacts.
-    last_touch_positions: [(i32, Option<LogicalPosition>); 5],
+    contacts: [Option<TouchContact>; 5],
     window: &'a RefCell<Option<Rc<FullscreenWindowAdapter>>>,
     keystate: Option<xkb::State>,
     libinput_event_hook: &'a Option<Box<dyn Fn(&::input::Event) -> bool>>,
@@ -149,7 +149,7 @@ impl<'a> LibInputHandler<'a> {
             libinput,
             token: Default::default(),
             mouse_pos: None,
-            last_touch_positions: Default::default(),
+            contacts: Default::default(),
             window,
             keystate: Default::default(),
             libinput_event_hook,
@@ -164,27 +164,34 @@ impl<'a> LibInputHandler<'a> {
     }
 }
 
-fn set_touch_pos(
-    positions: &mut [(i32, Option<LogicalPosition>); 5],
+#[derive(Clone, Copy, Default)]
+struct TouchContact {
     slot: i32,
-    pos: LogicalPosition,
-) {
-    if let Some(entry) = positions.iter_mut().find(|(s, _)| *s == slot) {
-        entry.1 = Some(pos);
-    } else if let Some(entry) = positions.iter_mut().find(|(_, p)| p.is_none()) {
-        *entry = (slot, Some(pos));
+    position: LogicalPosition,
+    last_sample: u64,
+    interval: u64,
+}
+
+impl TouchContact {
+    fn release_time(&self, reported: u64) -> u64 {
+        let gap = reported.saturating_sub(self.last_sample);
+        // S3708AR sometimes reports at ~20 Hz. A lift first seen on the
+        // next scan happened somewhere inside that interval. Use its midpoint
+        // rather than mistaking a whole scan for a stationary hold. If the
+        // finger missed a scan before lifting, keep the reported hold time.
+        if (32_000..=60_000).contains(&self.interval) && gap > 40_000
+            && gap <= self.interval + self.interval / 4
+        {
+            self.last_sample + gap / 2
+        } else {
+            reported
+        }
     }
 }
 
-fn take_touch_pos(
-    positions: &mut [(i32, Option<LogicalPosition>); 5],
-    slot: i32,
-) -> LogicalPosition {
-    positions
-        .iter_mut()
-        .find(|(s, _)| *s == slot)
-        .and_then(|entry| entry.1.take())
-        .unwrap_or_default()
+fn take_contact(contacts: &mut [Option<TouchContact>], slot: i32) -> TouchContact {
+    contacts.iter_mut().find(|c| c.is_some_and(|c| c.slot == slot))
+        .and_then(Option::take).unwrap_or_default()
 }
 
 // Match the wheel step used by the winit backend.
@@ -374,7 +381,11 @@ impl<'a> calloop::EventSource for LibInputHandler<'a> {
                         let pos = LogicalPosition::new(tx, ty);
                         let slot = touch_down_event.slot().unwrap_or(0) as i32;
                         touch_hook(0, slot, tx, ty);
-                        set_touch_pos(&mut self.last_touch_positions, slot, pos);
+                        take_contact(&mut self.contacts, slot);
+                        if let Some(entry) = self.contacts.iter_mut().find(|c| c.is_none()) {
+                            *entry = Some(TouchContact { slot, position: pos,
+                                last_sample: touch_down_event.time_usec(), interval: 0 });
+                        }
                         window.dispatch_event(WindowEvent::internal(InternalEvent::Touch {
                             id: slot,
                             position: logical_point_from_api(pos),
@@ -385,13 +396,18 @@ impl<'a> calloop::EventSource for LibInputHandler<'a> {
                     }
                     input::event::TouchEvent::Up(touch_up_event) => {
                         let slot = touch_up_event.slot().unwrap_or(0) as i32;
-                        let pos = take_touch_pos(&mut self.last_touch_positions, slot);
+                        let contact = take_contact(&mut self.contacts, slot);
+                        let pos = contact.position;
+                        let mut time = touch_up_event.time_usec();
+                        if input::event::EventTrait::device(&touch_up_event).name() == "Synaptics S3708AR" {
+                            time = contact.release_time(time);
+                        }
                         touch_hook(2, slot, pos.x, pos.y);
                         window.dispatch_event(WindowEvent::internal(InternalEvent::Touch {
                             id: slot,
                             position: logical_point_from_api(pos),
                             phase: i_slint_core::input::TouchPhase::Ended,
-                            event_time: Some(input_timestamp(touch_up_event.time_usec())),
+                            event_time: Some(input_timestamp(time)),
                             history: Default::default(),
                         }));
                     }
@@ -408,7 +424,12 @@ impl<'a> calloop::EventSource for LibInputHandler<'a> {
                         let pos = LogicalPosition::new(tx, ty);
                         let slot = touch_motion_event.slot().unwrap_or(0) as i32;
                         touch_hook(1, slot, tx, ty);
-                        set_touch_pos(&mut self.last_touch_positions, slot, pos);
+                        if let Some(contact) = self.contacts.iter_mut().flatten().find(|c| c.slot == slot) {
+                            contact.position = pos;
+                            let time = touch_motion_event.time_usec();
+                            contact.interval = time.saturating_sub(contact.last_sample);
+                            contact.last_sample = time;
+                        }
                         window.dispatch_event(WindowEvent::internal(InternalEvent::Touch {
                             id: slot,
                             position: logical_point_from_api(pos),
@@ -419,7 +440,7 @@ impl<'a> calloop::EventSource for LibInputHandler<'a> {
                     }
                     input::event::TouchEvent::Cancel(touch_cancel_event) => {
                         let slot = touch_cancel_event.slot().unwrap_or(0) as i32;
-                        let pos = take_touch_pos(&mut self.last_touch_positions, slot);
+                        let pos = take_contact(&mut self.contacts, slot).position;
                         touch_hook(2, slot, pos.x, pos.y);
                         window.dispatch_event(WindowEvent::internal(InternalEvent::Touch {
                             id: slot,
@@ -547,6 +568,17 @@ fn map_key_sym(sym: xkb::Keysym) -> Option<SharedString> {
 #[cfg(test)]
 mod scroll_tests {
     use super::*;
+
+    #[test]
+    fn low_rate_touch_keeps_flicks_but_not_held_releases() {
+        for (interval, gap) in [(45_500, 47_900), (51_200, 52_100), (43_400, 50_500)] {
+            let contact = TouchContact { last_sample: 200_000, interval, ..Default::default() };
+            assert!(contact.release_time(contact.last_sample + gap) - contact.last_sample < 40_000);
+            assert_eq!(contact.release_time(280_000), 280_000);
+        }
+        let fast = TouchContact { last_sample: 200_000, interval: 8_000, ..Default::default() };
+        assert_eq!(fast.release_time(248_000), 248_000);
+    }
 
     #[test]
     fn scroll_direction_and_high_resolution_steps_match_content_displacement() {

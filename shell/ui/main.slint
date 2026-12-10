@@ -124,6 +124,10 @@ export component AppWindow inherits Window {
     // clock and battery updates cost almost nothing (0.6.0 kept redrawing
     // the whole interface behind it: battery drain while locked)
     property <bool> awake: !Shell.screen-off;
+    property <string> camera-lens: Cam.available && root.awake && Shell.screen == ScreenId.home
+        && Shell.app-open && Shell.app-id == "camera" && !Shell.controls-open
+        ? (Cam.front ? "front" : "back") : "";
+    changed camera-lens => { Cam.select(root.camera-lens); }
     property <bool> system-app: Shell.app-id == "calendar" || Shell.app-id == "notes" || Shell.app-id == "camera" || Shell.app-id == "settings" || Shell.app-id == "phone" || Shell.app-id == "messages" || Shell.app-id == "browser" || Shell.app-id == "files" || Shell.app-id == "clock" || Shell.app-id == "calculator" || Shell.app-id == "store" || Shell.app-id == "detox" || Shell.app-id == "2048" || Shell.app-id == "tower" || Shell.app-id == "weather" || Shell.app-id == "music" || Shell.app-id == "radio" || Shell.app-id == "mail";
 
     // Avanzamento del gesto di chiusura (0 = app intera, 1 = scheda piccola)

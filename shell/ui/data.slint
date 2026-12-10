@@ -417,7 +417,14 @@ export global Notes {
 
 export global Cam {
     in property <bool> available: false;
+    in property <bool> ready;
+    in property <bool> saving;
+    in property <image> preview;
+    in-out property <bool> front;
     in property <string> message: "Camera sensor not supported on this model yet";
+    callback select(string);
+    callback refresh();
+    callback capture();
 }
 
 export global Phone {

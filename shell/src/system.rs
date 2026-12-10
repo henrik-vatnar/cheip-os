@@ -1164,7 +1164,7 @@ pub fn wifi_autoconnect() {
         if wifi_connected() {
             return;
         }
-        let nets = wifi_scan();
+        let nets = wifi_scan().unwrap_or_default();
         let best = nets.iter().filter(|n| saved.iter().any(|(_, s)| *s == n.ssid)).max_by_key(|n| n.signal);
         if let Some(n) = best {
             if let Some((uuid, _)) = saved.iter().find(|(_, s)| *s == n.ssid) {
@@ -1175,19 +1175,42 @@ pub fn wifi_autoconnect() {
     }
 }
 
-/// A fresh scan only while not connected: the Lumia firmware cannot scan
-/// off channel while associated (that hung the whole phone), so when
-/// connected the list is NetworkManager's last one
-pub fn wifi_scan() -> Vec<WifiNet> {
+/// A device with its own station manager can supply a scanner that emits
+/// the same four escaped fields as nmcli. It owns the allowed channel list.
+pub fn wifi_scan() -> Result<Vec<WifiNet>, String> {
+    let scanner = Path::new("/usr/libexec/cheip/wifi-scan");
+    if scanner.exists() {
+        let out = Command::new(scanner).output().map_err(|_| "Wi-Fi scanner unavailable")?;
+        if !out.status.success() {
+            return Err("Wi-Fi scan failed".into());
+        }
+        return Ok(parse_wifi(&String::from_utf8_lossy(&out.stdout)));
+    }
+    // The Lumia firmware hangs scanning off channel while associated.
     let rescan = if wifi_connected() { "no" } else { "yes" };
     Command::new("nmcli")
         .args(["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", rescan])
         .output()
+        .map_err(|_| "NetworkManager not available".to_owned())
+        .and_then(|o| if o.status.success() { Ok(o) } else { Err("Wi-Fi scan failed".into()) })
         .map(|o| parse_wifi(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or_default()
 }
 
 pub fn wifi_connect(ssid: &str, password: &str) -> Result<(), String> {
+    let connector = Path::new("/usr/libexec/cheip/wifi-connect");
+    if connector.exists() {
+        use std::process::Stdio;
+        let mut child = Command::new(connector)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+            .spawn().map_err(|_| "Wi-Fi service unavailable")?;
+        let sent = serde_json::to_writer(child.stdin.take().unwrap(), &(ssid, password));
+        let out = child.wait_with_output().map_err(|_| "Wi-Fi service interrupted")?;
+        sent.map_err(|_| "Wi-Fi service interrupted")?;
+        return if out.status.success() { Ok(()) } else {
+            let message = String::from_utf8_lossy(&out.stdout);
+            Err(if message.trim().is_empty() { "Connection failed".into() } else { message.trim().into() })
+        };
+    }
     if password.is_empty() {
         let out = Command::new("nmcli").args(["dev", "wifi", "connect", ssid]).output().map_err(|_| "NetworkManager not available".to_string())?;
         return if out.status.success() { Ok(()) } else { Err("Connection failed".into()) };

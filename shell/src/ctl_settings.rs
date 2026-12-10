@@ -20,7 +20,7 @@ fn scan(ui: &AppWindow, msg: Option<String>) {
         // anything: the wheel keeps turning while it tries again
         let mut nets = sys::wifi_scan();
         for _ in 0..3 {
-            if !nets.is_empty() {
+            if !matches!(&nets, Ok(rows) if rows.is_empty()) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_secs(3));
@@ -30,6 +30,13 @@ fn scan(ui: &AppWindow, msg: Option<String>) {
             let Some(ui) = weak.upgrade() else { return };
             let s = ui.global::<Settings>();
             s.set_wifi_busy(false);
+            let nets = match nets {
+                Ok(rows) => rows,
+                Err(err) => {
+                    s.set_wifi_msg(msg.map_or_else(|| err.clone(), |m| format!("{m} · {err}")).into());
+                    return;
+                }
+            };
             let label = msg.unwrap_or_else(|| if nets.is_empty() { "No networks found".into() } else { format!("{} networks", nets.len()) });
             s.set_wifi_msg(label.into());
             s.set_networks(model(wifi_rows(nets)));
