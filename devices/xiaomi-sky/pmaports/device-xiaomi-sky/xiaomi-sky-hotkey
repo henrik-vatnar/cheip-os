@@ -1,0 +1,17 @@
+#!/bin/sh
+# Hold Volume Up for 3 s, then release: reboot into crDroid (switch-crdroid).
+for n in /sys/class/input/event*/device/name; do
+	[ "$(cat "$n")" = gpio-keys ] && dev=${n%/device/name} && dev=/dev/input/${dev#/sys/class/input/}
+done
+[ -n "$dev" ] || { echo "gpio-keys not found"; exit 1; }
+evtest "$dev" | while read -r line; do
+	case $line in
+	*KEY_VOLUMEUP*"value 1") down=$(date +%s) ;;
+	*KEY_VOLUMEUP*"value 0")
+		if [ -n "$down" ] && [ $(($(date +%s) - down)) -ge 3 ]; then
+			echo "Volume Up held: switching to crDroid" | tee /dev/tty1
+			/usr/bin/switch-crdroid 2>&1 | tee /dev/tty1
+		fi
+		down= ;;
+	esac
+done

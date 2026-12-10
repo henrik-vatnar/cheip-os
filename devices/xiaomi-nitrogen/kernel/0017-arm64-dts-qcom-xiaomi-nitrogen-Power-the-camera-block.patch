@@ -1,0 +1,20 @@
+Subject: [PATCH] arm64: dts: qcom: xiaomi-nitrogen: Power the whole camera block
+
+Add the camera top power domain to the camera subsystem; without it its
+clocks stay stuck off.
+
+---
+diff --git a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+index d0c7dc4..b71d796 100644
+--- a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
++++ b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+@@ -165,6 +165,9 @@
+ };
+ 
+ &camss {
++	power-domains = <&mmcc CAMSS_VFE0_GDSC>,
++			<&mmcc CAMSS_VFE1_GDSC>,
++			<&mmcc CAMSS_TOP_GDSC>;
+ 	vdda-supply = <&vreg_l1a_1p225>;
+ 	vdd_sec-supply = <&vreg_l1b_0p925>;
+ 

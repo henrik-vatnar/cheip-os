@@ -53,6 +53,64 @@
    ]
   },
   {
+   "id": "lg-hammerhead",
+   "name": "Google Nexus 5",
+   "maker": "Google",
+   "status": "testing",
+   "maintainer": "Max028",
+   "folder": "lg-hammerhead",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "bluetooth",
+    "charging",
+    "battery",
+    "usb",
+    "power-key",
+    "volume-keys",
+    "sensors"
+   ],
+   "missing": [
+    "audio",
+    "cpufreq",
+    "android-apps",
+    "modem",
+    "camera",
+    "suspend"
+   ]
+  },
+  {
+   "id": "lg-mh2lm",
+   "name": "LG G8X ThinQ",
+   "maker": "LG",
+   "status": "testing",
+   "maintainer": "Mrrobi",
+   "folder": "lg-mh2lm",
+   "works": [
+    "usb",
+    "display",
+    "touch",
+    "wifi",
+    "bluetooth",
+    "audio",
+    "charging",
+    "gpu",
+    "vibration",
+    "camera-rear",
+    "camera-front",
+    "flash",
+    "rotation",
+    "sensors"
+   ],
+   "missing": [
+    "headset jack",
+    "modem",
+    "suspend"
+   ]
+  },
+  {
    "id": "motorola-backflip",
    "name": "Motorola Backflip",
    "maker": "Motorola",
@@ -62,17 +120,17 @@
    "works": [
     "display",
     "keyboard",
-    "usb"
-   ],
-   "missing": [
-    "touch",
-    "rotation",
-    "compass",
-    "proximity",
-    "ambient-light",
+    "usb",
     "battery",
     "backlight",
-    "wifi",
+    "compass",
+    "touch",
+    "proximity",
+    "wifi"
+   ],
+   "missing": [
+    "rotation",
+    "ambient-light",
     "bluetooth",
     "modem",
     "audio",
@@ -80,6 +138,164 @@
     "suspend",
     "gpu",
     "gpu-ui"
+   ]
+  },
+  {
+   "id": "oneplus-fajita",
+   "name": "OnePlus 6T",
+   "maker": "OnePlus",
+   "status": "testing",
+   "maintainer": "adewaleafolabi",
+   "folder": "oneplus-fajita",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "usb",
+    "battery",
+    "wifi",
+    "audio-speaker",
+    "bluetooth",
+    "flashlight",
+    "volume-keys",
+    "vibration",
+    "mobile-data",
+    "suspend"
+   ],
+   "missing": [
+    "rotation",
+    "audio",
+    "camera",
+    "calls"
+   ]
+  },
+  {
+   "id": "samsung-jflte",
+   "name": "Samsung Galaxy S4",
+   "maker": "Samsung",
+   "status": "testing",
+   "maintainer": "Pacuka",
+   "folder": "samsung-jflte",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "audio",
+    "headphone-jack",
+    "bluetooth",
+    "charging",
+    "battery",
+    "usb",
+    "power-key",
+    "volume-keys",
+    "home-key",
+    "touch-keys",
+    "flashlight",
+    "cpufreq",
+    "browser",
+    "youtube"
+   ],
+   "missing": [
+    "rotation",
+    "sensors",
+    "camera",
+    "vibration",
+    "modem",
+    "gps",
+    "suspend",
+    "smooth-video"
+   ]
+  },
+  {
+   "id": "xiaomi-beryllium",
+   "name": "Xiaomi Poco F1",
+   "maker": "Xiaomi",
+   "status": "testing",
+   "maintainer": "sabbirbbs",
+   "folder": "xiaomi-beryllium",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "bluetooth",
+    "audio",
+    "charging",
+    "battery",
+    "usb",
+    "modem",
+    "calls",
+    "sms",
+    "sensors",
+    "camera"
+   ],
+   "missing": [
+    "suspend"
+   ]
+  },
+  {
+   "id": "xiaomi-nitrogen",
+   "name": "Mi MAX 3",
+   "maker": "Mi",
+   "status": "testing",
+   "maintainer": "XerlB",
+   "folder": "xiaomi-nitrogen",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "charging",
+    "battery",
+    "usb",
+    "storage",
+    "sensors",
+    "rotation",
+    "flashlight",
+    "power-key",
+    "volume-keys",
+    "bluetooth",
+    "vibration",
+    "audio",
+    "camera",
+    "suspend",
+    "gps"
+   ],
+   "missing": [
+    "wifi",
+    "modem",
+    "cpufreq",
+    "fingerprint",
+    "fm-radio"
+   ]
+  },
+  {
+   "id": "xiaomi-sky",
+   "name": "Redmi 12 5G",
+   "maker": "Redmi",
+   "status": "testing",
+   "maintainer": "manjuu08",
+   "folder": "xiaomi-sky",
+   "works": [
+    "storage",
+    "usb",
+    "wifi",
+    "charging",
+    "touch",
+    "vibration",
+    "backlight",
+    "flashlight",
+    "infrared",
+    "buttons"
+   ],
+   "missing": [
+    "display",
+    "gpu",
+    "audio",
+    "modem",
+    "camera",
+    "suspend",
+    "bluetooth"
    ]
   }
  ]

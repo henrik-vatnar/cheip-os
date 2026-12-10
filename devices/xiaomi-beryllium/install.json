@@ -1,0 +1,13 @@
+{
+  "method": "ssh-rootfs",
+  "before": [
+    "Unlock the Poco F1 bootloader and install postmarketOS (systemd, aarch64, mainline sdm845 kernel)",
+    "Keep /boot untouched and connect the phone over USB (user@172.16.42.1)"
+  ],
+  "deploy": "./devices/xiaomi-beryllium/deploy.sh user@172.16.42.1",
+  "after": [
+    "sudo loginctl enable-linger user",
+    "sudo systemctl disable greetd.service",
+    "sudo systemctl enable --now cheip-shell.service"
+  ]
+}

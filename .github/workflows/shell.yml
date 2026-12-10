@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: write
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -24,7 +27,37 @@ jobs:
       - name: Screenshot 720x1280
         working-directory: shell
         run: cargo run --release --no-default-features --features screens --bin cheip-screens -- ../screens
+      - name: Maps and Novagram, upright and sideways
+        working-directory: shell
+        run: |
+          B=target/release/cheip-screens
+          for app in maps novagram; do
+            CHEIP_ONLY=$app $B ../screens-$app || true
+            CHEIP_ONLY=$app CHEIP_W=1280 CHEIP_H=720 $B ../screens-$app-wide || true
+          done
+          mkdir -p ../screens-apps
+          for d in ../screens-maps ../screens-maps-wide ../screens-novagram ../screens-novagram-wide; do
+            for f in $d/*.png; do [ -f "$f" ] && cp "$f" "../screens-apps/$(basename $d | sed 's/screens-//')-$(basename $f)"; done
+          done
+          ls ../screens-apps
+      - name: App pictures on shell-dev (to look at them on the phone or anywhere)
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd screens-apps && python3 -c "
+          from PIL import Image
+          import glob
+          for f in glob.glob('*.png'):
+              im = Image.open(f); im.thumbnail((640, 640)); im.convert('RGB').save(f[:-4] + '.jpg', quality=80)
+          " 2>/dev/null || true
+          zip -q ../screens-apps.zip *.jpg 2>/dev/null || zip -q ../screens-apps.zip *.png
+          cd .. && gh release upload shell-dev screens-apps.zip --clobber
       - uses: actions/upload-artifact@v4
         with:
           name: screens
           path: screens/*.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screens-apps
+          path: screens-apps/*.png

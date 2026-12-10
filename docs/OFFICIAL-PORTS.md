@@ -31,18 +31,47 @@ Everything for your device lives in `devices/<codename>/`, nothing outside it
 | `install.json` | the install steps the web installer shows, written by you since you know the device |
 | `README.md` | status, known issues, and an **Install** section a person can follow by hand |
 
-`install.json` example:
+`install.json`: one or more ways to install, each with what the person
+needs, the steps and the way back. English is required, other languages are
+welcome. The installer shows it as written (text only; `code` between
+backticks):
 
 ```json
 {
-  "method": "fastboot",
-  "before": ["Unlock the bootloader", "Charge to at least 50%"],
-  "flash": [
-    { "partition": "boot", "file": "lk2nd-msm8909.img" }
-  ],
-  "after": ["Boot from the microSD card"]
+  "methods": {
+    "fastboot": {
+      "name": { "en": "Install to the internal memory (fastboot)" },
+      "summary": { "en": "Replaces Android. Cheip OS goes to the userdata partition." },
+      "requirements": { "en": ["The bootloader unlocked", "A USB data cable and fastboot on the computer"] },
+      "steps": [
+        { "title": { "en": "Start fastboot" }, "body": { "en": "With the phone off, hold Volume Up + Power." } },
+        { "title": { "en": "Write the boot image" }, "body": { "en": "`fastboot flash boot boot.img`" } }
+      ],
+      "revert": { "en": "Flash a stock or LineageOS build from fastboot." }
+    }
+  }
 }
 ```
+
+## Your device's own package
+
+Settings and fixes that only your device needs (a Wi-Fi quirk, the audio
+routing, a backlight script, the shell's environment) go in one package:
+
+- an `APKBUILD` anywhere in your folder with `pkgname=cheip-device-<codename>`
+  and `arch="noarch"`;
+- no `provides=`, `replaces=` or subpackages: it stands for itself only;
+- raise `pkgrel` (or `pkgver`) when you change it.
+
+With every release this repository builds it (in a job that has no signing
+key), checks it and signs it with the Cheip OS key. It goes in the same
+update repository as the shell, so your users get your fixes over the air
+together with the system. Phones of other devices never install it.
+
+Real examples: [samsung-jflte](../devices/samsung-jflte/APKBUILD),
+[oneplus-fajita](../devices/oneplus-fajita/pkg/APKBUILD).
+
+Kernels and other packages of a device are not built by the release yet.
 
 ## Asking for review
 

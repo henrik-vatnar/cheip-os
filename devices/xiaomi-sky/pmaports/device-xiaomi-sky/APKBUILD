@@ -1,0 +1,84 @@
+# Maintainer: manjuu08 <manjuu08@users.noreply.github.com>
+# Reference: <https://postmarketos.org/devicepkg>
+pkgname=device-xiaomi-sky
+pkgdesc="Xiaomi Redmi 12 5G"
+pkgver=1
+pkgrel=22
+url="https://cheipstudio.org"
+license="MIT"
+arch="aarch64"
+options="!check !archcheck"
+depends="postmarketos-base linux-postmarketos-qcom-sm4450 mkbootimg soc-qcom-qbootctl python3 evtest bluez bootmac"
+makedepends="devicepkg-dev"
+source="deviceinfo
+	90-xiaomi-sky-wpss.rules
+	xiaomi-sky-adsp
+	xiaomi-sky-adsp.service
+	xiaomi-sky-usb-fix
+	xiaomi-sky-usb-fix.service
+	91-xiaomi-sky-usb-fix.rules
+	xiaomi-sky-charge-limit
+	xiaomi-sky-charge-limit.service
+	charge-limit.conf
+	xiaomi-sky-set-slot
+	xiaomi-sky-switch-crdroid
+	xiaomi-sky-hotkey
+	xiaomi-sky-hotkey.service
+	bootmac-bluetooth-wait.conf
+	xiaomi-sky-rtc
+	xiaomi-sky-rtc.service
+	xiaomi-sky-sleep
+	"
+
+build() {
+	devicepkg_build $startdir $pkgname
+}
+
+package() {
+	devicepkg_package $startdir $pkgname
+	install -Dm644 "$srcdir"/90-xiaomi-sky-wpss.rules \
+		"$pkgdir"/usr/lib/udev/rules.d/90-xiaomi-sky-wpss.rules
+	install -Dm755 "$srcdir"/xiaomi-sky-adsp \
+		"$pkgdir"/usr/libexec/xiaomi-sky-adsp
+	install -Dm644 "$srcdir"/xiaomi-sky-adsp.service \
+		"$pkgdir"/usr/lib/systemd/system/xiaomi-sky-adsp.service
+	install -Dm755 "$srcdir"/xiaomi-sky-usb-fix \
+		"$pkgdir"/usr/libexec/xiaomi-sky-usb-fix
+	install -Dm644 "$srcdir"/xiaomi-sky-usb-fix.service \
+		"$pkgdir"/usr/lib/systemd/system/xiaomi-sky-usb-fix.service
+	install -Dm644 "$srcdir"/91-xiaomi-sky-usb-fix.rules \
+		"$pkgdir"/usr/lib/udev/rules.d/91-xiaomi-sky-usb-fix.rules
+	install -Dm755 "$srcdir"/xiaomi-sky-charge-limit \
+		"$pkgdir"/usr/libexec/xiaomi-sky-charge-limit
+	install -Dm644 "$srcdir"/xiaomi-sky-charge-limit.service \
+		"$pkgdir"/usr/lib/systemd/system/xiaomi-sky-charge-limit.service
+	install -Dm644 "$srcdir"/charge-limit.conf \
+		"$pkgdir"/etc/charge-limit.conf
+	install -Dm755 "$srcdir"/xiaomi-sky-set-slot \
+		"$pkgdir"/usr/libexec/xiaomi-sky-set-slot
+	install -Dm755 "$srcdir"/xiaomi-sky-switch-crdroid \
+		"$pkgdir"/usr/bin/switch-crdroid
+	install -Dm755 "$srcdir"/xiaomi-sky-hotkey \
+		"$pkgdir"/usr/libexec/xiaomi-sky-hotkey
+	install -Dm644 "$srcdir"/xiaomi-sky-hotkey.service \
+		"$pkgdir"/usr/lib/systemd/system/xiaomi-sky-hotkey.service
+	install -Dm644 "$srcdir"/bootmac-bluetooth-wait.conf \
+		"$pkgdir"/usr/lib/systemd/system/bootmac@bluetooth.service.d/50-xiaomi-sky-wait-for-setup.conf
+	install -Dm755 "$srcdir"/xiaomi-sky-rtc \
+		"$pkgdir"/usr/libexec/xiaomi-sky-rtc
+	install -Dm644 "$srcdir"/xiaomi-sky-rtc.service \
+		"$pkgdir"/usr/lib/systemd/system/xiaomi-sky-rtc.service
+	install -Dm755 "$srcdir"/xiaomi-sky-sleep \
+		"$pkgdir"/usr/lib/systemd/system-sleep/xiaomi-sky-sleep
+	mkdir -p "$pkgdir"/usr/lib/systemd/system/multi-user.target.wants
+	ln -s ../xiaomi-sky-rtc.service \
+		"$pkgdir"/usr/lib/systemd/system/multi-user.target.wants/xiaomi-sky-rtc.service
+	ln -s ../xiaomi-sky-adsp.service \
+		"$pkgdir"/usr/lib/systemd/system/multi-user.target.wants/xiaomi-sky-adsp.service
+	ln -s ../xiaomi-sky-charge-limit.service \
+		"$pkgdir"/usr/lib/systemd/system/multi-user.target.wants/xiaomi-sky-charge-limit.service
+	ln -s ../xiaomi-sky-hotkey.service \
+		"$pkgdir"/usr/lib/systemd/system/multi-user.target.wants/xiaomi-sky-hotkey.service
+}
+
+sha512sums="SKIP"

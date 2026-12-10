@@ -1,0 +1,22 @@
+{
+  "method": "fastboot",
+  "before": [
+    "Mi MAX 3 (nitrogen) with an unlocked bootloader",
+    "A backup of the phone: Android and your data are erased",
+    "Charge to at least 50%",
+    "fastboot on the computer"
+  ],
+  "flash": [
+    {
+      "partition": "userdata",
+      "file": "xiaomi-nitrogen.img"
+    },
+    {
+      "partition": "boot",
+      "file": "boot.img"
+    }
+  ],
+  "after": [
+    "Run 'fastboot reboot'; Cheip OS starts after about a minute"
+  ]
+}

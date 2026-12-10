@@ -1,0 +1,5 @@
+# iio-sensor-proxy reads the sensor DSP through libssc: accelerometer,
+# light, proximity and compass.
+# The DSP gives the accelerometer in Android's axes (lying flat, face up:
+# z = +9.8); iio-sensor-proxy wants the opposite sign on each axis.
+SUBSYSTEM=="misc", KERNEL=="fastrpc-sdsp", ENV{IIO_SENSOR_PROXY_TYPE}="ssc-accel ssc-light ssc-proximity ssc-compass", ENV{ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, -1"

@@ -1,0 +1,18 @@
+[Unit]
+Description=Set the time from the read-only PMIC clock
+DefaultDependencies=no
+After=local-fs.target
+Before=systemd-timesyncd.service time-set.target shutdown.target
+Wants=time-set.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/xiaomi-sky-rtc restore
+# shortcut: saved only at a clean shutdown (the offset barely drifts); a
+# phone that never shuts down cleanly after a network sync keeps no offset
+ExecStop=/usr/libexec/xiaomi-sky-rtc save
+
+[Install]
+WantedBy=multi-user.target

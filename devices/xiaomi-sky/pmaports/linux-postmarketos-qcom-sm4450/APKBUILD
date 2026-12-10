@@ -1,0 +1,67 @@
+# Maintainer: manjuu08 <manjuu08@users.noreply.github.com>
+# Mainline kernel for the Snapdragon 4 Gen 2 (SM4450), Cheip OS bring-up.
+# build.sh copies the DTS, config-additions and kernel/*.patch next to this file.
+_flavor=postmarketos-qcom-sm4450
+pkgname=linux-$_flavor
+pkgver=6.18
+pkgrel=64
+pkgdesc="Mainline kernel for SM4450 devices"
+arch="aarch64"
+_carch="arm64"
+url="https://kernel.org"
+license="GPL-2.0-only"
+options="!strip !check !tracedeps pmb:cross-native pmb:kconfigcheck-community"
+makedepends="bash bc bison devicepkg-dev findutils flex openssl-dev perl
+	gmp-dev mpc1-dev mpfr-dev xz zstd python3 dtc"
+source="https://cdn.kernel.org/pub/linux/kernel/v${pkgver%%.*}.x/linux-$pkgver.tar.xz
+	0001-sky-boot-probes.patch
+	0002-sm4450-ufs.patch
+	0003-nvmem-reboot-mode-small-cells.patch
+	0004-input-nt36xxx-spi-touchscreen.patch
+	0005-sm4450-adsp-lcx-and-pd-mapper.patch
+	0006-bluetooth-qca-wcn3988-no-ll-privacy.patch
+	0007-power-qcom_battmgr-charge-behaviour.patch
+	0008-clk-qcom-gcc-sm4450-keep-qup1-core-on.patch
+	0009-interconnect-qcom-add-sm4450.patch
+	0010-backlight-add-ktd3136.patch
+	0011-bluetooth-qca-wcn3988-no-host-sleep.patch
+	0012-bluetooth-qca-wcn3988-setup-once.patch
+	0013-drm-msm-a6xx-add-adreno-613.patch
+	0014-nfc-nci-accept-short-intf-activated-ntf.patch
+	0015-qcom-sm4450-gpu-smmu-vote-and-limits.patch
+	0016-drm-msm-sm4450-display-and-sky-panel.patch
+	0019-clk-qcom-dispcc-sm4450-byte0-div-no-rate-parent.patch
+	sm4450-xiaomi-sky.dts
+	config-additions"
+builddir="$srcdir/linux-$pkgver"
+
+prepare() {
+	default_prepare
+	cp "$srcdir"/sm4450-xiaomi-sky.dts arch/arm64/boot/dts/qcom/
+	echo 'dtb-$(CONFIG_ARCH_QCOM) += sm4450-xiaomi-sky.dtb' >> arch/arm64/boot/dts/qcom/Makefile
+	# __symbols__: ABL applies the Gunyah hypervisor's overlay, which needs labels
+	echo 'DTC_FLAGS_sm4450-xiaomi-sky := -@' >> arch/arm64/boot/dts/qcom/Makefile
+	make ARCH="$_carch" defconfig
+	scripts/kconfig/merge_config.sh -m .config "$srcdir"/config-additions
+	make ARCH="$_carch" olddefconfig
+}
+
+build() {
+	unset LDFLAGS
+	make ARCH="$_carch" CC="${CC:-gcc}" KBUILD_BUILD_VERSION="$((pkgrel + 1))-$_flavor"
+}
+
+package() {
+	mkdir -p "$pkgdir"/boot
+	make zinstall modules_install dtbs_install \
+		ARCH="$_carch" \
+		INSTALL_PATH="$pkgdir"/boot \
+		INSTALL_MOD_PATH="$pkgdir" \
+		INSTALL_MOD_STRIP=1 \
+		INSTALL_DTBS_PATH="$pkgdir"/boot/dtbs
+	rm -f "$pkgdir"/lib/modules/*/build "$pkgdir"/lib/modules/*/source
+	install -D "$builddir"/include/config/kernel.release \
+		"$pkgdir"/usr/share/kernel/$_flavor/kernel.release
+}
+
+sha512sums="SKIP"

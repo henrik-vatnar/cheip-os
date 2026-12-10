@@ -152,6 +152,13 @@ if [ ! -d "$G/cheip" ]; then
 	echo "Serial + network" > configs/c.1/strings/0x409/configuration
 	echo 500 > configs/c.1/MaxPower
 	mkdir -p functions/acm.GS0 functions/ncm.cheip
+	# the same network card at every boot: with new random MAC addresses
+	# the PC saw a new card each time, and each one took a DHCP lease
+	M=/var/lib/cheip/usb-mac
+	grep -qE '^([0-9a-f]{2}:){4}[0-9a-f]{2}$' "$M" 2>/dev/null ||
+		{ mkdir -p /var/lib/cheip; od -An -N5 -tx1 /dev/urandom | awk '{print $1":"$2":"$3":"$4":"$5}' > "$M"; }
+	echo "02:$(cat "$M")" > functions/ncm.cheip/dev_addr
+	echo "06:$(cat "$M")" > functions/ncm.cheip/host_addr
 	ln -s functions/acm.GS0 configs/c.1/
 	ln -s functions/ncm.cheip configs/c.1/
 fi
@@ -184,11 +191,14 @@ dmesg | grep -iE "ci_hdrc|msm_hsusb|usb-hs-phy|ulpi|gadget|udc|extcon|smbb" | ta
 IF=$(cat "$G/cheip/functions/ncm.cheip/ifname")
 ip addr add 172.16.42.1/24 dev "$IF" 2>/dev/null
 ip link set "$IF" up
+# leases in RAM: the clock starts again in 1970 at each boot, so leases
+# kept on disk never ran out and filled the pool after a few boots
 cat > /run/cheip-udhcpd.conf <<CONF
 start 172.16.42.2
 end 172.16.42.20
 interface $IF
 option subnet 255.255.255.0
+lease_file /run/cheip-udhcpd.leases
 CONF
 udhcpd -f /run/cheip-udhcpd.conf &
 

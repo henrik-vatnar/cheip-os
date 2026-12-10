@@ -8,7 +8,7 @@ body:
     validations: {required: true}
   - type: input
     id: device
-    attributes: {label: Device, placeholder: Lumia 735}
+    attributes: {label: Device, placeholder: "Lumia 735, Galaxy S4, OnePlus 6T..."}
     validations: {required: true}
   - type: textarea
     id: plan

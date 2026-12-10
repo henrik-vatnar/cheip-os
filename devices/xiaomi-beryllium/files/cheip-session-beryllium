@@ -1,0 +1,66 @@
+#!/bin/sh
+# Cheip OS session launcher for Xiaomi Poco F1 (postmarketOS v26.06 systemd)
+
+UID_NUM=$(id -u)
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$UID_NUM}"
+mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null
+chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null
+
+# Ensure user D-Bus and audio services are running under systemd --user
+if [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+	export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+elif command -v dbus-daemon >/dev/null; then
+	export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+	dbus-daemon --session --fork --nopidfile --address="$DBUS_SESSION_BUS_ADDRESS" >/dev/null 2>&1
+fi
+
+if command -v systemctl >/dev/null && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+	systemctl --user start pipewire.service pulseaudio.service >/dev/null 2>&1 || true
+fi
+
+if command -v pactl >/dev/null; then
+	(sleep 2; pactl set-card-profile alsa_card.platform-sound "Voice Call (Headphones, Mic, Speaker)" >/dev/null 2>&1 || true) &
+fi
+
+if [ -S "$XDG_RUNTIME_DIR/pulse/native" ]; then
+	export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native"
+else
+	mkdir -p "$XDG_RUNTIME_DIR/pulse" 2>/dev/null
+	: > "$XDG_RUNTIME_DIR/pulse/native" 2>/dev/null
+fi
+
+export NO_AT_BRIDGE=1
+export GTK_A11Y=none
+export XDG_CURRENT_DESKTOP=cheip
+export LIBSEAT_BACKEND="${LIBSEAT_BACKEND:-noop}"
+
+if command -v dbus-update-activation-environment >/dev/null && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+	dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP PULSE_SERVER NO_AT_BRIDGE GTK_A11Y >/dev/null 2>&1 || true
+fi
+
+if command -v gdbus >/dev/null && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+	(sleep 3; gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission devices true camera org.gnome.Snapshot '["yes"]' >/dev/null 2>&1 || true) &
+fi
+
+# SDM845 Adreno 630: mainline DRM/KMS + Skia OpenGL (never Lumia MDP /dev/mem)
+export SLINT_BACKEND="${SLINT_BACKEND:-linuxkms-skia-opengl}"
+export CHEIP_RENDERER="${CHEIP_RENDERER:-gpu}"
+# 1080x2246 @ 3x = 360x748.67 logical points (matches 360px shell width)
+export SLINT_SCALE_FACTOR="${SLINT_SCALE_FACTOR:-3}"
+
+# Phone-friendly GTK 3/4 apps: hide desktop minimize/maximize/close buttons
+for v in 3.0 4.0; do
+	f="$HOME/.config/gtk-$v/settings.ini"
+	if ! grep -q '^gtk-decoration-layout=$' "$f" 2>/dev/null; then
+		mkdir -p "${f%/*}"
+		if grep -q '^\[Settings\]' "$f" 2>/dev/null; then
+			sed -i '/^gtk-decoration-layout/d; /^\[Settings\]/a gtk-decoration-layout=' "$f"
+		else
+			printf '[Settings]\ngtk-decoration-layout=\n' >> "$f"
+		fi
+	fi
+done
+
+[ -r /var/lib/cheip/shell.env ] && . /var/lib/cheip/shell.env
+
+exec /usr/bin/cheip-shell

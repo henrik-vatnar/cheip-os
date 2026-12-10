@@ -1,0 +1,96 @@
+From: Cheip OS <noreply@cheipstudio.org>
+Subject: [PATCH] power: supply: qcom_smbx: use the pm8150b register steps
+
+The driver programmed SMB5 (pm8150b) with pmi8998's steps: current in
+25 mA, float voltage in 7.5 mV from 3.4875 V. pm8150b counts current in
+50 mA steps and the float voltage in 10 mV steps from 3.6 V (as the
+vendor driver's smb5_pm8150b_params do), so a 4.4 V battery got a float
+voltage of 4.82 V, the 1.95 A fast charge current became 3.9 A, every
+input limit was doubled and the reported one halved. Use the SMB5 steps
+on SMB5 and clamp the float voltage to its range.
+---
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+index 2b5d20b..f461db5 100644
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -199,6 +199,14 @@ enum smb_generation {
+ 
+ /* pmi8998 registers represent current in increments of 1/40th of an amp */
+ #define CURRENT_SCALE_FACTOR				25000
++/*
++ * pm8150b (SMB5) counts current in 50 mA steps, and the float voltage in
++ * 10 mV steps from 3.6 V (pmi8998: 7.5 mV from 3.4875 V)
++ */
++#define SMB5_CURRENT_SCALE_FACTOR			50000
++#define SMB5_FLOAT_VOLTAGE_MIN_UV			3600000
++#define SMB5_FLOAT_VOLTAGE_STEP_UV			10000
++#define SMB5_FLOAT_VOLTAGE_MAX_UV			4790000
+ /* clang-format on */
+ 
+ enum charger_status {
+@@ -408,13 +416,19 @@ static int smb_get_prop_status(struct smb_chip *chip, int *val)
+ 	}
+ }
+ 
++static unsigned int smb_current_scale(struct smb_chip *chip)
++{
++	return chip->gen == SMB5 ? SMB5_CURRENT_SCALE_FACTOR :
++				   CURRENT_SCALE_FACTOR;
++}
++
+ static inline int smb_get_current_limit(struct smb_chip *chip,
+ 					 unsigned int *val)
+ {
+ 	int rc = regmap_read(chip->regmap, chip->base + ICL_STATUS(chip), val);
+ 
+ 	if (rc >= 0)
+-		*val *= CURRENT_SCALE_FACTOR;
++		*val *= smb_current_scale(chip);
+ 	return rc;
+ }
+ 
+@@ -427,7 +441,7 @@ static int smb_set_current_limit(struct smb_chip *chip, unsigned int val)
+ 			"Can't set current limit higher than 4800000uA");
+ 		return -EINVAL;
+ 	}
+-	val_raw = val / CURRENT_SCALE_FACTOR;
++	val_raw = val / smb_current_scale(chip);
+ 
+ 	return regmap_write(chip->regmap, chip->base + USBIN_CURRENT_LIMIT_CFG,
+ 			    val_raw);
+@@ -804,7 +818,7 @@ static const struct smb_init_register smb5_init_seq[] = {
+ 	 */
+ 	{ .addr = FAST_CHARGE_CURRENT_CFG,
+ 	  .mask = FAST_CHARGE_CURRENT_SETTING_MASK,
+-	  .val = 1950000 / CURRENT_SCALE_FACTOR },
++	  .val = 1950000 / SMB5_CURRENT_SCALE_FACTOR },
+ };
+ 
+ /* Init sequence derived from vendor downstream driver */
+@@ -1050,7 +1064,16 @@ static int smb_probe(struct platform_device *pdev)
+ 		return dev_err_probe(chip->dev, rc,
+ 				     "Failed to init status change work\n");
+ 
+-	rc = (chip->batt_info->voltage_max_design_uv - 3487500) / 7500 + 1;
++	if (chip->gen == SMB5) {
++		int uv = clamp(chip->batt_info->voltage_max_design_uv,
++			       SMB5_FLOAT_VOLTAGE_MIN_UV,
++			       SMB5_FLOAT_VOLTAGE_MAX_UV);
++
++		rc = (uv - SMB5_FLOAT_VOLTAGE_MIN_UV) /
++		     SMB5_FLOAT_VOLTAGE_STEP_UV;
++	} else {
++		rc = (chip->batt_info->voltage_max_design_uv - 3487500) / 7500 + 1;
++	}
+ 	rc = regmap_update_bits(chip->regmap, chip->base + FLOAT_VOLTAGE_CFG,
+ 				FLOAT_VOLTAGE_SETTING_MASK, rc);
+ 	if (rc < 0)
+@@ -1090,7 +1113,7 @@ static int smb_probe(struct platform_device *pdev)
+ 	 * reporting.
+ 	 */
+ 	rc = regmap_write(chip->regmap, chip->base + FAST_CHARGE_CURRENT_CFG,
+-			  1950000 / CURRENT_SCALE_FACTOR);
++			  1950000 / smb_current_scale(chip));
+ 	if (rc < 0)
+ 		return dev_err_probe(chip->dev, rc,
+ 				     "Couldn't write fast charge current cfg");

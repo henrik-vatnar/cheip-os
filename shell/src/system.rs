@@ -658,12 +658,13 @@ fn iio_has(prefix: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// In sysfs (IIO) or behind iio-sensor-proxy (a DSP's sensors)
 pub fn has_light_sensor() -> bool {
-    iio_has("in_illuminance")
+    iio_has("in_illuminance") || crate::sensorproxy::has("HasAmbientLight")
 }
 
 pub fn has_accelerometer() -> bool {
-    iio_has("in_accel")
+    iio_has("in_accel") || crate::sensorproxy::has("HasAccelerometer")
 }
 
 /// A GNSS receiver the kernel exposes
@@ -690,6 +691,19 @@ pub fn brightness() -> Option<f32> {
 pub fn set_screen(on: bool) {
     if let Some(d) = backlight_dir() {
         let _ = fs::write(d.join("bl_power"), if on { "0" } else { "4" });
+    }
+    set_key_lights(on);
+}
+
+/// The light of the hardware keys (capacitive Menu and Back beside Home,
+/// a keyboard backlight) follows the screen
+pub fn set_key_lights(on: bool) {
+    for d in class_dirs("leds") {
+        let n = d.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+        if n.contains("touchkey") || n.contains("button-backlight") || n.ends_with("kbd_backlight") {
+            let max = read_trim(d.join("max_brightness")).unwrap_or_else(|| "1".into());
+            let _ = fs::write(d.join("brightness"), if on { max } else { "0".into() });
+        }
     }
 }
 
@@ -726,6 +740,62 @@ pub fn helper(args: &[&str]) -> bool {
     let mut full = vec!["/usr/libexec/cheip/cheip-helper"];
     full.extend_from_slice(args);
     run("doas", &full)
+}
+
+/// A marker file of Cheip OS in /var/lib/cheip, set or cleared. The shell
+/// is a normal user and that folder is root's: the helper does it (only the
+/// few names it knows)
+pub fn flag(name: &str, on: bool) -> bool {
+    let p = Path::new("/var/lib/cheip").join(name);
+    let direct = if on { fs::write(&p, b"1").is_ok() } else { !p.exists() || fs::remove_file(&p).is_ok() };
+    direct || helper(&["flag", if on { "set" } else { "clear" }, name])
+}
+
+/// A tablet (the shorter side of the screen is 600 px or more at the default
+/// display size): texts say "tablet" where they said "phone"
+pub static TABLET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// "phone" or "tablet": what this device is called in texts
+pub fn dev_word() -> &'static str {
+    if TABLET.load(std::sync::atomic::Ordering::Relaxed) { "tablet" } else { "phone" }
+}
+
+/// A text written for a phone, as it reads on this device. Only the word
+/// for the device itself changes: Windows Phone, the Phone app, headphones
+/// and phone numbers stay
+pub fn dev_text(t: &str) -> String {
+    if !TABLET.load(std::sync::atomic::Ordering::Relaxed) || !t.contains("phone") {
+        return t.to_string();
+    }
+    let mut out = String::with_capacity(t.len() + 8);
+    let mut rest = t;
+    while let Some(i) = rest.find("phone") {
+        let before = rest[..i].chars().last();
+        let after = &rest[i + 5..];
+        let own = before.map_or(true, |c| !c.is_alphanumeric())
+            && !after.starts_with(" number") && !after.starts_with('s') && !after.chars().next().is_some_and(|c| c.is_alphanumeric());
+        out.push_str(&rest[..i]);
+        out.push_str(if own { "tablet" } else { "phone" });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// dev_text for the fixed texts in the code: the changed text is kept, so
+/// it can be handed out like the text it replaces
+pub fn dev_str(t: &'static str) -> &'static str {
+    if !TABLET.load(std::sync::atomic::Ordering::Relaxed) || !t.contains("phone") {
+        return t;
+    }
+    static KEPT: std::sync::Mutex<Vec<(&'static str, &'static str)>> = std::sync::Mutex::new(Vec::new());
+    let mut k = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, v)) = k.iter().find(|(a, _)| *a == t) {
+        return v;
+    }
+    let v: &'static str = Box::leak(dev_text(t).into_boxed_str());
+    k.push((t, v));
+    v
 }
 
 /// A Windows Phone system next to this one (its EFIESP partition): the
@@ -1288,7 +1358,9 @@ pub fn pick_control(names: &[String]) -> Option<String> {
     // The Lumia codec card has no Master: its speaker path ends in RX4
     // (WCD9306) or RX3 (WCD9302, the Lumia 735)
     for want in ["Master", "A2DP", "RX4 Digital", "RX3 Digital", "Speaker", "PCM"] {
-        if let Some(n) = names.iter().find(|n| n.contains(want)) {
+        // the codec names are exact: "Digital RX3 Digital" (PM660L) is not
+        // the Lumia's "RX3 Digital" and does not drive a speaker there
+        if let Some(n) = names.iter().find(|n| if want.starts_with("RX") { n.starts_with(want) } else { n.contains(want) }) {
             return Some(n.clone());
         }
     }
@@ -1438,25 +1510,24 @@ pub fn bt_audio_sink() -> Option<String> {
 
 pub const ASOUND_CONF: &str = "/etc/asound.conf";
 
-/// ALSA "default" for every app: the Bluetooth headphones when connected
-/// (bluealsa), otherwise the sound card
-pub fn asound_conf(bt: Option<&str>) -> String {
+/// First line of /etc/asound.conf for a target: the file itself is written
+/// by the helper (the shell is a normal user), this line says which one is
+/// there. `bt`: the Bluetooth headphones, else the phone's own sound card
+pub fn asound_mark(bt: Option<&str>) -> String {
     match bt {
-        Some(mac) => format!(
-            "# Cheip OS: written by the shell, sound goes to Bluetooth\n\
-             defaults.bluealsa.device \"{mac}\"\n\
-             defaults.bluealsa.profile \"a2dp\"\n\
-             pcm.!default {{\n\ttype plug\n\tslave.pcm \"bluealsa\"\n}}\n\
-             ctl.!default {{\n\ttype bluealsa\n}}\n"
-        ),
-        None => "# Cheip OS: written by the shell, sound goes to the phone\n".into(),
+        Some(mac) => format!("# Cheip OS: sound goes to Bluetooth {mac}"),
+        None => "# Cheip OS: sound goes to the phone, v2".into(),
     }
 }
 
+/// ALSA "default" for every app: the Bluetooth headphones when connected
+/// (bluealsa), otherwise the sound card
 pub fn audio_route() {
-    let want = asound_conf(bt_audio_sink().as_deref());
-    if fs::read_to_string(ASOUND_CONF).ok().as_deref() != Some(want.as_str()) {
-        let _ = fs::write(ASOUND_CONF, want);
+    let bt = bt_audio_sink();
+    let want = asound_mark(bt.as_deref());
+    let have = fs::read_to_string(ASOUND_CONF).ok().and_then(|t| t.lines().next().map(str::to_string));
+    if have.as_deref() != Some(want.as_str()) {
+        helper(&["audio-route", bt.as_deref().unwrap_or("phone")]);
     }
 }
 
@@ -1506,6 +1577,18 @@ pub fn timezone() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tablet_words() {
+        TABLET.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(dev_text("About phone"), "About tablet");
+        assert_eq!(dev_text("restart the phone"), "restart the tablet");
+        assert_eq!(dev_text("Restart into Windows Phone"), "Restart into Windows Phone");
+        assert_eq!(dev_text("headphones and a phone number"), "headphones and a phone number");
+        assert_eq!(dev_text("This phone has a 32-bit processor"), "This tablet has a 32-bit processor");
+        TABLET.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(dev_text("About phone"), "About phone");
+    }
+
     use super::*;
 
     #[test]
@@ -1521,8 +1604,8 @@ mod tests {
         let v = parse_bt_devices("Device 11:22:33:44:55:66 JBL Flip 4\nDevice AA:BB:CC:DD:EE:FF AA-BB-CC-DD-EE-FF\nnoise\n");
         assert_eq!(v.len(), 2);
         assert_eq!(v[0], ("11:22:33:44:55:66".into(), "JBL Flip 4".into()));
-        assert!(asound_conf(Some("11:22:33:44:55:66")).contains("defaults.bluealsa.device \"11:22:33:44:55:66\""));
-        assert!(!asound_conf(None).contains("bluealsa"));
+        assert!(asound_mark(Some("11:22:33:44:55:66")).ends_with("11:22:33:44:55:66"));
+        assert!(!asound_mark(None).contains("Bluetooth"));
         assert_eq!(pick_control(&["Mic".into(), "JBL A2DP".into()]).as_deref(), Some("JBL A2DP"));
         assert_eq!(pick_control(&["ADC1".into(), "RX1 Digital".into(), "RX4 Digital".into()]).as_deref(), Some("RX4 Digital"));
         assert_eq!(parse_db("Mono: 104 [-20.00dB]"), Some(-20.0));

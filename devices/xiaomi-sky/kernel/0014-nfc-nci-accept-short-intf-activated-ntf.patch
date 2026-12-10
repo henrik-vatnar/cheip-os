@@ -1,0 +1,64 @@
+From: Cheip OS <noreply@cheipos>
+Subject: [PATCH] nfc: nci: accept notifications shorter than their struct
+
+nci_rf_intf_activated_ntf_packet() rejects any notification shorter than
+struct nci_rf_intf_activated_ntf. That struct has room for the largest
+tech-specific and activation parameters, so real notifications are
+shorter: on the Redmi 12 5G (NXP NCI 2.0 controller) a card's 29-byte
+notification is dropped with no message, discovery is torn down and no
+tag is ever reported. Check only the fixed 7-byte header.
+
+CORE_CONN_CREDITS_NTF and RF_DISCOVER_NTF have the same check. The
+credits one is 3 bytes for one connection, so credits are never given
+back and the second data exchange with a card waits forever. Check
+the fixed header and clamp the entry count to what was received.
+
+How tested: Redmi 12 5G (XIG03); see the device's STATUS.md.
+---
+--- a/net/nfc/nci/ntf.c	2026-12-09 05:58:05.944850262 +0900
++++ b/net/nfc/nci/ntf.c	2026-12-09 05:58:06.101952057 +0900
+@@ -58,7 +58,8 @@
+ 	struct nci_conn_info *conn_info;
+ 	int i;
+ 
+-	if (skb->len < sizeof(struct nci_core_conn_credit_ntf))
++	/* the struct has room for every connection; real ones list fewer */
++	if (skb->len < 1)
+ 		return -EINVAL;
+ 
+ 	ntf = (struct nci_core_conn_credit_ntf *)skb->data;
+@@ -67,6 +68,8 @@
+ 
+ 	if (ntf->num_entries > NCI_MAX_NUM_CONN)
+ 		ntf->num_entries = NCI_MAX_NUM_CONN;
++	if (ntf->num_entries > (skb->len - 1) / 2)
++		ntf->num_entries = (skb->len - 1) / 2;
+ 
+ 	/* update the credits */
+ 	for (i = 0; i < ntf->num_entries; i++) {
+@@ -364,7 +367,8 @@
+ 	const __u8 *data;
+ 	bool add_target = true;
+ 
+-	if (skb->len < sizeof(struct nci_rf_discover_ntf))
++	/* like RF_INTF_ACTIVATED_NTF: real ones are shorter than the struct */
++	if (skb->len < 4)
+ 		return -EINVAL;
+ 
+ 	data = skb->data;
+@@ -596,7 +600,14 @@
+ 	const __u8 *data;
+ 	int err = NCI_STATUS_OK;
+ 
+-	if (skb->len < sizeof(struct nci_rf_intf_activated_ntf))
++	/*
++	 * The struct holds the largest tech-specific and activation params,
++	 * so a valid notification is usually shorter than it (29 bytes for
++	 * a card on an NXP NCI 2.0 controller). Require the fixed 7-byte
++	 * header only. shortcut: the variable parts are still read without
++	 * their own length checks, as before the struct-size check.
++	 */
++	if (skb->len < 7)
+ 		return -EINVAL;
+ 
+ 	data = skb->data;

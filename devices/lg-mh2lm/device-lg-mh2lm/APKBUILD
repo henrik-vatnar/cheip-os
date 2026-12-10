@@ -1,0 +1,86 @@
+# Reference: <https://postmarketos.org/devicepkg>
+maintainer="Cheip OS <noreply@cheipstudio.org>"
+pkgname=device-lg-mh2lm
+pkgdesc="LG G8X ThinQ"
+pkgver=1
+pkgrel=7
+url="https://postmarketos.org"
+license="MIT"
+arch="aarch64"
+options="!check !archcheck"
+depends="
+	alsa-utils
+	firmware-qcom-adreno-a640
+	hexagonrpcd
+	iio-sensor-proxy
+	libcamera
+	libcamera-gstreamer
+	libcamera-ipa
+	linux-firmware-ath10k
+	linux-postmarketos-qcom-sm8150
+	mkbootimg
+	postmarketos-base
+	rmtfs
+	soc-qcom
+"
+makedepends="devicepkg-dev"
+subpackages="
+	$pkgname-openrc
+	$pkgname-systemd
+"
+install="$pkgname-openrc.post-install"
+source="
+	deviceinfo
+	kernel-cmdline.conf
+	81-libssc-lg-mh2lm.rules
+	hexagonrpcd-sdsp.conf
+	hexagonrpcd-sdsp-lg-mh2lm.conf
+	lg-mh2lm-alsa.conf
+	lg-mh2lm-firmware.initd
+	lg-mh2lm-firmware.service
+	lg-mh2lm-firmware.sh
+	modules-initfs
+"
+
+build() {
+	devicepkg_build $startdir $pkgname
+}
+
+package() {
+	devicepkg_package $startdir $pkgname
+
+	# Firmware stays on the phone's partitions, see the script
+	install -Dm755 "$srcdir"/lg-mh2lm-firmware.sh \
+		"$pkgdir"/usr/libexec/lg-mh2lm-firmware
+
+	# Default sound device and its Master volume
+	install -Dm644 "$srcdir"/lg-mh2lm-alsa.conf \
+		"$pkgdir"/etc/alsa/conf.d/50-lg-mh2lm.conf
+
+	# Sensors: hexagonrpcd serves the sensor DSP the tree the firmware
+	# script builds, iio-sensor-proxy reads the sensors through libssc
+	install -Dm644 "$srcdir"/hexagonrpcd-sdsp.conf \
+		"$pkgdir"/usr/share/hexagonrpcd/hexagonrpcd-sdsp.conf
+	install -Dm644 "$srcdir"/81-libssc-lg-mh2lm.rules \
+		-t "$pkgdir"/usr/lib/udev/rules.d
+}
+
+openrc() {
+	install_if="$pkgname=$pkgver-r$pkgrel openrc"
+	# installed first, so the post-install can add their services
+	depends="hexagonrpcd-openrc iio-sensor-proxy-openrc rmtfs-openrc"
+	install -Dm755 "$srcdir"/lg-mh2lm-firmware.initd \
+		"$subpkgdir"/etc/init.d/lg-mh2lm-firmware
+}
+
+systemd() {
+	install_if="$pkgname=$pkgver-r$pkgrel systemd"
+	depends="hexagonrpcd-systemd"
+	install -Dm644 "$srcdir"/lg-mh2lm-firmware.service \
+		-t "$subpkgdir"/usr/lib/systemd/system
+	install -Dm644 "$srcdir"/hexagonrpcd-sdsp-lg-mh2lm.conf \
+		"$subpkgdir"/usr/lib/systemd/system/hexagonrpcd-sdsp.service.d/lg-mh2lm.conf
+	mkdir -p "$subpkgdir"/usr/lib/systemd/system-preset
+	printf 'enable %s\n' lg-mh2lm-firmware.service hexagonrpcd-sdsp.service \
+		> "$subpkgdir"/usr/lib/systemd/system-preset/80-device-lg-mh2lm.preset
+}

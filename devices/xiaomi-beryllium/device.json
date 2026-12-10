@@ -1,0 +1,29 @@
+{
+  "name": "Xiaomi Poco F1",
+  "codename": "xiaomi-beryllium",
+  "arch": "aarch64",
+  "pmos_device": "xiaomi-beryllium",
+  "status": "port",
+  "maintainer": "sabbirbbs",
+  "works": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "bluetooth",
+    "audio",
+    "charging",
+    "battery",
+    "usb",
+    "modem",
+    "calls",
+    "sms",
+    "sensors",
+    "camera"
+  ],
+  "missing": [
+    "suspend"
+  ],
+  "install": "emmc",
+  "notes": "Snapdragon 845 (SDM845), 6 GB RAM, Adreno 630, 1080x2246 Tianma FHD + FocalTech FT8719 hybrid panel on postmarketOS v26.06 (systemd). Runs on mainline DRM/KMS (SLINT_BACKEND=linuxkms-skia-opengl, SLINT_SCALE_FACTOR=3). Uses systemd + sudo + PulseAudio/PipeWire + q6voiced."
+}

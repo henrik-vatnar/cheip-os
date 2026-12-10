@@ -1,0 +1,107 @@
+From: Cheip OS <noreply@cheipstudio.org>
+Subject: [PATCH] i2c: qcom-geni: fix GPI reads that are the first message
+
+In GPI mode a read is a GO TRE with the read command on the TX channel
+and a DMA TRE on the RX channel. Since the TX descriptor is prepared
+before the RX one, multi_msg is still false when the first message of a
+transfer is a read, as with i2c_master_recv(). The TX channel then gets
+a GO with the write command and a DMA TRE: the controller writes the
+read buffer to the device, the RX TRE is never served and the RX ring
+fills up after 64 reads ("not enough space in ring").
+
+Set multi_msg from the message direction for every message.
+
+The GO of a read had no completion event either: the TX ring only moved
+on at the next write, so a device that only reads filled it up. Ask for
+an end of block event, as an SPI read does; the TX descriptor of a read
+then only reports errors, the RX one completes the transfer.
+
+Also clear the channel's peripheral config when the channel is freed:
+it was left dangling, and the next dmaengine_slave_config() after the
+channel was requested again reallocated freed memory.
+
+Seen with the Synaptics TouchComm touchscreen of the LG G8X, which
+reads with plain I2C reads.
+---
+diff --git a/drivers/dma/qcom/gpi.c b/drivers/dma/qcom/gpi.c
+index c9a6f61..1e9270a 100644
+--- a/drivers/dma/qcom/gpi.c
++++ b/drivers/dma/qcom/gpi.c
+@@ -1668,10 +1668,17 @@ static int gpi_create_i2c_tre(struct gchan *chan, struct gpi_desc *desc,
+ 
+ 		tre->dword[3] = u32_encode_bits(TRE_TYPE_GO, TRE_FLAGS_TYPE);
+ 
+-		if (i2c->multi_msg)
++		/*
++		 * A read's GO is linked to the RX DMA TRE. Like an SPI read it
++		 * asks for an end of block event, or the TX ring never moves
++		 * past it.
++		 */
++		if (i2c->multi_msg) {
+ 			tre->dword[3] |= u32_encode_bits(1, TRE_FLAGS_LINK);
+-		else
++			tre->dword[3] |= u32_encode_bits(1, TRE_FLAGS_IEOB);
++		} else {
+ 			tre->dword[3] |= u32_encode_bits(1, TRE_FLAGS_CHAIN);
++		}
+ 	}
+ 
+ 	if (i2c->op == I2C_READ || i2c->multi_msg == false) {
+@@ -2011,6 +2018,7 @@ static void gpi_free_chan_resources(struct dma_chan *chan)
+ 	gpi_free_ring(&gchan->ch_ring, gpii);
+ 	vchan_free_chan_resources(&gchan->vc);
+ 	kfree(gchan->config);
++	gchan->config = NULL;
+ 
+ 	write_lock_irq(&gpii->pm_lock);
+ 	gchan->pm_state = DISABLE_STATE;
+diff --git a/drivers/i2c/busses/i2c-qcom-geni.c b/drivers/i2c/busses/i2c-qcom-geni.c
+index a4acb78..55e3289 100644
+--- a/drivers/i2c/busses/i2c-qcom-geni.c
++++ b/drivers/i2c/busses/i2c-qcom-geni.c
+@@ -539,6 +539,18 @@ static void i2c_gpi_cb_result(void *cb, const struct dmaengine_result *result)
+ 	complete(&gi2c->done);
+ }
+ 
++/* The TX side of a read: the RX descriptor completes the transfer */
++static void i2c_gpi_cb_tx_read(void *cb, const struct dmaengine_result *result)
++{
++	struct geni_i2c_dev *gi2c = cb;
++
++	if (result->result != DMA_TRANS_NOERROR) {
++		dev_err(gi2c->se.dev, "DMA txn failed:%d\n", result->result);
++		gi2c->err = -EIO;
++		complete(&gi2c->done);
++	}
++}
++
+ static void geni_i2c_gpi_unmap(struct geni_i2c_dev *gi2c, struct i2c_msg *msg,
+ 			       void *tx_buf, dma_addr_t tx_addr,
+ 			       void *rx_buf, dma_addr_t rx_addr)
+@@ -701,7 +713,10 @@ static int geni_i2c_gpi(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[],
+ 		goto err_config;
+ 	}
+ 
+-	desc->callback_result = i2c_gpi_cb_result;
++	if (op == I2C_WRITE && (msgs[msg_idx].flags & I2C_M_RD))
++		desc->callback_result = i2c_gpi_cb_tx_read;
++	else
++		desc->callback_result = i2c_gpi_cb_result;
+ 	desc->callback_param = gi2c;
+ 
+ 	if (!((msgs[msg_idx].flags & I2C_M_RD) && op == I2C_WRITE))
+@@ -816,8 +831,12 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
+ 			peripheral.stretch = 1;
+ 
+ 		peripheral.addr = msgs[i].addr;
+-		if (i > 0 && (!(msgs[i].flags & I2C_M_RD)))
+-			peripheral.multi_msg = false;
++		/*
++		 * A read is a GO on the TX channel with the data coming in on
++		 * RX, also when it is the first message. A write carries its
++		 * data in a DMA TRE on TX.
++		 */
++		peripheral.multi_msg = !!(msgs[i].flags & I2C_M_RD);
+ 
+ 		ret =  geni_i2c_gpi(gi2c, msgs, &config,
+ 				    &tx_addr, &tx_buf, I2C_WRITE, gi2c->tx_c);

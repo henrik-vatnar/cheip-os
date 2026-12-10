@@ -15,6 +15,10 @@ fn main() -> Result<(), slint::PlatformError> {
         if libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE | 4) != 0 {
             eprintln!("cheip-shell: mlockall failed, the shell may be swapped out");
         }
+        // The key of the saved passwords lives in this process once the
+        // phone is unlocked: another program of the same user must not be
+        // able to read our memory (ptrace, /proc/<pid>/mem) or get a dump
+        libc::prctl(libc::PR_SET_DUMPABLE, 0);
         // except Mesa's shader compiler (LLVM, 20 MB): used when shaders are
         // built at the start, then never, and it stayed locked in RAM (05/12)
         std::thread::spawn(|| {
@@ -34,6 +38,7 @@ fn main() -> Result<(), slint::PlatformError> {
             eprintln!("cheip-shell: {} MB of LLVM unlocked", freed >> 20);
         });
     }
+    cheip_shell::controller::display_size_env();
     let ui = AppWindow::new()?;
     // Which renderer really runs: SLINT_BACKEND asks, the GPU adapter answers
     // in CHEIP_RENDERER (it falls back to the CPU when the GPU path fails)

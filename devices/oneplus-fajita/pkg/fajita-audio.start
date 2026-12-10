@@ -1,0 +1,9 @@
+#!/bin/sh
+# OnePlus 6T: route the sound card to the speaker (UCM), once per boot.
+# There is no sound server on Cheip OS to do it.
+for i in 1 2 3 4 5 6 7 8 9 10; do
+	grep -q "OnePlus 6T" /proc/asound/cards 2>/dev/null && break
+	sleep 2
+done
+alsaucm -c "OnePlus 6T" set _verb HiFi set _enadev Speaker > /var/log/cheip-fajita-audio.txt 2>&1
+exit 0

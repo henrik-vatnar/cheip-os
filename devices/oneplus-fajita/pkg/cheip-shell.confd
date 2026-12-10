@@ -1,0 +1,4 @@
+# OnePlus 6T port: the shell runs as the phone user, not as root.
+# The init script takes the first member of the wheel group, and that is
+# root on a pmbootstrap image (wheel:x:10:root,cheip).
+cheip_user="cheip"

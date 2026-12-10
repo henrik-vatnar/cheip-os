@@ -47,7 +47,7 @@ export component PickSheet inherits Rectangle {
         }
         // the folder's content
         list := Flickable {
-            y: 122px; height: parent.height - 122px - 84px;
+            y: 122px; height: sheet.panel-h - 122px - 84px;
             viewport-height: Pick.entries.length * 60px + 12px;
             for e[i] in Pick.entries: Rectangle {
                 property <bool> sel: e.on;
@@ -70,15 +70,15 @@ export component PickSheet inherits Rectangle {
             }
         }
         if Pick.entries.length == 0: Text {
-            y: 150px; width: parent.width; text: Pick.folder-mode ? "No folders in here" : "Nothing in this folder";
+            y: 150px; width: parent.width; text: Pick.folder-mode ? @tr("No folders in here") : @tr("Nothing in this folder");
             color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; horizontal-alignment: center;
         }
         // Cancel and the action
         HorizontalLayout {
-            x: 20px; y: parent.height - 72px; width: parent.width - 40px; height: 48px; spacing: 10px; alignment: end;
+            x: 20px; y: sheet.panel-h - 72px; width: parent.width - 40px; height: 48px; spacing: 10px; alignment: end;
             Rectangle {
                 width: 110px; border-radius: 24px; background: cn.pressed ? Theme.state-pressed : transparent;
-                Text { text: "Cancel"; color: Theme.primary; font-family: Theme.body; font-size: 15px; font-weight: 600; }
+                Text { text: @tr("Cancel"); color: Theme.primary; font-family: Theme.body; font-size: 15px; font-weight: 600; }
                 cn := TouchArea { clicked => { Pick.cancel(); } }
             }
             Rectangle {
@@ -86,7 +86,7 @@ export component PickSheet inherits Rectangle {
                 width: Pick.folder-mode ? 160px : 130px; border-radius: 24px;
                 background: !self.ready ? Theme.container-highest : ok.pressed ? Theme.primary.darker(0.15) : Theme.primary;
                 Text {
-                    text: Pick.folder-mode ? "Save here" : Pick.chosen > 1 ? "Send " + Pick.chosen : "Send";
+                    text: Pick.folder-mode ? @tr("Save here") : Pick.chosen > 1 ? @tr("Send ") + Pick.chosen : @tr("Send");
                     color: parent.ready ? Theme.on-primary : Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; font-weight: 600;
                 }
                 ok := TouchArea { enabled: parent.ready; clicked => { Pick.done(); } }

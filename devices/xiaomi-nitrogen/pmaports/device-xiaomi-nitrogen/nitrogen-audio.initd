@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+description="Mi MAX 3 sound: amplifier file and mixer paths"
+
+depend() {
+	need localmount
+	after modules alsasound
+}
+
+# Runs once and ends; in the background because it waits for the sound card
+start() {
+	ebegin "Setting up sound"
+	/usr/libexec/cheip/nitrogen-audio-setup >/var/log/nitrogen-audio.log 2>&1 &
+	eend 0
+}

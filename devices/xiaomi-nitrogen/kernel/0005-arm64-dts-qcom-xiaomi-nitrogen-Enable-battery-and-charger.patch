@@ -1,0 +1,52 @@
+Subject: [PATCH] arm64: dts: qcom: xiaomi-nitrogen: Enable battery and charger
+
+PM660 charger, fuel gauge and RRADC, with the battery of the stock
+profiles: 5500 mAh, 4.4 V maximum, 3.4 V cut-off. The second (parallel)
+SMB1351 charger of the stock kernel is not used yet, so fast charging may
+be slower than on Android.
+
+---
+diff --git a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+index 7d5e0ac..e524cd4 100644
+--- a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
++++ b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+@@ -47,6 +47,15 @@
+ 		voltage-max-design-microvolt = <4408000>;
+ 	};
+ 
++	battery: battery {
++		compatible = "simple-battery";
++
++		/* from the stock battery profiles: 5500 mAh, 4.4 V, 3.4 V cut-off */
++		charge-full-design-microamp-hours = <5500000>;
++		voltage-min-design-microvolt = <3400000>;
++		voltage-max-design-microvolt = <4400000>;
++	};
++
+ 	chosen {
+ 		#address-cells = <2>;
+ 		#size-cells = <2>;
+@@ -234,6 +243,23 @@
+ 	status = "okay";
+ };
+ 
++&pm660_charger {
++	monitored-battery = <&battery>;
++
++	status = "okay";
++};
++
++&pm660_fg {
++	monitored-battery = <&battery>;
++	power-supplies = <&pm660_charger>;
++
++	status = "okay";
++};
++
++&pm660_rradc {
++	status = "okay";
++};
++
+ &pm660l_wled {
+ 	/* from the stock device tree: 800 kHz, 25 mA, two strings */
+ 	qcom,switching-freq = <800>;

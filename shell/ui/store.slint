@@ -3,7 +3,7 @@
 // follows the window width (any screen)
 import { Theme } from "theme.slint";
 import { StoreG, StoreItem, Shell } from "data.slint";
-import { Icon, Icons, StatusBar, Title, PillButton, Segmented, EmptyState, Field, AppGear, CheipLoader } from "components.slint";
+import { Icon, Icons, StatusBar, Title, PillButton, Segmented, EmptyState, Field, AppGear, CheipLoader, Switch } from "components.slint";
 
 // The app's picture: its icon, or the system glyph on a tinted tile
 component AppTile inherits Rectangle {
@@ -31,7 +31,8 @@ component ActionButton inherits Rectangle {
         background: ta.pressed ? (root.item.action == "Open" ? Theme.container-highest : Theme.primary.darker(0.15)) : (root.item.action == "Open" ? Theme.secondary-container : Theme.primary);
         animate background { duration: Theme.fast; }
         Text {
-            text: root.item.action;
+            // the action is also the Store's own state word: shown translated
+            text: root.item.action == "Open" ? @tr("Open") : root.item.action == "Install" ? @tr("Install") : root.item.action == "Update" ? @tr("Update") : root.item.action;
             color: root.item.action == "Open" ? Theme.on-secondary-container : Theme.on-primary;
             font-family: Theme.body; font-size: root.wide ? 16px : 14px; font-weight: 600;
         }
@@ -134,7 +135,18 @@ component AppPage inherits Rectangle {
                     Image { width: parent.width; height: parent.height; source: img; image-fit: cover; }
                 }
             }
-            Text { text: "About this app"; color: Theme.on-surface; font-family: Theme.body; font-size: 17px; font-weight: 600; }
+            if StoreG.detail-perms: Text { text: @tr("Permissions"); color: Theme.on-surface; font-family: Theme.body; font-size: 17px; font-weight: 600; }
+            if StoreG.detail-perms: Rectangle {
+                height: 128px; border-radius: 24px; background: Theme.container;
+                Icon { x: 18px; y: 20px; d: Icons.camera-f; size: 24px; tint: Theme.on-surface-variant; }
+                Text { x: 58px; y: 0px; height: 64px; width: parent.width - 58px - 76px; text: @tr("Camera"); color: Theme.on-surface; font-family: Theme.body; font-size: 16px; vertical-alignment: center; }
+                Switch { x: parent.width - 68px; y: 16px; on: StoreG.perm-cam; toggled(v) => { StoreG.set-perm(StoreG.detail.id, "cam", v); } }
+                Icon { x: 18px; y: 84px; d: Icons.mic-f; size: 24px; tint: Theme.on-surface-variant; }
+                Text { x: 58px; y: 64px; height: 64px; width: parent.width - 58px - 76px; text: @tr("Microphone"); color: Theme.on-surface; font-family: Theme.body; font-size: 16px; vertical-alignment: center; }
+                Switch { x: parent.width - 68px; y: 80px; on: StoreG.perm-mic; toggled(v) => { StoreG.set-perm(StoreG.detail.id, "mic", v); } }
+            }
+            if StoreG.detail-perms: Text { text: @tr("Off until you allow them. A change counts the next time the app starts"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; wrap: word-wrap; }
+            Text { text: @tr("About this app"); color: Theme.on-surface; font-family: Theme.body; font-size: 17px; font-weight: 600; }
             Text { text: StoreG.detail-desc; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; wrap: word-wrap; }
         }
     }
@@ -151,21 +163,21 @@ component UpdatesPage inherits Rectangle {
         Icon { d: Icons.back; size: 22px; tint: Theme.on-surface; }
         ub := TouchArea { clicked => { StoreG.updates-open = false; } }
     }
-    Text { x: 24px; y: 84px; text: "Updates"; color: Theme.on-surface; font-family: Theme.display; font-size: 28px; font-weight: 500; }
+    Text { x: 24px; y: 84px; text: @tr("Updates"); color: Theme.on-surface; font-family: Theme.display; font-size: 28px; font-weight: 500; }
     Text {
         x: 24px; y: 124px; width: root.width - 48px;
-        text: StoreG.updates.length == 0 ? "All your apps are up to date" : (StoreG.updates.length == 1 ? "1 app can be updated" : StoreG.updates.length + " apps can be updated");
+        text: StoreG.updates.length == 0 ? @tr("All your apps are up to date") : (StoreG.updates.length == 1 ? @tr("1 app can be updated") : StoreG.updates.length + @tr(" apps can be updated"));
         color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px;
     }
     if StoreG.updates.length > 1: PillButton {
-        x: root.width - self.width - 20px; y: 92px; label: "Update all"; solid: true;
+        x: root.width - self.width - 20px; y: 92px; label: @tr("Update all"); solid: true;
         clicked => { StoreG.update-all(); }
     }
     if StoreG.updates.length == 0: EmptyState {
         y: 160px; height: root.height - 160px;
         icon: Icons.check;
-        title: "Up to date";
-        hint: "Cheip OS checks for app updates every few hours";
+        title: @tr("Up to date");
+        hint: @tr("Cheip OS checks for app updates every few hours");
     }
     if StoreG.updates.length > 0: Flickable {
         y: 160px; height: root.height - 160px;
@@ -183,7 +195,7 @@ export component StoreApp inherits Rectangle {
     property <bool> wide: root.width >= 540px && root.width > root.height * 1.05;
     property <length> lx: root.wide ? floor(min(300px, root.width * 0.34) / 1px) * 1px : 0px;
     property <length> cw: root.width - root.lx;
-    Title { x: 24px; y: 40px; text: "Store"; }
+    Title { x: 24px; y: 40px; text: @tr("Store"); }
     if root.wide: Rectangle { x: root.lx - 1px; y: 28px; width: 1px; height: root.height - 28px; background: Theme.outline-variant.with-alpha(0.5); }
     if root.wide: VerticalLayout {
         // a turned phone is 360 px tall: shorter rows so Updates fits
@@ -200,7 +212,7 @@ export component StoreApp inherits Rectangle {
             height: parent.rh; border-radius: parent.rh / 2;
             background: ru.pressed ? Theme.state-pressed : transparent;
             Icon { x: 18px; d: Icons.update; size: 22px; tint: Theme.on-surface-variant; }
-            Text { x: 54px; text: StoreG.updates.length > 0 ? "Updates (" + StoreG.updates.length + ")" : "Updates"; vertical-alignment: center; height: parent.height; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600; }
+            Text { x: 54px; text: StoreG.updates.length > 0 ? @tr("Updates (") + StoreG.updates.length + ")" : @tr("Updates"); vertical-alignment: center; height: parent.height; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600; }
             ru := TouchArea { clicked => { StoreG.detail-open = false; StoreG.updates-open = true; } }
         }
     }
@@ -226,7 +238,7 @@ export component StoreApp inherits Rectangle {
         Field {
             x: 36px; y: 0px; width: parent.width - 36px - (StoreG.query != "" ? 48px : 8px); height: parent.height;
             background: transparent; border-width: 0px;
-            placeholder: "Search apps";
+            placeholder: @tr("Search apps");
             text <=> StoreG.query;
             edited(t) => { StoreG.search(t); }
         }
@@ -262,8 +274,8 @@ export component StoreApp inherits Rectangle {
     if StoreG.tab == 0 && !root.searching && StoreG.apps.length == 0 && !StoreG.loading: EmptyState {
         x: root.lx; width: root.cw; y: root.top; height: root.height - root.top;
         icon: Icons.apps-f;
-        title: "No apps yet";
-        hint: "Connect to Wi-Fi and open the Store again";
+        title: @tr("No apps yet");
+        hint: @tr("Connect to Wi-Fi and open the Store again");
     }
     // search results: one flat list
     if StoreG.loading && (root.searching || StoreG.tab != 0): CheipLoader {
@@ -272,8 +284,8 @@ export component StoreApp inherits Rectangle {
     if root.searching && StoreG.results.length == 0 && !StoreG.loading: EmptyState {
         x: root.lx; width: root.cw; y: root.top; height: root.height - root.top;
         icon: Icons.search;
-        title: "Nothing found";
-        hint: "Try another name or a category";
+        title: @tr("Nothing found");
+        hint: @tr("Try another name or a category");
     }
     if root.searching && StoreG.results.length > 0: Flickable {
         x: root.lx; width: root.cw; y: root.top; height: root.height - root.top;
@@ -303,12 +315,12 @@ export component StoreApp inherits Rectangle {
                     }
                     Text {
                         x: 66px; y: 14px; width: parent.width - 110px;
-                        text: StoreG.updates.length == 1 ? "1 update available" : StoreG.updates.length + " updates available";
+                        text: StoreG.updates.length == 1 ? @tr("1 update available") : StoreG.updates.length + @tr(" updates available");
                         color: Theme.on-primary-container; font-family: Theme.body; font-size: 16px; font-weight: 600; overflow: elide;
                     }
                     Text {
                         x: 66px; y: 37px; width: parent.width - 110px;
-                        text: StoreG.updates[0].name + (StoreG.updates.length > 1 ? " and " + (StoreG.updates.length - 1) + " more" : "");
+                        text: StoreG.updates[0].name + (StoreG.updates.length > 1 ? @tr(" and ") + (StoreG.updates.length - 1) + @tr(" more") : "");
                         color: Theme.on-primary-container.with-alpha(0.8); font-family: Theme.body; font-size: 13px; overflow: elide;
                     }
                     Icon { x: parent.width - 36px; d: Icons.chevron; size: 20px; tint: Theme.on-primary-container; }

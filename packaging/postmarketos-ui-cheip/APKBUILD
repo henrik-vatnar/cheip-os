@@ -1,7 +1,9 @@
 # Maintainer: Eugenio Casale <cheipstudio@gmail.com>
 # Pacchetto UI per pmbootstrap: "pmbootstrap config ui cheip"
 pkgname=postmarketos-ui-cheip
-pkgver=0.3.0
+# placeholder: the real version (the RELEASE file) is written here at build
+# time by the release and by scripts/pmaports-cheip.sh
+pkgver=0.0.0
 pkgrel=0
 pkgdesc="Cheip OS: interfaccia leggera per telefoni con 1 GB di RAM"
 url="https://cheipstudio.org"

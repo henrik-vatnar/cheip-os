@@ -1,5 +1,6 @@
 //! Auto-rotate: the accelerometer (Kionix KX022 on the Lumia 735, through
-//! IIO) says how the phone is held, the backend turns the screen and the
+//! IIO; a DSP's accelerometer through iio-sensor-proxy) says how the phone is
+//! held, the backend turns the screen and the
 //! interface turns into place with an animation.
 //!
 //! Apps, the home and the shade turn; the lock screen stays upright.
@@ -39,6 +40,23 @@ fn mount_matrix(dir: &std::path::Path) -> [[f32; 3]; 3] {
     [[v[0], v[1], v[2]], [v[3], v[4], v[5]], [v[6], v[7], v[8]]]
 }
 
+/// How far the phone leans from level, in degrees (0 = upright or exactly
+/// on its side), for the camera's level line. None with no accelerometer
+/// file or when the phone lies flat
+pub fn roll_deg() -> Option<f32> {
+    static DIR: std::sync::OnceLock<Option<(std::path::PathBuf, [[f32; 3]; 3])>> = std::sync::OnceLock::new();
+    let (dir, m) = DIR.get_or_init(|| accel_dir().map(|d| { let m = mount_matrix(&d); (d, m) })).as_ref()?;
+    let (rx, ry, rz) = (read(dir, "x")?, read(dir, "y")?, read(dir, "z")?);
+    let x = m[0][0] * rx + m[0][1] * ry + m[0][2] * rz;
+    let y = m[1][0] * rx + m[1][1] * ry + m[1][2] * rz;
+    let z = m[2][0] * rx + m[2][1] * ry + m[2][2] * rz;
+    if (x * x + y * y).sqrt() < z.abs() * 0.5 {
+        return None;
+    }
+    let roll = x.atan2(y).to_degrees();
+    Some((roll + 45.0).rem_euclid(90.0) - 45.0)
+}
+
 /// How the phone is held, from one reading: None when flat or unsure
 fn orientation(x: f32, y: f32, z: f32) -> Option<u32> {
     let (ax, ay) = (x.abs(), y.abs());
@@ -57,8 +75,63 @@ fn orientation(x: f32, y: f32, z: f32) -> Option<u32> {
     None
 }
 
+/// The same answer three times in a row counts
+fn settle(o: Option<u32>, last: &mut Option<u32>, same: &mut u32) {
+    if o.is_some() && o == *last {
+        *same += 1;
+    } else {
+        *same = 0;
+    }
+    *last = o;
+    if let (Some(o), true) = (o, *same >= 2) {
+        WANTED.store(o, Ordering::Relaxed);
+    }
+}
+
+/// The accelerometer behind iio-sensor-proxy (a DSP's sensors): it gives the
+/// orientation itself. The claim is dropped while the screen is off, so the
+/// DSP stops reading
+#[cfg(unix)]
+fn follow_proxy() {
+    use crate::sensorproxy::{rotation, Conn, Val};
+    eprintln!("rotate: accelerometer through iio-sensor-proxy");
+    let (mut last, mut same) = (None, 0);
+    let mut conn: Option<Conn> = None;
+    let mut logged = 0;
+    while RUNNING.load(Ordering::SeqCst) {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        if !SCREEN_ON.load(Ordering::Relaxed) {
+            conn = None;
+            continue;
+        }
+        if conn.is_none() {
+            conn = Conn::system().and_then(|mut c| c.claim("Accelerometer").then_some(c));
+            if conn.is_none() {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                continue;
+            }
+        }
+        let Some(c) = conn.as_mut() else { continue };
+        let o = match c.get("AccelerometerOrientation") {
+            Some(Val::Str(s)) => {
+                if logged < 5 && rotation(&s) != last {
+                    eprintln!("rotate: proxy says {s}");
+                    logged += 1;
+                }
+                rotation(&s)
+            }
+            Some(_) => None,
+            None => {
+                conn = None;
+                continue;
+            }
+        };
+        settle(o, &mut last, &mut same);
+    }
+}
+
 /// Sensor thread: reads 5 times a second while auto-rotate is on and the
-/// screen is on; the same answer three times in a row counts
+/// screen is on
 fn start_sensor() {
     // no sensor (and no threads) in the browser demo
     if cfg!(target_arch = "wasm32") {
@@ -68,14 +141,24 @@ fn start_sensor() {
         return;
     }
     std::thread::spawn(|| {
-        // the driver is a module: at boot it can show up after the shell
+        // the driver is a module: at boot it can show up after the shell;
+        // a DSP's sensors (iio-sensor-proxy) take longer still
         let mut tries = 0;
         let dir = loop {
             if let Some(d) = accel_dir() {
                 break d;
             }
+            #[cfg(unix)]
+            if crate::sensorproxy::Conn::system()
+                .and_then(|mut c| c.get("HasAccelerometer"))
+                .is_some_and(|v| matches!(v, crate::sensorproxy::Val::Bool(true)))
+            {
+                follow_proxy();
+                return;
+            }
             tries += 1;
-            if tries > 30 || !RUNNING.load(Ordering::SeqCst) {
+            let limit = if crate::sensorproxy::may_come() { 120 } else { 30 };
+            if tries > limit || !RUNNING.load(Ordering::SeqCst) {
                 eprintln!("rotate: no accelerometer");
                 RUNNING.store(false, Ordering::SeqCst);
                 return;
@@ -102,15 +185,7 @@ fn start_sensor() {
                 eprintln!("rotate: x {x} y {y} z {z} -> {o:?}");
                 logged += 1;
             }
-            if o.is_some() && o == last {
-                same += 1;
-            } else {
-                same = 0;
-            }
-            last = o;
-            if let (Some(o), true) = (o, same >= 2) {
-                WANTED.store(o, Ordering::Relaxed);
-            }
+            settle(o, &mut last, &mut same);
         }
     });
 }
@@ -118,10 +193,6 @@ fn start_sensor() {
 fn stop_sensor() {
     RUNNING.store(false, Ordering::SeqCst);
     WANTED.store(0, Ordering::Relaxed);
-}
-
-pub(crate) fn screen_degrees() -> u32 {
-    NOW.with(|n| n.get())
 }
 
 /// Turn the screen to `deg` with the animation
@@ -199,6 +270,11 @@ fn tick() {
     }
     let want = if !ok { 0 } else if manual != u32::MAX { manual } else if on { WANTED.load(Ordering::Relaxed) } else { 0 };
     turn(&ui, want);
+}
+
+/// Degrees the interface is turned now (0, 90, 270)
+pub fn current() -> u32 {
+    NOW.with(|n| n.get())
 }
 
 /// The rotate button: portrait to landscape and back, whatever the sensor says

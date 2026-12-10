@@ -70,7 +70,7 @@ component NameDialog inherits Rectangle {
     in property <string> ok-label;
     callback ok(string);
     callback cancel();
-    background: Theme.scrim.with-alpha(0.5);
+    background: Theme.scrim.with-alpha(0.45);
     TouchArea { clicked => { root.cancel(); } }
     Rectangle {
         x: 24px; width: root.width - 48px; height: 196px;
@@ -84,12 +84,12 @@ component NameDialog inherits Rectangle {
         }
         f := Field {
             x: 20px; y: 66px; width: parent.width - 40px;
-            text: root.initial; placeholder: "Name";
+            text: root.initial; placeholder: @tr("Name");
             accepted(t) => { if (t != "") { root.ok(t); } }
         }
         HorizontalLayout {
             x: 20px; y: 132px; width: parent.width - 40px; height: 44px; spacing: 8px; alignment: end;
-            PillButton { label: "Cancel"; clicked => { root.cancel(); } }
+            PillButton { label: @tr("Cancel"); clicked => { root.cancel(); } }
             PillButton { label: root.ok-label; solid: true; clicked => { if (f.text != "") { root.ok(f.text); } } }
         }
         init => { f.focus-it(); f.select-all-text(); }
@@ -139,7 +139,7 @@ export component FilesApp inherits Rectangle {
     if Files.view == "home" || root.wide: Flickable {
         x: 0; y: 0; width: root.wide ? root.lx : root.width; height: root.height;
         viewport-height: max(self.height, (root.wide ? 230px + Files.categories.length * 62px : 238px + ceil(Files.categories.length / 2) * 82px) + 24px);
-        Title { x: 16px; y: 34px; text: "Files"; }
+        Title { x: 16px; y: 34px; text: @tr("Files"); }
         AppGear { x: parent.width - 60px; y: 36px; app: "files"; }
         Card {
             x: 16px; y: 92px; width: parent.width - 32px; height: 96px;
@@ -148,7 +148,7 @@ export component FilesApp inherits Rectangle {
                 x: 16px; y: 16px; width: 40px; height: 40px; border-radius: 20px; background: Theme.raised;
                 Icon { d: Icons.disk; size: 18px; }
             }
-            Text { x: 68px; y: 18px; text: "Internal storage"; color: Theme.text; font-family: Theme.body; font-size: 15px; font-weight: 600; }
+            Text { x: 68px; y: 18px; text: @tr("Internal storage"); color: Theme.text; font-family: Theme.body; font-size: 15px; font-weight: 600; }
             Text { x: 68px; y: 38px; width: parent.width - 84px; overflow: elide; text: Files.storage; color: Theme.muted; font-family: Theme.body; font-size: 12px; }
             Rectangle {
                 x: 16px; y: 70px; width: parent.width - 32px; height: 6px; border-radius: 3px; background: Theme.raised; clip: true;
@@ -156,7 +156,7 @@ export component FilesApp inherits Rectangle {
             }
             sta := TouchArea { clicked => { Files.open-storage(); } }
         }
-        Text { x: 16px; y: 210px; text: "Categories"; color: Theme.muted; font-family: Theme.body; font-size: 13px; font-weight: 600; }
+        Text { x: 16px; y: 210px; text: @tr("Categories"); color: Theme.muted; font-family: Theme.body; font-size: 13px; font-weight: 600; }
         for c[i] in Files.categories: Rectangle {
             x: root.wide ? 16px : 16px + mod(i, 2) * (root.cell2 + 10px);
             y: root.wide ? 230px + i * 62px : 238px + floor(i / 2) * 82px;
@@ -173,7 +173,7 @@ export component FilesApp inherits Rectangle {
             cta := TouchArea { clicked => { Files.open-category(c.id); } }
         }
         if Files.scanning && !root.wide: Text {
-            x: 16px; y: 490px; text: "Indexing files…"; color: Theme.faint; font-family: Theme.body; font-size: 12px;
+            x: 16px; y: 490px; text: @tr("Indexing files…"); color: Theme.faint; font-family: Theme.body; font-size: 12px;
         }
     }
 
@@ -184,8 +184,8 @@ export component FilesApp inherits Rectangle {
     if root.wide && Files.view == "home": EmptyState {
         y: 40px; height: parent.height - 40px;
         icon: Icons.folder-f;
-        title: "Pick a category";
-        hint: "Or open Internal storage to browse the folders";
+        title: @tr("Pick a category");
+        hint: @tr("Or open Internal storage to browse the folders");
     }
     // ---------- Intestazione delle viste interne ----------
     if Files.view != "home" && !root.selecting: Rectangle {
@@ -216,12 +216,12 @@ export component FilesApp inherits Rectangle {
         RoundButton { x: 8px; y: 30px; icon: Icons.close; tint: Theme.on-surface; clicked => { Files.clear-selection(); } }
         Text {
             x: 56px; y: 30px; height: 44px; width: parent.width - 56px - all.width - 24px;
-            text: Files.sel-count + " selected"; overflow: elide;
+            text: Files.sel-count + @tr(" selected"); overflow: elide;
             color: Theme.on-surface; font-family: Theme.display; font-weight: 500; font-size: 22px; vertical-alignment: center;
         }
         all := PillButton {
             x: parent.width - self.width - 16px; y: 32px;
-            label: "Select all"; active: true; pad: 16px;
+            label: @tr("Select all"); active: true; pad: 16px;
             clicked => { Files.select-all(); }
         }
     }
@@ -294,7 +294,7 @@ export component FilesApp inherits Rectangle {
     }
     if Files.view != "home" && Files.entries.length == 0: Text {
         x: 32px; y: 300px; width: parent.width - 64px; horizontal-alignment: center; wrap: word-wrap;
-        text: root.clipping ? "Empty folder. Paste here, or open another one" : "Nothing here";
+        text: root.clipping ? @tr("Empty folder. Paste here, or open another one") : @tr("Nothing here");
         color: Theme.muted; font-family: Theme.body; font-size: 14px;
     }
 
@@ -328,10 +328,10 @@ export component FilesApp inherits Rectangle {
         HorizontalLayout {
             padding-left: 6px; padding-right: 6px;
             for a[i] in [
-                { label: "Copy", icon: Icons.copy, on: true },
-                { label: "Move", icon: Icons.forward, on: true },
-                { label: "Rename", icon: Icons.edit, on: Files.sel-count == 1 },
-                { label: "Delete", icon: Icons.trash, on: true },
+                { label: @tr("Copy"), icon: Icons.copy, on: true },
+                { label: @tr("Move"), icon: Icons.forward, on: true },
+                { label: @tr("Rename"), icon: Icons.edit, on: Files.sel-count == 1 },
+                { label: @tr("Delete"), icon: Icons.trash, on: true },
             ]: Rectangle {
                 opacity: a.on ? 1 : 0.38;
                 border-radius: 20px;
@@ -362,18 +362,18 @@ export component FilesApp inherits Rectangle {
         property <bool> here: Files.view == "folder";
         clipbar-text := Text {
             x: 18px; y: 12px; width: parent.width - 36px - paste.width - cancel.width;
-            text: (Files.clip-mode == "move" ? "Move " : "Copy ") + Files.clip-count + (Files.clip-count == 1 ? " item" : " items");
+            text: (Files.clip-mode == "move" ? @tr("Move ") : @tr("Copy ")) + Files.clip-count + (Files.clip-count == 1 ? @tr(" item") : @tr(" items"));
             color: Theme.inverse-on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600; overflow: elide;
         }
         Text {
             x: 18px; y: 34px; width: parent.width - 36px - paste.width - cancel.width;
-            text: Files.view == "folder" ? "Pick a folder" : "Open a folder first";
+            text: Files.view == "folder" ? @tr("Pick a folder") : @tr("Open a folder first");
             color: Theme.inverse-on-surface.with-alpha(0.7); font-family: Theme.body; font-size: 12px; overflow: elide;
         }
         cancel := Rectangle {
             x: parent.width - self.width - paste.width - 14px; y: 14px; width: cl.preferred-width + 24px; height: 40px; border-radius: 20px;
             background: cta2.pressed ? Theme.inverse-primary.with-alpha(0.2) : transparent;
-            cl := Text { text: "Cancel"; color: Theme.inverse-primary; font-family: Theme.body; font-size: 14px; font-weight: 600; }
+            cl := Text { text: @tr("Cancel"); color: Theme.inverse-primary; font-family: Theme.body; font-size: 14px; font-weight: 600; }
             cta2 := TouchArea { clicked => { Files.cancel-clip(); } }
         }
         paste := Rectangle {
@@ -381,14 +381,14 @@ export component FilesApp inherits Rectangle {
             opacity: Files.view == "folder" ? 1 : 0.4;
             background: pta.pressed ? Theme.inverse-primary.darker(0.1) : Theme.inverse-primary;
             Icon { x: 12px; d: Icons.paste; size: 18px; tint: Theme.inverse-surface; }
-            pl := Text { x: 36px; text: "Paste here"; color: Theme.inverse-surface; font-family: Theme.body; font-size: 14px; font-weight: 600; vertical-alignment: center; height: parent.height; }
+            pl := Text { x: 36px; text: @tr("Paste here"); color: Theme.inverse-surface; font-family: Theme.body; font-size: 14px; font-weight: 600; vertical-alignment: center; height: parent.height; }
             pta := TouchArea { enabled: Files.view == "folder"; clicked => { Files.paste(); } }
         }
     }
 
     // Conferma eliminazione
     if root.confirm: Rectangle {
-        background: Theme.scrim.with-alpha(0.5);
+        background: Theme.scrim.with-alpha(0.45);
         TouchArea { clicked => { root.confirm = false; } }
         Rectangle {
             x: 24px; y: (parent.height - self.height) / 2; width: parent.width - 48px;
@@ -399,35 +399,35 @@ export component FilesApp inherits Rectangle {
             Icon { x: (parent.width - 24px) / 2; y: 20px; d: Icons.trash; size: 24px; tint: Theme.error; }
             ct := Text {
                 x: 24px; y: 56px; width: parent.width - 48px; height: self.preferred-height;
-                text: Files.sel-count == 1 ? "Delete " + Files.sel-name + "?" : "Delete " + Files.sel-count + " items?";
+                text: Files.sel-count == 1 ? @tr("Delete ") + Files.sel-name + "?" : @tr("Delete ") + Files.sel-count + @tr(" items?");
                 horizontal-alignment: center;
                 color: Theme.on-surface; font-family: Theme.display; font-size: 20px; font-weight: 500; wrap: word-wrap;
             }
             cs := Text {
                 x: 24px; y: ct.y + ct.height + 6px; width: parent.width - 48px; height: self.preferred-height; horizontal-alignment: center;
-                text: "This can't be undone"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; wrap: word-wrap;
+                text: @tr("This can't be undone"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; wrap: word-wrap;
             }
             HorizontalLayout {
                 x: 20px; y: parent.height - 60px; width: parent.width - 40px; height: 40px; spacing: 8px; alignment: end;
-                PillButton { label: "Cancel"; clicked => { root.confirm = false; } }
-                PillButton { label: "Delete"; danger: true; clicked => { root.confirm = false; Files.remove-selected(); } }
+                PillButton { label: @tr("Cancel"); clicked => { root.confirm = false; } }
+                PillButton { label: @tr("Delete"); danger: true; clicked => { root.confirm = false; Files.remove-selected(); } }
             }
         }
     }
     if root.creating: NameDialog {
-        title: "New folder"; initial: ""; ok-label: "Create";
+        title: @tr("New folder"); initial: ""; ok-label: "Create";
         ok(t) => { root.creating = false; Files.mkdir(t); }
         cancel => { root.creating = false; }
     }
     if root.renaming: NameDialog {
-        title: "Rename"; initial: Files.sel-name; ok-label: "Rename";
+        title: @tr("Rename"); initial: Files.sel-name; ok-label: "Rename";
         ok(t) => { root.renaming = false; Files.rename-selected(t); }
         cancel => { root.renaming = false; }
     }
 
     // A file job on its thread: the wheel, the UI stays alive under it
     if Files.busy: Rectangle {
-        background: Theme.scrim.with-alpha(0.35);
+        background: Theme.scrim.with-alpha(0.45);
         TouchArea { }
         Rectangle {
             x: 40px; width: parent.width - 80px; height: 168px; y: (parent.height - self.height) / 2;
@@ -551,7 +551,7 @@ export component FilesApp inherits Rectangle {
         }
         if Files.viewer == "none": Text {
             y: 280px; width: parent.width;
-            text: "No preview for this file type";
+            text: @tr("No preview for this file type");
             color: Theme.muted; font-family: Theme.body; font-size: 13px; horizontal-alignment: center;
         }
 
@@ -708,16 +708,16 @@ export component FilesApp inherits Rectangle {
             }
         }
         HorizontalLayout {
-            y: parent.height - 84px; height: 52px; padding-left: 24px; padding-right: 24px; spacing: 10px; alignment: end;
+            y: apk.panel-h - 84px; height: 52px; padding-left: 24px; padding-right: 24px; spacing: 10px; alignment: end;
             PillButton {
                 height: 52px;
-                label: Files.apk-state == "done" ? "Done" : "Cancel";
+                label: Files.apk-state == "done" ? @tr("Done") : @tr("Cancel");
                 clicked => { if (Files.apk-state != "installing") { Files.apk-shown = false; } }
             }
-            if Files.apk-state == "done": PillButton { height: 52px; pad: 28px; label: "Open"; solid: true; clicked => { Files.apk-shown = false; Files.apk-open(); } }
+            if Files.apk-state == "done": PillButton { height: 52px; pad: 28px; label: @tr("Open"); solid: true; clicked => { Files.apk-shown = false; Files.apk-open(); } }
             if Files.apk-state != "done": PillButton {
                 height: 52px; pad: 28px;
-                label: Files.apk-state == "installing" ? "Installing…" : (Files.apk-state == "error" ? "Try again" : "Install");
+                label: Files.apk-state == "installing" ? (Files.apk-installed ? @tr("Updating…") : @tr("Installing…")) : (Files.apk-state == "error" ? @tr("Try again") : (Files.apk-installed ? @tr("Update") : @tr("Install")));
                 solid: true;
                 clicked => { if (Files.apk-state != "installing") { Files.apk-install(); } }
             }

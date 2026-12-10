@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Headphone jack of the Mi MAX 3: move the sound when a plug goes in or out.
+
+The kernel's PM660L codec reports the plug on the "Headset Jack" input device.
+Plugged: playback goes to the headphone outputs instead of the speaker
+amplifier, and a headset's microphone replaces the phone's.
+
+The volume slider of Cheip OS only knows the speaker's control, so this also
+copies that level to the headphones' digital gain whenever it changes.
+"""
+import fcntl, glob, os, re, select, signal, subprocess, sys, time
+
+READY = "/run/nitrogen-audio-ready"     # written by nitrogen-audio-setup
+
+SPEAKER = "SEC_MI2S_RX Audio Mixer MultiMedia1"
+HEADPHONES = "LPI_MI2S_RX_0 Audio Mixer MultiMedia1"
+# Inside the codec; harmless while the sound goes to the speaker
+HEADPHONE_PATH = [
+    ("Digital RX1 MIX1 INP1", "RX1"),
+    ("Digital RX2 MIX1 INP1", "RX2"),
+    ("RDAC2 MUX", "RX2"),
+    ("HPHL", "Switch"),
+    ("HPHR", "Switch"),
+    ("ADC2 MUX", "INP2"),               # the headset microphone's input
+]
+VOLUME = "Speaker Playback Volume"      # 0..15, what the slider moves
+HEADPHONE_GAINS = ["Digital RX1 Digital", "Digital RX2 Digital"]
+TOP_DB, BOTTOM_DB, MUTE_DB = -6, -40, -84   # below 0 dB: spare the ears
+
+SW_HEADPHONE, SW_MICROPHONE, SW_LINEOUT = 2, 4, 6
+EV_SW = 5
+SUBSCRIBE_EVENTS = 0xC0045516           # SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS
+
+
+def log(text):
+    print(time.strftime("%F %T"), text, flush=True)
+
+
+def amixer(*args):
+    p = subprocess.run(["amixer", "-c0", *args], capture_output=True, text=True)
+    if p.returncode:
+        log(f"amixer {' '.join(args)}: {p.stderr.strip()}")
+    return p.stdout
+
+
+def cset(name, value):
+    amixer("-q", "cset", f"name={name}", value)
+
+
+def cget(name):
+    m = re.search(r": values=(\d+)", amixer("cget", f"name={name}"))
+    return int(m.group(1)) if m else None
+
+
+def headphone_db(step):
+    """The speaker control's step (0..15) as headphone gain in dB."""
+    if step <= 0:
+        return MUTE_DB
+    return round(BOTTOM_DB + min(step, 15) * (TOP_DB - BOTTOM_DB) / 15)
+
+
+def set_headphone_gain(step):
+    for control in HEADPHONE_GAINS:
+        # "--": a negative level would be read as an option
+        amixer("-q", "--", "sset", control, f"{headphone_db(step)}dB")
+
+
+def set_output(headphones):
+    old, new = (SPEAKER, HEADPHONES) if headphones else (HEADPHONES, SPEAKER)
+    # The old one off first: the audio DSP keeps one output per stream, and
+    # turning the new one on first would leave the old one half connected
+    cset(old, "0")
+    cset(new, "1")
+
+
+def set_mic(headset):
+    cset("Digital DEC1 MUX", "ADC2" if headset else "ADC1")
+
+
+def find_jack():
+    for path in sorted(glob.glob("/dev/input/event*")):
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        bits = bytearray(8)
+        try:
+            # EVIOCGBIT(EV_SW)
+            fcntl.ioctl(fd, (2 << 30) | (len(bits) << 16) | (0x45 << 8) | (0x20 + EV_SW), bits)
+        except OSError:
+            bits = bytearray(8)
+        if bits[0] & (1 << SW_HEADPHONE):
+            return fd
+        os.close(fd)
+
+
+def read_jack(fd):
+    """(something to listen with is plugged in, it has a microphone)"""
+    state = bytearray(8)
+    # EVIOCGSW
+    fcntl.ioctl(fd, (2 << 30) | (len(state) << 16) | (0x45 << 8) | 0x1B, state)
+    on = lambda sw: bool(state[0] & (1 << sw))
+    return on(SW_HEADPHONE) or on(SW_LINEOUT), on(SW_MICROPHONE)
+
+
+def drain(fd):
+    try:
+        while os.read(fd, 4096):
+            pass
+    except BlockingIOError:
+        pass
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    while not os.path.exists(READY):    # the speaker setup would undo ours
+        time.sleep(1)
+    jack = find_jack()
+    if jack is None:
+        sys.exit("nitrogen-jack: no headphone jack input device")
+    mixer = os.open("/dev/snd/controlC0", os.O_RDONLY | os.O_NONBLOCK)
+    fcntl.ioctl(mixer, SUBSCRIBE_EVENTS, (1).to_bytes(4, sys.byteorder))
+
+    for name, value in HEADPHONE_PATH:
+        cset(name, value)
+    if cget("ADC2 Volume") == 0:        # untouched: same gain as the main mic
+        cset("ADC2 Volume", "6")
+    # A saved mixer state may have left the headphone output connected. The
+    # speaker goes off first: once the stream is taken from it, switching it
+    # off no longer disconnects it
+    cset(SPEAKER, "0")
+    cset(HEADPHONES, "1")
+    cset(HEADPHONES, "0")
+
+    plugged = headset = step = None
+    try:
+        while True:
+            now_plugged, now_headset = read_jack(jack)
+            now_step = cget(VOLUME)
+            if now_step is None:
+                now_step = 10
+            # the gain first, so headphones never start at an old, loud level
+            if now_plugged and (now_step != step or not plugged):
+                set_headphone_gain(now_step)
+            if now_plugged != plugged:
+                set_output(now_plugged)
+                log("headphones" if now_plugged else "speaker")
+            if now_headset != headset:
+                set_mic(now_headset)
+                log("headset microphone" if now_headset else "phone microphone")
+            plugged, headset, step = now_plugged, now_headset, now_step
+            for fd in select.select([jack, mixer], [], [])[0]:
+                drain(fd)
+    finally:
+        if plugged:
+            set_output(False)
+        if headset:
+            set_mic(False)
+
+
+if __name__ == "__main__":
+    main()

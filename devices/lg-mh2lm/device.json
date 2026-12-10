@@ -1,0 +1,13 @@
+{
+  "name": "LG G8X ThinQ",
+  "codename": "lg-mh2lm",
+  "arch": "aarch64",
+  "pmos_device": "lg-mh2lm",
+  "soc": "Snapdragon 855 (SM8150)",
+  "status": "port",
+  "maintainer": "Mrrobi",
+  "works": ["usb", "display", "touch", "wifi", "bluetooth", "audio", "charging", "gpu", "vibration", "camera-rear", "camera-front", "flash", "rotation", "sensors"],
+  "missing": ["headset jack", "modem", "suspend"],
+  "install": "fastboot",
+  "files": "Kernel: linux-postmarketos-qcom-sm8150 from pmaports with the device tree patch in kernel/. Device package in device-lg-mh2lm/. Bring-up notes in README.md."
+}

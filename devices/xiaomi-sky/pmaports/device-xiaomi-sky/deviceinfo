@@ -1,0 +1,43 @@
+# Reference: <https://postmarketos.org/deviceinfo>
+deviceinfo_format_version="0"
+deviceinfo_name="Xiaomi Redmi 12 5G"
+deviceinfo_manufacturer="Xiaomi"
+deviceinfo_codename="xiaomi-sky"
+deviceinfo_year="2023"
+deviceinfo_dtb="qcom/sm4450-xiaomi-sky"
+deviceinfo_arch="aarch64"
+
+# Device related
+deviceinfo_chassis="handset"
+deviceinfo_keyboard="false"
+deviceinfo_external_storage="true"
+deviceinfo_screen_width="1080"
+deviceinfo_screen_height="2460"
+deviceinfo_getty="ttyMSM0;115200"
+
+# Bootloader related
+deviceinfo_flash_method="fastboot"
+# clk/pd_ignore_unused: keep the splash display's clocks and power domains on until MDSS is described
+# panic=0: a crash reboots the phone, so a black screen can be told apart from a hang
+# shortcut: rdinit= points nowhere on purpose (boot test 3): a reboot ~10 s in proves the kernel reached userspace. Remove after the test.
+deviceinfo_kernel_cmdline="console=ttyMSM0,115200 console=tty0 loglevel=3 clk_ignore_unused pd_ignore_unused panic=0"
+deviceinfo_generate_bootimg="true"
+# Offsets and page size from the stock vendor_boot (XIG03 V14.0.2.0).
+# The stock image is header v4 (DTB in vendor_boot); v2 keeps our DTB inside
+# boot.img so `fastboot boot` works without touching vendor_boot.
+# shortcut: ABL accepting a v2 image is not tested yet; if it refuses, move to v4.
+deviceinfo_header_version="2"
+deviceinfo_flash_pagesize="4096"
+deviceinfo_flash_offset_base="0x00000000"
+deviceinfo_flash_offset_kernel="0x00008000"
+# Not the stock 0x01000000 / 0x01f00000: the mainline Image is ~41 MB once
+# ABL has unpacked it, and with the ramdisk inside it ABL stays in fastboot
+deviceinfo_flash_offset_ramdisk="0x06000000"
+deviceinfo_flash_offset_second="0x00000000"
+deviceinfo_flash_offset_tags="0x00000100"
+deviceinfo_flash_offset_dtb="0x05000000"
+# 512: the rootfs image goes on the microSD card (UFS would need 4096)
+deviceinfo_rootfs_image_sector_size="512"
+
+# zram is built in with only LZO (CONFIG_ZRAM_BACKEND_LZO); the default zstd fails
+deviceinfo_zram_swap_algo="lzo-rle"

@@ -1,0 +1,66 @@
+From: Cheip OS <noreply@cheipos>
+Subject: [PATCH] clk/iommu: qcom: SM4450 GPU power-on without a GMU
+
+The SM4450 GPU SMMU needs GPU_CC_HLOS1_VOTE_GPU_SMMU_CLK (0x7000, from the
+stock gpucc driver) or the first register access stalls the bus and the
+phone freezes. Keep it on like the other always-on GPU_CC branches.
+
+Its A613 has no GMU (it runs through a GMU wrapper, like the A610), so
+the GX GDSC must really be switched on by the kernel instead of being
+left to a GMU; make CX its parent like on SM6115.
+
+The stock kernel also limits this SMMU to 5 context banks and 7 stream
+match groups; cap them the same way on SM4450.
+
+How tested: Redmi 12 5G (XIG03); see the device's STATUS.md.
+---
+diff -urN a/drivers/clk/qcom/gpucc-sm4450.c b/drivers/clk/qcom/gpucc-sm4450.c
+--- a/drivers/clk/qcom/gpucc-sm4450.c	2026-12-09 01:23:37.893447758 +0900
++++ b/drivers/clk/qcom/gpucc-sm4450.c	2026-12-09 01:23:37.914554394 +0900
+@@ -688,8 +688,9 @@
+ 	.reset_count = 3,
+ 	.pd = {
+ 		.name = "gpu_gx_gdsc",
+-		.power_on = gdsc_gx_do_nothing_enable,
+ 	},
++	/* no GMU on the A613 to switch GX on: the kernel does it, as for the A610 */
++	.parent = &gpu_cc_cx_gdsc.pd,
+ 	.pwrsts = PWRSTS_OFF_ON,
+ 	.flags = CLAMP_IO | AON_RESET | SW_RESET | POLL_CFG_GDSCR,
+ };
+@@ -786,6 +787,8 @@
+ 	qcom_branch_set_clk_en(regmap, 0x93a4); /* GPU_CC_CB_CLK */
+ 	qcom_branch_set_clk_en(regmap, 0x9004); /* GPU_CC_CXO_AON_CLK */
+ 	qcom_branch_set_clk_en(regmap, 0x900c); /* GPU_CC_DEMET_CLK */
++	/* the GPU SMMU hangs the bus when accessed without this vote */
++	qcom_branch_set_clk_en(regmap, 0x7000); /* GPU_CC_HLOS1_VOTE_GPU_SMMU_CLK */
+ 
+ 	return qcom_cc_really_probe(&pdev->dev, &gpu_cc_sm4450_desc, regmap);
+ }
+diff -urN a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c	2026-12-09 01:23:37.895807972 +0900
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c	2026-12-09 01:23:37.914665064 +0900
+@@ -604,7 +604,23 @@
+ 	.context_fault_needs_threaded_irq = true,
+ };
+ 
++/*
++ * SM4450: the hypervisor keeps context banks and stream match groups above
++ * what the stock kernel uses (5 and 7, its num-*-override). Touching them
++ * faults or hangs, so stay inside.
++ */
++static int qcom_adreno_smmu_500_cfg_probe(struct arm_smmu_device *smmu)
++{
++	if (of_device_is_compatible(smmu->dev->of_node, "qcom,sm4450-smmu-500")) {
++		smmu->num_context_banks = min(smmu->num_context_banks, 5U);
++		smmu->num_mapping_groups = min(smmu->num_mapping_groups, 7U);
++	}
++
++	return 0;
++}
++
+ static const struct arm_smmu_impl qcom_adreno_smmu_500_impl = {
++	.cfg_probe = qcom_adreno_smmu_500_cfg_probe,
+ 	.init_context = qcom_adreno_smmu_init_context,
+ 	.def_domain_type = qcom_smmu_def_domain_type,
+ 	.reset = arm_mmu500_reset,

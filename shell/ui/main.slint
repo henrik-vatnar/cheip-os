@@ -1,7 +1,7 @@
 import { Theme } from "theme.slint";
-import { Setup, Calc, Style, Clock, Sys, Shell, Cal, Notes, Cam, Phone, Msg, Web, Files, Settings, ScreenId, AppEntry, NotifItem, ToggleItem, RecentItem, DayCell, EventItem, NoteItem, CallRow, ContactRow, ThreadRow, Bubble, WebBlock, TabRow, LogSection, FileRow, WifiRow, CatRow, AlarmRow, CityRow, LapRow, SRow, Swatch, StoreG, DetoxG, WebG, Audio, Radio, Weather, AppOpts, Pick, SimG, MailG } from "data.slint";
+import { Setup, Calc, Style, Clock, Sys, Shell, Cal, Notes, Cam, HelperCam, Phone, Msg, Web, Files, Settings, ScreenId, AppEntry, NotifItem, ToggleItem, RecentItem, DayCell, EventItem, NoteItem, CallRow, ContactRow, ThreadRow, Bubble, WebBlock, TabRow, LogSection, FileRow, WifiRow, CatRow, AlarmRow, CityRow, LapRow, SRow, Swatch, StoreG, DetoxG, WebG, Audio, Radio, Weather, AppOpts, Pick, SimG, MailG } from "data.slint";
 import { LockScreen, HomeScreen, ControlsPanel, SwitcherScreen } from "screens.slint";
-import { CalendarApp, NotesApp, CameraApp, WlView } from "apps.slint";
+import { CalendarApp, NotesApp, CameraApp, HelperCameraApp, WlView } from "apps.slint";
 import { PhoneApp, CallOverlay } from "phone.slint";
 import { MessagesApp } from "messages.slint";
 import { BrowserApp } from "browser.slint";
@@ -9,23 +9,28 @@ import { FilesApp } from "files.slint";
 import { StoreApp } from "store.slint";
 import { AppOptsPage } from "appopts.slint";
 import { DetoxApp, DetoxHome } from "detox.slint";
-import { WebBar, WebAddress, WebTabs, WebMenu, WebHomeSheet, WebSelBar } from "webchrome.slint";
+import { WebBar, WebTop, WebAddress, WebTabs, WebMenu, WebHomeSheet, WebSelBar } from "webchrome.slint";
 import { TwentyApp, TowerApp } from "games.slint";
 import { WeatherApp } from "weather.slint";
 import { MailApp } from "mail.slint";
+import { NovaApp, NovaCall, Nova, NovaChat, NovaMsg, Ink } from "../../apps/novagram/ui/app.slint";
+export { Nova, NovaChat, NovaMsg }
+import { MapsApp, Maps, MapTile, MapLabel, MapPlace, MapStep } from "../../apps/maps/ui/app.slint";
+export { Maps, MapTile, MapLabel, MapPlace, MapStep }
 import { MusicApp, RadioApp } from "audio.slint";
 import { SettingsApp } from "settings.slint";
 import { ClockApp, AlarmOverlay, CityPicker } from "clock.slint";
 import { CalculatorApp } from "calculator.slint";
 import { SetupScreen } from "setup.slint";
-import { Icon, Icons, StatusBar, Shapes, PillButton, CheipLoader } from "components.slint";
+import { Icon, Icons, StatusBar, Shapes, PillButton, CheipLoader, AppGear } from "components.slint";
 import { BootSplash } from "splash.slint";
 import { Keyboard, Kbd } from "keyboard.slint";
 import { PickSheet } from "picker.slint";
+import { ShareSheet } from "share.slint";
 import { SimPinScreen } from "sim.slint";
 
-export { SimG, Pick, PickEntry, StoreG, StoreItem, WlLayer, DetoxG, DetoxItem, WebG, WebTab, Games, TileCell, TowerBlock, Weather, WxHour, WxDay, WxPlace, Audio, Music, Radio, MediaRow, AppOpts, OptRow, MailG, MailRow, MailBox, MailAtt } from "data.slint";
-export { Setup, Calc, Kbd, Theme, Icons, Style, Clock, Sys, Shell, Cal, Notes, Cam, Phone, Msg, Web, Files, Settings, ScreenId, AppEntry, NotifItem, ToggleItem, RecentItem, DayCell, EventItem, NoteItem, CallRow, ContactRow, ThreadRow, Bubble, WebBlock, TabRow, FileRow, WifiRow, CatRow, AlarmRow, CityRow, LapRow, SRow, Swatch }
+export { ShareG, SimG, Pick, PickEntry, StoreG, StoreItem, WlLayer, DetoxG, DetoxItem, WebG, WebTab, Games, TileCell, TowerBlock, Weather, WxHour, WxDay, WxPlace, Audio, Music, Radio, MediaRow, AppOpts, OptRow, MailG, MailRow, MailBox, MailAtt } from "data.slint";
+export { Setup, Calc, Kbd, Theme, Icons, Style, Clock, Sys, Shell, Cal, Notes, Cam, HelperCam, Phone, Msg, Web, Files, Settings, ScreenId, AppEntry, NotifItem, ToggleItem, RecentItem, DayCell, EventItem, NoteItem, CallRow, ContactRow, ThreadRow, Bubble, WebBlock, TabRow, FileRow, WifiRow, CatRow, AlarmRow, CityRow, LapRow, SRow, Swatch }
 
 // System log: what the phone is doing (cores, clock, charger, USB, network, input)
 component LogApp inherits Rectangle {
@@ -34,8 +39,8 @@ component LogApp inherits Rectangle {
     Timer { interval: 4s; running: true; triggered => { Sys.refresh-log(); } }
     init => { Sys.refresh-log(); }
     StatusBar { y: 0; width: parent.width; }
-    Text { x: 24px; y: 40px; text: "Log"; color: Theme.on-surface; font-family: Theme.display; font-size: 30px; font-weight: 500; }
-    Text { x: 24px; y: 80px; width: parent.width - 48px; text: "What the phone is doing, updated every few seconds"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; }
+    Text { x: 24px; y: 40px; text: @tr("Log"); color: Theme.on-surface; font-family: Theme.display; font-size: 30px; font-weight: 500; }
+    Text { x: 24px; y: 80px; width: parent.width - 48px; text: @tr("What the ") + Sys.dev + @tr(" is doing, updated every few seconds"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; }
     Flickable {
         x: 16px; y: 112px; width: parent.width - 32px; height: parent.height - 120px;
         viewport-height: col.preferred-height + 24px;
@@ -113,7 +118,7 @@ component NavKey inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: "Cheip OS";
+    title: @tr("Cheip OS");
     preferred-width: 360px;
     preferred-height: 640px;
     background: Theme.surface;
@@ -124,11 +129,11 @@ export component AppWindow inherits Window {
     // clock and battery updates cost almost nothing (0.6.0 kept redrawing
     // the whole interface behind it: battery drain while locked)
     property <bool> awake: !Shell.screen-off;
-    property <string> camera-lens: Cam.available && root.awake && Shell.screen == ScreenId.home
+    property <string> camera-lens: HelperCam.available && root.awake && Shell.screen == ScreenId.home
         && Shell.app-open && Shell.app-id == "camera" && !Shell.controls-open
-        ? (Cam.front ? "front" : "back") : "";
-    changed camera-lens => { Cam.select(root.camera-lens); }
-    property <bool> system-app: Shell.app-id == "calendar" || Shell.app-id == "notes" || Shell.app-id == "camera" || Shell.app-id == "settings" || Shell.app-id == "phone" || Shell.app-id == "messages" || Shell.app-id == "browser" || Shell.app-id == "files" || Shell.app-id == "clock" || Shell.app-id == "calculator" || Shell.app-id == "store" || Shell.app-id == "detox" || Shell.app-id == "2048" || Shell.app-id == "tower" || Shell.app-id == "weather" || Shell.app-id == "music" || Shell.app-id == "radio" || Shell.app-id == "mail";
+        ? (HelperCam.front ? "front" : "back") : "";
+    changed camera-lens => { HelperCam.select(root.camera-lens); }
+    property <bool> system-app: Shell.app-id == "calendar" || Shell.app-id == "notes" || Shell.app-id == "camera" || Shell.app-id == "settings" || Shell.app-id == "phone" || Shell.app-id == "messages" || Shell.app-id == "browser" || Shell.app-id == "files" || Shell.app-id == "clock" || Shell.app-id == "calculator" || Shell.app-id == "store" || Shell.app-id == "detox" || Shell.app-id == "2048" || Shell.app-id == "tower" || Shell.app-id == "weather" || Shell.app-id == "music" || Shell.app-id == "radio" || Shell.app-id == "mail" || Shell.app-id == "novagram" || Shell.app-id == "maps";
 
     // Avanzamento del gesto di chiusura (0 = app intera, 1 = scheda piccola)
     property <float> drag-p: min(1, max(0, Shell.close-drag / 420px));
@@ -140,6 +145,10 @@ export component AppWindow inherits Window {
     // (as Android does), the apps get the width minus the rail. A tablet on
     // its side keeps them at the bottom, grouped in the middle
     property <bool> land: root.width > root.height;
+    // A tablet: the browser as on a computer (tabs on top, desktop pages)
+    property <bool> web-desk: Sys.dev == "tablet";
+    // the browser's page in full screen (a video): no bars, no status bar
+    property <bool> web-full: Shell.app-open && Shell.wl-app && Shell.app-id == "browser" && WebG.full;
     property <length> side-w: root.land && root.height < 600px && Sys.nav-buttons && root.unlocked && !root.kb-open ? 48px : 0px;
     property <length> nav-h: Sys.nav-buttons && root.side-w == 0px ? 40px : 0px;
     // Space at the bottom taken by the keyboard or the navigation buttons
@@ -147,6 +156,14 @@ export component AppWindow inherits Window {
 
     // Auto-rotate: the whole interface turns into its new orientation
     // (the screen itself is turned by the backend, this is the animation)
+    // hardware Back and Menu keys (Galaxy S4): as the navigation buttons
+    public function hw-back() { rotwrap.go-back(); }
+    public function hw-recents() {
+        Shell.controls-open = false;
+        if (Shell.screen == ScreenId.switcher) { Shell.screen = ScreenId.home; }
+        else { rotwrap.into-switcher(); }
+    }
+
     rotwrap := Rectangle {
     width: root.width; height: root.height;
     transform-rotation: Shell.rot-from * 1deg;
@@ -292,8 +309,20 @@ export component AppWindow inherits Window {
                 Text { x: 20px; y: 222px; width: parent.width - 40px; text: WebG.title; color: Theme.on-surface; font-family: Theme.display; font-size: 24px; font-weight: 600; wrap: word-wrap; }
                 for i in 6: Rectangle { x: 20px; y: 300px + i * 22px; width: (parent.width - 40px) * (i == 5 ? 0.6 : 1); height: 10px; border-radius: 5px; background: Theme.container-high; }
             }
-            if Shell.wl-app: WlView { width: parent.width; height: parent.height; bottom: Shell.app-id == "browser" ? 64px : 0px; }
-            if Shell.app-id == "browser": WebBar { y: parent.height - 64px; width: parent.width; }
+            if Shell.wl-app: WlView {
+                width: parent.width; height: parent.height;
+                full: root.web-full;
+                bottom: Shell.app-id == "browser" && !root.web-desk && !root.web-full ? 64px : 0px;
+                top-extra: Shell.app-id == "browser" && root.web-desk ? 92px : 0px;
+            }
+            // The Calculator as its own program draws the same page: the
+            // gear for its options is the shell's, in the same place
+            if Shell.wl-app && Shell.wl-has-frame && Shell.app-id == "calculator": AppGear {
+                x: 16px + (parent.width > parent.height ? (parent.width - 32px) * 0.42 : parent.width - 32px) - 52px; y: 52px;
+                app: "calculator";
+            }
+            if Shell.app-id == "browser" && !root.web-desk && !root.web-full: WebBar { y: parent.height - 64px; width: parent.width; }
+            if Shell.app-id == "browser" && root.web-desk && !root.web-full: WebTop { y: 28px; width: parent.width; }
             if Shell.app-id == "browser" && WebG.selection != "" && !WebG.menu-open && !WebG.tabs-open && !WebG.editing: WebSelBar {
                 x: (parent.width - self.width) / 2; y: parent.height - 64px - self.height - 14px;
             }
@@ -308,11 +337,22 @@ export component AppWindow inherits Window {
             if Shell.app-id == "tower": TowerApp { }
             if Shell.app-id == "weather": WeatherApp { }
             if Shell.app-id == "mail": MailApp { }
+            // Novagram (apps/novagram): its own colours, the system's bar on top
+            if Shell.app-id == "novagram": Rectangle {
+                NovaApp { }
+                StatusBar { y: 0; width: parent.width; fg: Ink.cream; }
+            }
+            // Maps (apps/maps): the map under the status bar, edge to edge
+            if Shell.app-id == "maps": Rectangle {
+                MapsApp { }
+                StatusBar { y: 0; width: parent.width; }
+            }
             if Shell.app-id == "music": MusicApp { }
             if Shell.app-id == "radio": RadioApp { }
             if Shell.app-id == "calendar": CalendarApp { }
             if Shell.app-id == "notes": NotesApp { }
-            if Shell.app-id == "camera": CameraApp { }
+            if Shell.app-id == "camera" && HelperCam.available: HelperCameraApp { }
+            if Shell.app-id == "camera" && !HelperCam.available: CameraApp { }
             if Shell.app-id == "settings": SettingsApp { }
             if Shell.app-id == "clock": ClockApp { }
             if Shell.app-id == "calculator" && !Shell.wl-app: CalculatorApp { }
@@ -335,7 +375,7 @@ export component AppWindow inherits Window {
     // redraws when an app opens or closes, only its colour follows what is
     // under it (the wallpaper or the app)
     // (not over Detox: its home draws its own, and none at night)
-    if root.awake && Shell.screen == ScreenId.home && !Shell.controls-open && !(DetoxG.active && !Shell.app-open): StatusBar {
+    if root.awake && Shell.screen == ScreenId.home && !Shell.controls-open && !root.web-full && !(DetoxG.active && !Shell.app-open): StatusBar {
         system: true; y: 0; width: root.width;
         fg: Shell.app-open ? Theme.on-surface : Style.wp-ink;
         animate fg { duration: 220ms; easing: Theme.ease; }
@@ -362,7 +402,7 @@ export component AppWindow inherits Window {
     }
 
     // The open app shrinks into the first switcher card (the most recent app)
-    function into-switcher() {
+    public function into-switcher() {
         if (Shell.app-open) {
             Shell.from-x = switcher.card-x;
             Shell.from-y = switcher.card-y + 32px;
@@ -375,7 +415,7 @@ export component AppWindow inherits Window {
 
     // Back: one step back inside the app first (a page, a folder, a viewer,
     // the previous web page); the app closes only from its first screen
-    function go-back() {
+    public function go-back() {
         if (Shell.folder-open && !Shell.app-open) { Shell.folder-open = false; return; }
         if (Shell.controls-open) { Shell.controls-open = false; return; }
         if (AppOpts.open) { AppOpts.open = false; return; }
@@ -395,6 +435,12 @@ export component AppWindow inherits Window {
             if ((Shell.app-id == "music" || Shell.app-id == "radio") && Audio.full) { Audio.full = false; return; }
             if (Shell.app-id == "radio" && Radio.pod-open) { Radio.pod-open = false; return; }
             if (Shell.app-id == "weather" && Weather.adding) { Weather.adding = false; return; }
+            if (Shell.app-id == "maps" && Maps.gps-ask) { Maps.gps-ask = false; return; }
+            if (Shell.app-id == "maps" && Maps.searching) { Maps.searching = false; return; }
+            if (Shell.app-id == "maps" && Maps.steps-open) { Maps.steps-open = false; return; }
+            if (Shell.app-id == "maps" && (Maps.place-open || Maps.route-shown) && !Maps.navigating) { Maps.clear(); return; }
+            if (Shell.app-id == "novagram" && Nova.menu) { Nova.menu = false; return; }
+            if (Shell.app-id == "novagram" && Nova.chatting) { Nova.close(); return; }
             if (Shell.app-id == "mail" && MailG.composing) { MailG.composing = false; return; }
             if (Shell.app-id == "mail" && MailG.drawer) { MailG.drawer = false; return; }
             if (Shell.app-id == "mail" && MailG.reading) { MailG.close-reading(); return; }
@@ -427,11 +473,13 @@ export component AppWindow inherits Window {
     // Gesture navigation (chosen in Settings): short swipe up = home, long = recents.
     // Lite: the app does not follow the finger, the gesture is judged on release
     if root.unlocked && !root.kb-open && !Sys.nav-buttons: gbar := Rectangle {
-        // a turned phone is only 360 px tall: a taller strip to start on and
-        // a shorter swipe for the recent apps (170 px was half the screen)
-        y: root.height - self.height; height: root.width > root.height ? 48px : 28px;
-        // landscape: the edge of the glass reads touches late, so a taller
-        // strip, and the recent apps further up (a home swipe went there)
+        // a turned phone is only 360 px tall: a slightly taller strip than
+        // upright and a shorter swipe for the recent apps (170 px was half
+        // the screen). Not more: at 84 px it took every scroll that began in
+        // the lower quarter of an app. What made the bar itself deaf there
+        // was the touch mapping (a press on the edge fell outside the window)
+        y: root.height - self.height; height: root.width > root.height ? 40px : 28px;
+        // landscape: the recent apps further up (a home swipe went there)
         property <length> recents-d: root.width > root.height ? min(170px, root.height * 0.45) : min(170px, root.height * 0.3);
         property <length> d: 0px;
         // finger speed, px per ms, up is positive (smoothed)
@@ -445,8 +493,11 @@ export component AppWindow inherits Window {
             background: (Shell.app-open || Shell.controls-open) ? Theme.on-surface.with-alpha(0.6) : Style.wp-ink.with-alpha(0.75);
         }
         TouchArea {
+            enabled: !Shell.gbar-pass;
+            property <length> far: 0px;
             moved => {
                 let was = parent.d;
+                self.far = max(self.far, max(abs(self.mouse-x - self.pressed-x), abs(self.mouse-y - self.pressed-y)));
                 parent.d = max(0px, self.pressed-y - self.mouse-y);
                 // a light tick where letting go opens the recent apps
                 if (was <= parent.recents-d && parent.d > parent.recents-d) { Shell.haptic(); }
@@ -459,6 +510,7 @@ export component AppWindow inherits Window {
             }
             pointer-event(ev) => {
                 if (ev.kind == PointerEventKind.down) {
+                    self.far = 0px;
                     parent.vy = 0; parent.last-d = 0px; parent.last-t = animation-tick();
                     if (Shell.app-open) { Shell.capture-app(); }
                 }
@@ -468,12 +520,15 @@ export component AppWindow inherits Window {
                     // a quick flick up closes it even from a short swipe
                     let back = parent.vy < -0.25;
                     let fling = parent.vy > 0.7 && d > 14px;
-                    if (ev.kind == PointerEventKind.cancel || back) {
+                    if (ev.kind == PointerEventKind.up && self.far < 10px) {
+                        // a tap, not a swipe: for the button or the app under the strip
+                        Shell.tap-through(self.mouse-x, gbar.y + self.mouse-y);
+                    } else if (ev.kind == PointerEventKind.cancel || back) {
                         // nothing: the window glides back to full screen
                     } else if (d > parent.recents-d && parent.vy < 1.2) {
                         Shell.controls-open = false;
                         rotwrap.into-switcher();
-                    } else if (d > 40px || fling) {
+                    } else if (d > (root.width > root.height ? 26px : 40px) || fling) {
                         Shell.controls-open = false;
                         // an app's info page over the home goes too
                         // home: every sheet and popup over the home or an app goes too
@@ -621,6 +676,7 @@ export component AppWindow inherits Window {
 
     // the Cheip OS picker, over any app (the browser asks for it)
     PickSheet { width: root.width; height: root.height - root.kb-h; }
+    ShareSheet { width: root.width; height: root.height; }
     // screenshot: a short white flash over everything
     Rectangle {
         background: #ffffff;
@@ -639,6 +695,9 @@ export component AppWindow inherits Window {
         animate y { duration: Theme.slow; easing: Theme.ease; }
         visible: self.y < root.height - 0.5px;
     }
+
+    // a Telegram call (Novagram), over everything like a phone call
+    if Nova.call-on: NovaCall { width: root.width; height: root.height; }
 
     // Snackbar
     // a compact dark pill that fits its text (two lines at most), the same
@@ -801,9 +860,9 @@ export component AppWindow inherits Window {
             y: (root.height - self.preferred-height) / 2;
             spacing: 14px;
             for item in [
-                { id: "off", label: "Power off", icon: Icons.power-f },
-                { id: "reboot", label: "Restart", icon: Icons.restart-f },
-                { id: "lock", label: "Lock", icon: Icons.lock-f },
+                { id: "off", label: @tr("Power off"), icon: Icons.power-f },
+                { id: "reboot", label: @tr("Restart"), icon: Icons.restart-f },
+                { id: "lock", label: @tr("Lock"), icon: Icons.lock-f },
             ]: Rectangle {
                 height: 76px;
                 border-radius: 38px;
@@ -830,7 +889,7 @@ export component AppWindow inherits Window {
         CheipLoader { x: (parent.width - 64px) / 2; y: parent.height / 2 - 60px; size: 64px; tint: #9ef2e0; }
         Text {
             y: parent.height / 2 + 22px; width: parent.width; horizontal-alignment: center;
-            text: Shell.powering == "reboot" ? "Restarting" : "Powering off";
+            text: Shell.powering == "reboot" ? @tr("Restarting") : @tr("Powering off");
             color: #e8efec; font-family: Theme.display; font-size: 22px; font-weight: 500;
         }
     }
@@ -849,18 +908,18 @@ export component AppWindow inherits Window {
             Icon { x: (parent.width - 36px) / 2; y: 46px; d: Icons.restart-f; size: 36px; tint: Theme.on-primary-container; }
             Text {
                 y: 118px; width: parent.width; horizontal-alignment: center;
-                text: "Cheip OS " + Sys.update-version + " is ready";
+                text: @tr("Cheip OS ") + Sys.update-version + @tr(" is ready");
                 color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500;
             }
             Text {
                 x: 28px; y: 156px; width: parent.width - 56px; horizontal-alignment: center; wrap: word-wrap;
-                text: "Restart the phone to finish the update. Your apps and data stay as they are.";
+                text: @tr("Restart the ") + Sys.dev + @tr(" to finish the update. Your apps and data stay as they are.");
                 color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px;
             }
             HorizontalLayout {
                 y: 222px; height: 52px; padding-left: 24px; padding-right: 24px; spacing: 12px;
-                PillButton { label: "Later"; active: true; clicked => { Sys.update-dialog = false; } }
-                PillButton { label: "Restart now"; icon: Icons.restart-f; solid: true; clicked => { Sys.update-dialog = false; Sys.reboot-now(); } }
+                PillButton { label: @tr("Later"); active: true; clicked => { Sys.update-dialog = false; } }
+                PillButton { label: @tr("Restart now"); icon: Icons.restart-f; solid: true; clicked => { Sys.update-dialog = false; Sys.reboot-now(); } }
             }
         }
     }
@@ -882,7 +941,7 @@ export component AppWindow inherits Window {
         Icon { d: Icons.bolt-f; size: 72px; tint: Theme.on-primary-container; }
         Text {
             y: parent.height / 2 + 130px; width: parent.width;
-            text: Sys.has-battery ? "Charging · " + Sys.battery + "%" : "Charging";
+            text: Sys.has-battery ? @tr("Charging · ") + Sys.battery + "%" : @tr("Charging");
             color: white; font-family: Theme.display; font-size: 24px; font-weight: 500; horizontal-alignment: center;
         }
         TouchArea { }

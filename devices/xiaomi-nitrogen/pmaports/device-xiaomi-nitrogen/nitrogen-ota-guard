@@ -1,0 +1,28 @@
+#!/bin/sh
+# Which Cheip OS update repository this phone may use.
+#
+# The shared package postmarketos-ui-cheip adds the official repository.
+# Since 0.6.35 it has an aarch64 folder with the shared packages only
+# (cheip-shell, postmarketos-ui-cheip, Store apps), never a device package or
+# a kernel, so this phone keeps it and gets the official updates. If this
+# build has its own update channel (/usr/share/cheip/ota-base), that one
+# replaces the official one, on the channel chosen in Settings.
+#
+# Runs after every apk transaction (/etc/apk/commit_hooks.d) and at start.
+# NITROGEN_ROOT is only for trying the script on a computer.
+r=${NITROGEN_ROOT:-}
+f=$r/etc/apk/repositories
+[ -f "$f" ] || exit 0
+base=$(grep -m1 '^https://' "$r/usr/share/cheip/ota-base" 2>/dev/null)
+ch=stable
+[ "$(cat "$r/etc/cheip/channel" 2>/dev/null)" = test ] && ch=test
+tmp=$f.nitrogen
+# grep: 1 only means that no line is left, 2 that it failed
+# no channel of its own: the official one stays as it is
+[ -n "$base" ] || exit 0
+grep -v 'cheip-os/ota' "$f" > "$tmp"
+[ $? -le 1 ] || { rm -f "$tmp"; exit 0; }
+echo "$base/$ch/devices/xiaomi-nitrogen" >> "$tmp"
+cmp -s "$tmp" "$f" || cat "$tmp" > "$f"
+rm -f "$tmp"
+exit 0

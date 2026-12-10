@@ -1,0 +1,35 @@
+Subject: [PATCH] arm64: dts: qcom: xiaomi-nitrogen: Enable the modem and Wi-Fi
+
+The Wi-Fi chip (WCN3990) is started through the modem, so both are enabled.
+The supplies are the ones of the stock device tree (same as the Redmi Note
+6 Pro). The modem firmware comes from the phone's own modem partition,
+loaded at run time by msm-firmware-loader.
+
+---
+diff --git a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+index b946404..b13689b 100644
+--- a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
++++ b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+@@ -192,6 +192,22 @@
+ 	};
+ };
+ 
++&remoteproc_mss {
++	firmware-name = "mba.mbn", "modem.mdt";
++
++	status = "okay";
++};
++
++&wifi {
++	vdd-0.8-cx-mx-supply = <&vreg_l5a_0p848>;
++	vdd-1.8-xo-supply = <&vreg_l9a_1p8>;
++	vdd-1.3-rfa-supply = <&vreg_l6a_1p3>;
++	vdd-3.3-ch0-supply = <&vreg_l19a_3p3>;
++	vdd-3.3-ch1-supply = <&vreg_l19a_3p3>;
++
++	status = "okay";
++};
++
+ &mdss {
+ 	status = "okay";
+ };

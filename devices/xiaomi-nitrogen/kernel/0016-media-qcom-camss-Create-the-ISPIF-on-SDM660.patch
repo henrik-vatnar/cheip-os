@@ -1,0 +1,65 @@
+Subject: [PATCH] media: qcom: camss: Fix capture on SDM660
+
+Three problems seen on a Mi MAX 3:
+- The ISPIF is never allocated for SDM660 although its resources and code
+  exist, so the CSID is linked straight to the VFE and no frame arrives.
+- The CSIPHY clock (csiN_phy) has no rates listed, so it stays at 19.2 MHz
+  and no frame is received from the sensor.
+- A power domain link that was never made is deleted when a capture is torn
+  down after a timeout (NULL pointer dereference).
+
+---
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe.c b/drivers/media/platform/qcom/camss/camss-vfe.c
+index 319d191..8399691 100644
+--- a/drivers/media/platform/qcom/camss/camss-vfe.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe.c
+@@ -878,7 +878,7 @@ void vfe_isr_reset_ack(struct vfe_device *vfe)
+  */
+ void vfe_pm_domain_off(struct vfe_device *vfe)
+ {
+-	if (!vfe->genpd)
++	if (!vfe->genpd || !vfe->genpd_link)
+ 		return;
+ 
+ 	device_link_del(vfe->genpd_link);
+diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
+index 2123f63..47e107d 100644
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -830,7 +830,7 @@ static const struct camss_subdev_resources csiphy_res_660[] = {
+ 				{ 0 },
+ 				{ 0 },
+ 				{ 100000000, 200000000, 269333333 },
+-				{ 0 } },
++				{ 100000000, 200000000, 269333333 } },
+ 		.reg = { "csiphy0", "csiphy0_clk_mux" },
+ 		.interrupt = { "csiphy0" },
+ 		.csiphy = {
+@@ -849,7 +849,7 @@ static const struct camss_subdev_resources csiphy_res_660[] = {
+ 				{ 0 },
+ 				{ 0 },
+ 				{ 100000000, 200000000, 269333333 },
+-				{ 0 } },
++				{ 100000000, 200000000, 269333333 } },
+ 		.reg = { "csiphy1", "csiphy1_clk_mux" },
+ 		.interrupt = { "csiphy1" },
+ 		.csiphy = {
+@@ -868,7 +868,7 @@ static const struct camss_subdev_resources csiphy_res_660[] = {
+ 				{ 0 },
+ 				{ 0 },
+ 				{ 100000000, 200000000, 269333333 },
+-				{ 0 } },
++				{ 100000000, 200000000, 269333333 } },
+ 		.reg = { "csiphy2", "csiphy2_clk_mux" },
+ 		.interrupt = { "csiphy2" },
+ 		.csiphy = {
+@@ -5388,7 +5388,8 @@ static int camss_probe(struct platform_device *pdev)
+ 	if (camss->res->version == CAMSS_8x16 ||
+ 	    camss->res->version == CAMSS_8x39 ||
+ 	    camss->res->version == CAMSS_8x53 ||
+-	    camss->res->version == CAMSS_8x96) {
++	    camss->res->version == CAMSS_8x96 ||
++	    camss->res->version == CAMSS_660) {
+ 		camss->ispif = devm_kcalloc(dev, 1, sizeof(*camss->ispif), GFP_KERNEL);
+ 		if (!camss->ispif)
+ 			return -ENOMEM;

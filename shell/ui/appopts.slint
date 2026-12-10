@@ -83,16 +83,16 @@ export component AppOptsPage inherits Rectangle {
                 }
                 if AppOpts.glyph != "": Icon { x: (parent.width - 44px) / 2; y: 22px; d: AppOpts.glyph; size: 44px; tint: Theme.on-primary-container; }
                 Text { y: 102px; width: parent.width; text: AppOpts.name; color: Theme.on-surface; font-family: Theme.display; font-weight: 500; font-size: 26px; horizontal-alignment: center; overflow: elide; }
-                Text { y: 138px; width: parent.width; text: "Version " + AppOpts.version; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; horizontal-alignment: center; }
+                Text { y: 138px; width: parent.width; text: @tr("Version ") + AppOpts.version; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; horizontal-alignment: center; }
             }
             HorizontalLayout {
                 alignment: center; spacing: 10px; height: 60px; padding-bottom: 12px;
-                if !AppOpts.installed: PillButton { label: "Install"; icon: Icons.download; solid: true; clicked => { AppOpts.add(); } }
-                if AppOpts.installed && AppOpts.has-update: PillButton { label: "Update"; icon: Icons.update; solid: true; clicked => { AppOpts.update(); } }
-                PillButton { label: "Store page"; icon: Icons.bag-f; active: AppOpts.installed && !AppOpts.has-update; solid: false; clicked => { AppOpts.store-page(); } }
-                if AppOpts.installed && AppOpts.removable: PillButton { label: "Remove"; icon: Icons.trash; clicked => { AppOpts.remove(); } }
+                if !AppOpts.installed: PillButton { label: @tr("Install"); icon: Icons.download; solid: true; clicked => { AppOpts.add(); } }
+                if AppOpts.installed && AppOpts.has-update: PillButton { label: @tr("Update"); icon: Icons.update; solid: true; clicked => { AppOpts.update(); } }
+                PillButton { label: @tr("Store page"); icon: Icons.bag-f; active: AppOpts.installed && !AppOpts.has-update; solid: false; clicked => { AppOpts.store-page(); } }
+                if AppOpts.installed && AppOpts.removable: PillButton { label: @tr("Remove"); icon: Icons.trash; clicked => { AppOpts.remove(); } }
             }
-            if AppOpts.options.length > 0: Head { text: "Options"; }
+            if AppOpts.options.length > 0: Head { text: @tr("Options"); }
             for o[i] in AppOpts.options: OptLine { o: o; first: i == 0; last: i == AppOpts.options.length - 1; }
         }
     }

@@ -1,0 +1,124 @@
+# Reference: <https://postmarketos.org/devicepkg>
+# Based on device-xiaomi-tulip (MIT), pmaports.
+maintainer="XerlB <XerlB@users.noreply.github.com>"
+pkgname=device-xiaomi-nitrogen
+pkgdesc="Xiaomi Mi MAX 3"
+pkgver=1
+pkgrel=13
+url="https://postmarketos.org"
+license="MIT"
+arch="aarch64"
+options="!check !archcheck"
+# First bring-up: no vendor firmware package yet. Wi-Fi, GPU and modem
+# firmware are added when those parts are.
+depends="
+	linux-xiaomi-nitrogen
+	mkbootimg
+	postmarketos-base
+	firmware-qcom-adreno-a530
+	mesa-dri-gallium
+	msm-firmware-loader
+	soc-qcom-sdm660
+	soc-qcom-sdm660-rproc
+	alsa-utils
+	ffmpeg
+	py3-numpy
+	py3-pillow
+	python3
+	v4l-utils
+"
+makedepends="devicepkg-dev"
+builddir="$srcdir"
+source="
+	deviceinfo
+	modules-initfs
+	nitrogen-modprobe.conf
+	shell.env
+	60-nitrogen-gpu.rules
+	61-nitrogen-flash.rules
+	cheip-camera
+	cheip-ir
+	nitrogen_focus.py
+	nitrogen-camera-setup
+	nitrogen-camera.initd
+	nitrogen_isp.c
+	nitrogen-audio-setup
+	nitrogen-audio.initd
+	nitrogen-jack
+	nitrogen-jack.initd
+	nitrogen-asound.conf
+	cheip-location
+	cheip-sleep
+	nitrogen-rtc
+	nitrogen-rtc.initd
+	78-nitrogen-modem.rules
+	nitrogen-modem-watch
+	nitrogen-modem.initd
+	cheip-airplane
+	nitrogen-ota-guard
+	nitrogen-ota.initd
+	ota-packages
+	ota-base
+	ota-key
+"
+
+build() {
+	devicepkg_build $startdir $pkgname
+	# the camera's pixel work (needs no libc)
+	${CC:-gcc} -O3 -shared -fPIC -fno-builtin -nostdlib \
+		-o "$builddir"/libnitrogenisp.so "$srcdir"/nitrogen_isp.c
+}
+
+package() {
+	devicepkg_package $startdir $pkgname
+	install -Dm644 "$srcdir"/nitrogen-modprobe.conf "$pkgdir"/etc/modprobe.d/nitrogen.conf
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+	install -Dm644 "$srcdir"/60-nitrogen-gpu.rules "$pkgdir"/usr/lib/udev/rules.d/60-nitrogen-gpu.rules
+	install -Dm644 "$srcdir"/61-nitrogen-flash.rules "$pkgdir"/usr/lib/udev/rules.d/61-nitrogen-flash.rules
+	install -Dm755 "$srcdir"/cheip-camera "$pkgdir"/usr/libexec/cheip/cheip-camera
+	install -Dm755 "$builddir"/libnitrogenisp.so "$pkgdir"/usr/libexec/cheip/libnitrogenisp.so
+	install -Dm755 "$srcdir"/cheip-ir "$pkgdir"/usr/libexec/cheip/cheip-ir
+	install -Dm755 "$srcdir"/nitrogen_focus.py "$pkgdir"/usr/libexec/cheip/nitrogen_focus.py
+	install -Dm755 "$srcdir"/nitrogen-camera-setup "$pkgdir"/usr/libexec/cheip/nitrogen-camera-setup
+	install -Dm755 "$srcdir"/nitrogen-camera.initd "$pkgdir"/etc/init.d/nitrogen-camera
+	install -Dm755 "$srcdir"/nitrogen-audio-setup "$pkgdir"/usr/libexec/cheip/nitrogen-audio-setup
+	install -Dm755 "$srcdir"/nitrogen-audio.initd "$pkgdir"/etc/init.d/nitrogen-audio
+	install -Dm755 "$srcdir"/nitrogen-jack "$pkgdir"/usr/libexec/cheip/nitrogen-jack
+	install -Dm755 "$srcdir"/nitrogen-jack.initd "$pkgdir"/etc/init.d/nitrogen-jack
+	install -Dm644 "$srcdir"/nitrogen-asound.conf "$pkgdir"/etc/alsa/conf.d/90-nitrogen.conf
+	install -Dm755 "$srcdir"/cheip-location "$pkgdir"/usr/libexec/cheip/cheip-location
+	install -Dm755 "$srcdir"/cheip-sleep "$pkgdir"/usr/libexec/cheip/cheip-sleep
+	install -Dm755 "$srcdir"/nitrogen-rtc "$pkgdir"/usr/libexec/cheip/nitrogen-rtc
+	install -Dm755 "$srcdir"/nitrogen-rtc.initd "$pkgdir"/etc/init.d/nitrogen-rtc
+	mkdir -p "$pkgdir"/etc/runlevels/default
+	ln -s /etc/init.d/nitrogen-rtc "$pkgdir"/etc/runlevels/default/nitrogen-rtc
+	install -Dm644 "$srcdir"/78-nitrogen-modem.rules "$pkgdir"/usr/lib/udev/rules.d/78-nitrogen-modem.rules
+	install -Dm755 "$srcdir"/nitrogen-modem-watch "$pkgdir"/usr/libexec/cheip/nitrogen-modem-watch
+	install -Dm755 "$srcdir"/nitrogen-modem.initd "$pkgdir"/etc/init.d/nitrogen-modem
+	install -Dm755 "$srcdir"/cheip-airplane "$pkgdir"/usr/libexec/cheip/cheip-airplane
+	mkdir -p "$pkgdir"/etc/runlevels/default
+	ln -s /etc/init.d/nitrogen-modem "$pkgdir"/etc/runlevels/default/nitrogen-modem
+	# picks the SIM slot at start; installed with the modem packages but
+	# not switched on by them
+	ln -s /etc/init.d/msm-modem-uim-selection "$pkgdir"/etc/runlevels/default/msm-modem-uim-selection
+	ln -s /etc/init.d/nitrogen-audio "$pkgdir"/etc/runlevels/default/nitrogen-audio
+	ln -s /etc/init.d/nitrogen-camera "$pkgdir"/etc/runlevels/default/nitrogen-camera
+	ln -s /etc/init.d/nitrogen-jack "$pkgdir"/etc/runlevels/default/nitrogen-jack
+	# Cheip OS lets its author's SSH key in over the USB cable for remote
+	# repairs. Off on this phone; delete this file to switch it on
+	install -Dm644 /dev/null "$pkgdir"/var/lib/cheip/remote-off
+	# Updates over the air: never from the official repository (no build for
+	# this phone there), see nitrogen-ota-guard
+	install -Dm755 "$srcdir"/nitrogen-ota-guard "$pkgdir"/usr/libexec/cheip/nitrogen-ota-guard
+	install -Dm755 "$srcdir"/nitrogen-ota-guard "$pkgdir"/etc/apk/commit_hooks.d/nitrogen-ota.sh
+	install -Dm755 "$srcdir"/nitrogen-ota.initd "$pkgdir"/etc/init.d/nitrogen-ota
+	ln -s /etc/init.d/nitrogen-ota "$pkgdir"/etc/runlevels/default/nitrogen-ota
+	# packages of this phone that an update brings besides the shared system
+	install -Dm644 "$srcdir"/ota-packages "$pkgdir"/usr/share/cheip/ota-packages
+	install -Dm644 "$srcdir"/ota-base "$pkgdir"/usr/share/cheip/ota-base
+	if grep -q 'BEGIN PUBLIC KEY' "$srcdir"/ota-key; then
+		install -Dm644 "$srcdir"/ota-key "$pkgdir"/etc/apk/keys/cheip-nitrogen.rsa.pub
+	fi
+}
+
+sha512sums=""

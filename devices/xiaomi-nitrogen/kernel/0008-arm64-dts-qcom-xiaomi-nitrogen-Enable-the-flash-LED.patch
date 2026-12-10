@@ -1,0 +1,32 @@
+Subject: [PATCH] arm64: dts: qcom: xiaomi-nitrogen: Enable the flash LED
+
+PM660L flash module, for the flashlight. Torch current as in the stock
+device tree, flash current limited to half of it.
+
+---
+diff --git a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+index d604a21..fff9273 100644
+--- a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
++++ b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+@@ -292,6 +292,21 @@
+ 	status = "okay";
+ };
+ 
++&pm660l_flash {
++	status = "okay";
++
++	/* the two rear flash LEDs (stock channels 0 and 1), driven together */
++	led-0 {
++		function = LED_FUNCTION_FLASH;
++		color = <LED_COLOR_ID_WHITE>;
++		led-sources = <1>, <2>;
++		/* torch: 100 mA a channel, as stock; flash: half of stock */
++		led-max-microamp = <200000>;
++		flash-max-microamp = <1000000>;
++		flash-max-timeout-us = <1280000>;
++	};
++};
++
+ &pm660l_wled {
+ 	/* from the stock device tree: 800 kHz, 25 mA, two strings */
+ 	qcom,switching-freq = <800>;

@@ -57,6 +57,10 @@ export component MessagesApp inherits Rectangle {
     property <bool> composing: false;
     property <string> to-number;
     property <bool> in-thread: Msg.open-number != "" || root.composing;
+    // a text from the share menu: a new message starts with it
+    property <int> share-gen: Msg.share-gen;
+    changed share-gen => { root.to-number = ""; Msg.pick-search(""); root.composing = true; }
+    init => { if (Msg.draft != "") { Msg.pick-search(""); root.composing = true; } }
     // "To" holds a number (no letters): offer to write to it directly
     property <bool> typed-number: root.to-number != "" && root.to-number.to-lowercase() == root.to-number.to-uppercase();
     property <bool> searching: false;
@@ -72,7 +76,7 @@ export component MessagesApp inherits Rectangle {
     if root.wide && !root.in-thread: Rectangle {
         x: root.lw; width: root.width - root.lw;
         Icon { y: parent.height / 2 - 60px; d: Icons.message-f; size: 56px; tint: Theme.container-highest; }
-        Text { y: parent.height / 2 + 10px; width: parent.width; text: "Pick a conversation"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; horizontal-alignment: center; }
+        Text { y: parent.height / 2 + 10px; width: parent.width; text: @tr("Pick a conversation"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; horizontal-alignment: center; }
     }
     if root.wide: Rectangle { x: root.lw - 1px; y: 28px; width: 1px; height: parent.height - 28px; background: Theme.container-high; }
 
@@ -85,7 +89,7 @@ export component MessagesApp inherits Rectangle {
         animate opacity { duration: 240ms; }
         if !root.searching: Text {
             x: 24px; y: 40px; width: list.width - 24px - 112px; overflow: elide;
-            text: "Messages";
+            text: @tr("Messages");
             color: Theme.on-surface; font-family: Theme.display; font-size: list.width < 300px ? 26px : 30px; font-weight: 500;
         }
         if !root.searching: RoundButton {
@@ -100,7 +104,7 @@ export component MessagesApp inherits Rectangle {
             RoundButton { x: 4px; y: 4px; icon: Icons.back; tint: Theme.on-surface; clicked => { root.searching = false; Msg.search(""); } }
             if sq.text == "": Text {
                 x: 56px; height: parent.height; vertical-alignment: center;
-                text: "Search conversations"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px;
+                text: @tr("Search conversations"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px;
             }
             sq := TextInput {
                 x: 56px; width: parent.width - 108px; height: parent.height;
@@ -124,23 +128,23 @@ export component MessagesApp inherits Rectangle {
         }
         if !root.searching && !root.wide: Fab {
             x: list.width - self.width - 20px; y: list.height - self.height - 24px;
-            icon: Icons.message; label: "Start chat";
+            icon: Icons.message; label: @tr("Start chat");
             clicked => { root.to-number = ""; Msg.pick-search(""); root.composing = true; }
         }
         if Msg.threads.length == 0 && !root.searching: EmptyState {
             y: 96px; height: list.height - 96px - 96px;
-            icon: Icons.message; title: "No conversations yet"; hint: Msg.status != "" ? Msg.status : "Tap Start chat to write a message";
+            icon: Icons.message; title: @tr("No conversations yet"); hint: Msg.status != "" ? Msg.status : @tr("Tap Start chat to write a message");
         }
         if Msg.threads.length == 0 && root.searching: EmptyState {
             y: 96px; height: list.height - 96px - 96px;
-            icon: Icons.search; title: Msg.query == "" ? "Search your messages" : "No results"; hint: Msg.query == "" ? "Names, numbers and words in texts" : "Nothing matches " + Msg.query;
+            icon: Icons.search; title: Msg.query == "" ? @tr("Search your messages") : @tr("No results"); hint: Msg.query == "" ? @tr("Names, numbers and words in texts") : @tr("Nothing matches ") + Msg.query;
         }
     }
 
     // landscape: bottom right, in the empty side, never over the list
     if root.wide && !root.in-thread && !root.searching: Fab {
         x: root.width - self.width - 28px; y: root.height - self.height - 32px;
-        icon: Icons.message; label: "Start chat";
+        icon: Icons.message; label: @tr("Start chat");
         clicked => { root.to-number = ""; Msg.pick-search(""); root.composing = true; }
     }
     // Conversazione: entra da destra
@@ -177,7 +181,7 @@ export component MessagesApp inherits Rectangle {
         if root.composing: Field {
             x: 60px; y: 30px; width: th.width - 76px;
             text <=> root.to-number;
-            placeholder: "To: name or number";
+            placeholder: @tr("To: name or number");
             edited(t) => { Msg.pick-search(t); }
         }
 
@@ -233,7 +237,7 @@ export component MessagesApp inherits Rectangle {
         }
         if Msg.messages.length == 0 && !root.composing: Text {
             x: 32px; y: 84px + 40px; width: th.width - 64px; horizontal-alignment: center; wrap: word-wrap;
-            text: "No messages yet. Say hello"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px;
+            text: @tr("No messages yet. Say hello"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px;
         }
 
         // New message: pick a contact (or the number typed) to open the conversation
@@ -250,7 +254,7 @@ export component MessagesApp inherits Rectangle {
                         x: 14px; width: 44px; height: 44px; border-radius: 22px; background: Theme.primary;
                         Icon { d: Icons.message; size: 22px; tint: Theme.on-primary; }
                     }
-                    Text { x: 72px; width: pf.width - 88px; overflow: elide; text: "Send to " + root.to-number; color: Theme.on-primary-container; font-family: Theme.body; font-size: 16px; font-weight: 600; vertical-alignment: center; }
+                    Text { x: 72px; width: pf.width - 88px; overflow: elide; text: @tr("Send to ") + root.to-number; color: Theme.on-primary-container; font-family: Theme.body; font-size: 16px; font-weight: 600; vertical-alignment: center; }
                     nt := TouchArea { clicked => { Msg.open-thread(root.to-number); root.composing = false; } }
                 }
                 for c[i] in Msg.picks: Rectangle {
@@ -270,7 +274,7 @@ export component MessagesApp inherits Rectangle {
                 }
             }
             if Msg.picks.length == 0 && root.to-number == "": EmptyState {
-                icon: Icons.message; title: "No contacts yet"; hint: "Type a number in To";
+                icon: Icons.message; title: @tr("No contacts yet"); hint: @tr("Type a number in To");
             }
         }
 
@@ -295,9 +299,10 @@ export component MessagesApp inherits Rectangle {
             clip: true;
             if ci.text == "": Text {
                 x: 18px; y: 0; height: 52px; vertical-alignment: center;
-                text: "Message"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px;
+                text: @tr("Message"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px;
             }
             ci := TextInput {
+                init => { if (Msg.draft != "") { self.text = Msg.draft; Msg.draft = ""; } }
                 x: 18px; y: 14px; width: comp.width - 36px; height: comp.height - 28px;
                 single-line: false; wrap: word-wrap;
                 color: Theme.on-surface; font-family: Theme.body; font-size: 16px;
@@ -327,7 +332,7 @@ export component MessagesApp inherits Rectangle {
 
     // Delete a conversation: confirm first
     if root.confirm-number != "": Rectangle {
-        background: Theme.scrim.with-alpha(0.5);
+        background: Theme.scrim.with-alpha(0.45);
         TouchArea { clicked => { root.confirm-number = ""; } }
         dlg := Rectangle {
             x: 24px; width: root.width - 48px; height: 56px + dt.preferred-height + 6px + ds.preferred-height + 20px + 40px + 20px; y: (root.height - self.height) / 2;
@@ -336,18 +341,18 @@ export component MessagesApp inherits Rectangle {
             Icon { x: (dlg.width - 24px) / 2; y: 20px; d: Icons.trash; size: 24px; tint: Theme.error; }
             dt := Text {
                 x: 24px; y: 56px; width: dlg.width - 48px; height: self.preferred-height; horizontal-alignment: center; wrap: word-wrap;
-                text: "Delete the conversation with " + root.confirm-name + "?";
+                text: @tr("Delete the conversation with ") + root.confirm-name + "?";
                 color: Theme.on-surface; font-family: Theme.display; font-size: 20px; font-weight: 500;
             }
             ds := Text {
                 x: 24px; y: dt.y + dt.height + 6px; width: dlg.width - 48px; height: self.preferred-height; horizontal-alignment: center; wrap: word-wrap;
-                text: "All its messages go. This can't be undone"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px;
+                text: @tr("All its messages go. This can't be undone"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px;
             }
             HorizontalLayout {
                 x: 20px; y: dlg.height - 60px; width: dlg.width - 40px; height: 40px; spacing: 8px; alignment: end;
-                PillButton { label: "Cancel"; clicked => { root.confirm-number = ""; } }
+                PillButton { label: @tr("Cancel"); clicked => { root.confirm-number = ""; } }
                 PillButton {
-                    label: "Delete"; danger: true;
+                    label: @tr("Delete"); danger: true;
                     clicked => { Msg.delete-thread(root.confirm-number); root.confirm-number = ""; }
                 }
             }

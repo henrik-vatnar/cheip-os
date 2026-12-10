@@ -1,0 +1,22 @@
+[Unit]
+Description=Cheip OS Shell (Poco F1)
+After=systemd-user-sessions.service user@10000.service NetworkManager.service ModemManager.service bluetooth.service
+Wants=user@10000.service
+Conflicts=greetd.service getty@tty1.service
+
+[Service]
+Type=simple
+User=user
+Group=user
+SupplementaryGroups=video input audio tty
+WorkingDirectory=/home/user
+LimitMEMLOCK=infinity
+ExecStartPre=+/usr/libexec/cheip/cheip-pre-beryllium
+ExecStart=/usr/libexec/cheip/cheip-session
+StandardOutput=append:/var/log/cheip-shell.log
+StandardError=append:/var/log/cheip-shell.log
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical.target

@@ -1,0 +1,4 @@
+# OnePlus 6T: the shell runs as the phone user and turns the panel off and on
+# through bl_power, so the video group may write it (90-cheip.rules covers
+# brightness only; as root the shell did not need this)
+ACTION=="add", SUBSYSTEM=="backlight", RUN+="/bin/chgrp video /sys/class/backlight/%k/bl_power", RUN+="/bin/chmod g+w /sys/class/backlight/%k/bl_power"

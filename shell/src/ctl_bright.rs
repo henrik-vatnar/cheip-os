@@ -13,8 +13,13 @@ thread_local! {
     static QUICK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+fn iio_dir() -> Option<std::path::PathBuf> {
+    std::fs::read_dir("/sys/bus/iio/devices").ok()?.flatten().map(|e| e.path()).find(|p| p.join("in_illuminance_input").exists() || p.join("in_illuminance_raw").exists())
+}
+
+/// Lux from IIO, else from iio-sensor-proxy (a DSP's light sensor)
 fn lux() -> Option<f32> {
-    let dir = std::fs::read_dir("/sys/bus/iio/devices").ok()?.flatten().map(|e| e.path()).find(|p| p.join("in_illuminance_input").exists() || p.join("in_illuminance_raw").exists())?;
+    let Some(dir) = iio_dir() else { return crate::sensorproxy::light_lux() };
     let read = |f: &str| std::fs::read_to_string(dir.join(f)).ok().and_then(|v| v.trim().parse::<f32>().ok());
     read("in_illuminance_input").or_else(|| read("in_illuminance_raw"))
 }
@@ -56,7 +61,12 @@ pub fn user_moved(v: f32) {
 /// Move smoothly to the brightness the curve wants
 fn adjust() {
     let Some(ui) = ui_handle() else { return };
-    if ui.global::<Shell>().get_screen_off() || !ui.global::<Sys>().get_auto_bright() {
+    if !ui.global::<Sys>().get_auto_bright() {
+        return;
+    }
+    if ui.global::<Shell>().get_screen_off() {
+        // the light sensor rests with the screen
+        crate::sensorproxy::light_release();
         return;
     }
     let target = (curve() + bias()).clamp(0.08, 1.0);
@@ -101,11 +111,12 @@ pub fn apply(_ui: &AppWindow, on: bool) {
         if on {
             let timer = slint::Timer::default();
             // the sensor reacts in seconds, the clock needs a look a minute
-            let every = if lux().is_some() { 3 } else { 60 };
+            let every = if crate::system::has_light_sensor() { 3 } else { 60 };
             timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(every), adjust);
             *t = Some(timer);
         } else {
             *t = None;
+            crate::sensorproxy::light_release();
         }
     });
     if on {

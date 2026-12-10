@@ -130,12 +130,16 @@ impl RenderingRotation {
     /// Touch point on the unrotated screen (logical units, screen w x h) to
     /// the rotated window
     pub fn screen_to_window(&self, x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
-        match self {
-            RenderingRotation::NoRotation => (x, y),
-            RenderingRotation::Rotate90 => (y, w - x),
-            RenderingRotation::Rotate180 => (w - x, h - y),
-            RenderingRotation::Rotate270 => (h - y, x),
-        }
+        // A finger on the very edge of the glass reads 0, and w - 0 is one
+        // past the last row of the window: the press landed outside and
+        // nothing took it (the gesture bar of a turned phone). Kept inside
+        let (tx, ty, tw, th) = match self {
+            RenderingRotation::NoRotation => (x, y, w, h),
+            RenderingRotation::Rotate90 => (y, w - x, h, w),
+            RenderingRotation::Rotate180 => (w - x, h - y, w, h),
+            RenderingRotation::Rotate270 => (h - y, x, h, w),
+        };
+        (tx.clamp(0.0, (tw - 0.5).max(0.0)), ty.clamp(0.0, (th - 0.5).max(0.0)))
     }
 
     pub fn screen_size_to_rotated_window_size(&self, screen_size: PhysicalSize) -> PhysicalSize {

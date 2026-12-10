@@ -1,0 +1,2 @@
+# Boot the WPSS (Wi-Fi firmware processor) once it appears; ath10k_snoc waits for it.
+ACTION=="add", SUBSYSTEM=="remoteproc", ATTR{name}=="wpss", ATTR{state}="start"

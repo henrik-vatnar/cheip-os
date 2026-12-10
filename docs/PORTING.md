@@ -23,8 +23,10 @@ You need all of these:
   Mesa GPU driver.
 - **1 GB of RAM** or more, and 8 GB of storage (internal or microSD).
 
-The Lumia 735 (Snapdragon 400, `qcom-msm8226`) is the reference port.
-Other Snapdragon 400 and 410 devices are the shortest path.
+Any chip with a mainline kernel works, 32-bit or 64-bit. Real ports to read
+as examples: [devices/samsung-jflte](../devices/samsung-jflte) (an Android
+phone, installed over USB) and the Lumia 735 (a Windows Phone, on a microSD
+card). The table below uses the Lumia because it has every part.
 
 ## The parts of a port
 
@@ -103,20 +105,19 @@ Useful while debugging:
 ### 3. Add Cheip OS
 
 ```sh
-mkdir -p "$(pmbootstrap config aports)/cheip"
-cp -r packaging/cheip-shell packaging/postmarketos-ui-cheip "$(pmbootstrap config aports)/cheip/"
-git archive --format=tar.gz --prefix="cheip-os-$(cat RELEASE)/" \
-    -o "$(pmbootstrap config aports)/cheip/cheip-shell/cheip-os-$(cat RELEASE).tar.gz" HEAD
-pmbootstrap checksum cheip-shell postmarketos-ui-cheip
-pmbootstrap config ui cheip
+sh scripts/pmaports-cheip.sh     # the Cheip OS packages into pmaports, at the version in RELEASE
 pmbootstrap install --zap
 ```
 
-`.github/workflows/release.yml` does the same and is the reference when
-something differs. armv7 is built today; aarch64 needs its own build job,
-which is welcome as a pull request.
+The script copies the packages, makes the source tarball from your last
+commit, sets the version and the checksums and picks the `cheip` UI. An
+image built this way is signed by you: it is for testing your port and
+gets no official updates. The official image for a device is built by this
+repository's release.
 
 Done when: the phone starts into the Cheip OS lock screen.
+
+Optional, once everything else works: [overclock for your device](OVERCLOCK.md) (the switch in Settings appears by itself when the kernel offers turbo speeds).
 
 ### 4. Fill in `device.json`
 

@@ -1,0 +1,91 @@
+Patch-Source: https://github.com/linux-msm/hexagonrpc/commit/3702396f3ef64a9e56af3aabc4d926f7007dd7ea
+---
+From cfecc72bb74a316108a372db9e52036990936edb Mon Sep 17 00:00:00 2001
+From: Paul Sajna <sajattack@postmarketos.org>
+Date: Sun, 22 Nov 2026 14:20:46 -0700
+Subject: [PATCH] Add paths to rpcd_builder for sdm845-lg-judyln
+
+sdm845-lg-judyln (LG G7 ThinQ) has hardcoded paths in it's signed
+slpi.mbn firmware that do not align with those currently provided
+by hexagonrpcd.
+
+```
+/sns/sensors/registry/sns_reg_version
+/mnt/vendor/sns/sensors/registry/registry
+/sns/sensors/registry/sns_reg_version
+/vendor/etc/sensors/registry/config
+```
+
+Add symlinks to the virtual hexagonfs so that these resolve,
+and sensors work on this platform.
+
+Signed-off-by: Paul Sajna <sajattack@postmarketos.org>
+---
+ hexagonrpcd/rpcd_builder.c | 27 ++++++++++++++++++++++-----
+ 1 file changed, 22 insertions(+), 5 deletions(-)
+
+diff --git a/hexagonrpcd/rpcd_builder.c b/hexagonrpcd/rpcd_builder.c
+index d374958..2488c68 100644
+--- a/hexagonrpcd/rpcd_builder.c
++++ b/hexagonrpcd/rpcd_builder.c
+@@ -113,7 +113,7 @@ struct hexagonfs_dirent *construct_root_dir(const char *prefix, const char *dsp)
+ {
+ 	char *acdbdata, *dsp_libs, *sns_cfg, *sns_reg, *sns_reg_config, *socinfo;
+ 	size_t n_prefix;
+-	struct hexagonfs_dirent *persist_dir, *vendor_dir;
++	struct hexagonfs_dirent *persist_dir, *vendor_dir, *sns_dir;
+ 
+ 	n_prefix = strlen(prefix);
+ 
+@@ -168,27 +168,44 @@ struct hexagonfs_dirent *construct_root_dir(const char *prefix, const char *dsp)
+ 				)
+ 		      );
+ 
++	/*
++	 * sdm845-lg-judyln (LG G7 ThinQ) has this path hardcoded in slpi.mbn
++	 */
++	sns_dir = hfs_mkdir("sns", 1,
++			hfs_mkdir("sensors", 1,
++				hfs_mkdir("registry", 1,
++					hfs_map("registry", sns_reg)
++				)
++			)
++		  );
++
++
+ 	/*
+ 	 * Some platforms need vendor in / and some need it in /system. Form
+ 	 * a hard link between both locations.
+ 	 */
+ 	vendor_dir = hfs_mkdir("vendor", 1,
+ 				hfs_mkdir("etc", 2,
+-					hfs_mkdir("sensors", 2,
++					hfs_mkdir("sensors", 3,
+ 						hfs_map_or_empty("config", sns_cfg),
++						hfs_mkdir("registry", 1,
++							hfs_map_or_empty("config", sns_cfg)
++						),
+ 						hfs_map("sns_reg_config", sns_reg_config)
+ 					),
+ 					hfs_map("acdbdata", acdbdata)
+ 				)
+ 			);
+ 
+-	return hfs_mkdir("/", 6,
++	return hfs_mkdir("/", 7,
+ 			hfs_mkdir("mnt", 1,
+-				hfs_mkdir("vendor", 1,
+-					persist_dir
++				hfs_mkdir("vendor", 2,
++					persist_dir,
++					sns_dir
+ 				)
+ 			),
+ 			persist_dir,
++			sns_dir,
+ 			hfs_mkdir("sys", 1,
+ 				hfs_mkdir("devices", 1,
+ 					hfs_map_or_empty("soc0", socinfo)
+-- 
+2.43.0
+

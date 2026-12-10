@@ -1,0 +1,180 @@
+From: Cheip OS <noreply@cheipos>
+Subject: [PATCH] backlight: add a Kinetic KTD3136 driver
+
+The Redmi 12 5G drives its LCD backlight with a Kinetic KTD3136 on I2C
+(0x36 on QUP wrapper 0 SE1). Mainline has no driver for it. This one
+sets the 11-bit brightness (registers 0x04/0x05) and switches the
+outputs (0x08) off at level 0, as the Xiaomi ktd3136_bl driver does; it
+keeps the current and mode registers the bootloader programmed.
+
+How tested: Redmi 12 5G (XIG03): chip ID 0x18, reads the bootloader's
+level (1477), dimming to 50 and back is visible.
+---
+diff -ruN a/drivers/video/backlight/Kconfig b/drivers/video/backlight/Kconfig
+--- a/drivers/video/backlight/Kconfig	2026-12-08 02:29:08.145658672 +0900
++++ b/drivers/video/backlight/Kconfig	2026-12-08 02:29:08.260875122 +0900
+@@ -183,6 +183,14 @@
+ 	  which is a 1-wire GPIO-controlled backlight found in some mobile
+ 	  phones.
+ 
++config BACKLIGHT_KTD3136
++	tristate "Backlight Driver for Kinetic KTD3136"
++	depends on I2C
++	select REGMAP_I2C
++	help
++	  Say Y to enable the I2C backlight driver for the Kinetic KTD3136,
++	  as used on the Xiaomi Redmi 12 5G.
++
+ config BACKLIGHT_KTD2801
+ 	tristate "Backlight Driver for Kinetic KTD2801"
+ 	select LEDS_EXPRESSWIRE
+diff -ruN a/drivers/video/backlight/Makefile b/drivers/video/backlight/Makefile
+--- a/drivers/video/backlight/Makefile	2026-12-08 02:29:08.145694440 +0900
++++ b/drivers/video/backlight/Makefile	2026-12-08 02:29:08.261182025 +0900
+@@ -36,6 +36,7 @@
+ obj-$(CONFIG_BACKLIGHT_IPAQ_MICRO)	+= ipaq_micro_bl.o
+ obj-$(CONFIG_BACKLIGHT_KTD253)		+= ktd253-backlight.o
+ obj-$(CONFIG_BACKLIGHT_KTD2801)		+= ktd2801-backlight.o
++obj-$(CONFIG_BACKLIGHT_KTD3136)		+= ktd3136-backlight.o
+ obj-$(CONFIG_BACKLIGHT_KTZ8866)		+= ktz8866.o
+ obj-$(CONFIG_BACKLIGHT_LM3509)		+= lm3509_bl.o
+ obj-$(CONFIG_BACKLIGHT_LM3533)		+= lm3533_bl.o
+diff -ruN a/drivers/video/backlight/ktd3136-backlight.c b/drivers/video/backlight/ktd3136-backlight.c
+--- a/drivers/video/backlight/ktd3136-backlight.c	1970-01-01 09:00:00.000000000 +0900
++++ b/drivers/video/backlight/ktd3136-backlight.c	2026-12-08 02:29:08.171468325 +0900
+@@ -0,0 +1,135 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Kinetic KTD3136 I2C backlight driver, as on the Redmi 12 5G.
++ *
++ * Register use from the Xiaomi ktd3136_bl driver: an 11-bit brightness,
++ * bits 2:0 in 0x04 and bits 10:3 in 0x05, and 0x08 enabling the outputs.
++ * The bootloader sets the current and mode registers; they are left as is.
++ */
++#include <linux/backlight.h>
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/regmap.h>
++
++#define KTD3136_REG_ID		0x00
++#define KTD3136_REG_BRT_LSB	0x04
++#define KTD3136_REG_BRT_MSB	0x05
++#define KTD3136_REG_ENABLE	0x08
++#define KTD3136_ID		0x18
++#define KTD3136_ENABLE_DEFAULT	0x13	/* the Xiaomi driver's value */
++#define KTD3136_MAX_BRIGHTNESS	2047
++
++struct ktd3136 {
++	struct regmap *regmap;
++	unsigned int enable;	/* register 0x08 value while lit */
++	bool on;
++};
++
++static int ktd3136_update_status(struct backlight_device *bl)
++{
++	struct ktd3136 *ktd = bl_get_data(bl);
++	int brightness = backlight_get_brightness(bl);
++	bool on = brightness > 0;
++	int ret;
++
++	/* as the Xiaomi driver: outputs off while the level changes to or from 0 */
++	if (on != ktd->on) {
++		ret = regmap_write(ktd->regmap, KTD3136_REG_ENABLE, 0);
++		if (ret)
++			return ret;
++	}
++
++	ret = regmap_write(ktd->regmap, KTD3136_REG_BRT_LSB, brightness & 0x7);
++	if (!ret)
++		ret = regmap_write(ktd->regmap, KTD3136_REG_BRT_MSB, brightness >> 3);
++	if (ret)
++		return ret;
++
++	if (on && !ktd->on) {
++		usleep_range(3000, 4000);
++		ret = regmap_write(ktd->regmap, KTD3136_REG_ENABLE, ktd->enable);
++		if (ret)
++			return ret;
++	}
++	ktd->on = on;
++	return 0;
++}
++
++static const struct backlight_ops ktd3136_ops = {
++	.options = BL_CORE_SUSPENDRESUME,
++	.update_status = ktd3136_update_status,
++};
++
++static const struct regmap_config ktd3136_regmap_config = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = 0x0a,
++};
++
++static int ktd3136_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct backlight_properties props = {
++		.type = BACKLIGHT_RAW,
++		.max_brightness = KTD3136_MAX_BRIGHTNESS,
++		.scale = BACKLIGHT_SCALE_NON_LINEAR,
++	};
++	struct backlight_device *bl;
++	unsigned int id, lsb, msb;
++	struct ktd3136 *ktd;
++	int ret;
++
++	ktd = devm_kzalloc(dev, sizeof(*ktd), GFP_KERNEL);
++	if (!ktd)
++		return -ENOMEM;
++
++	ktd->regmap = devm_regmap_init_i2c(client, &ktd3136_regmap_config);
++	if (IS_ERR(ktd->regmap))
++		return PTR_ERR(ktd->regmap);
++
++	ret = regmap_read(ktd->regmap, KTD3136_REG_ID, &id);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to read the chip ID\n");
++	/* shortcut: some units carry an LM3697 (ID 1) instead; add it when one turns up */
++	if (id != KTD3136_ID)
++		return dev_err_probe(dev, -ENODEV, "unknown chip ID 0x%02x\n", id);
++
++	/* keep what the bootloader set */
++	ret = regmap_read(ktd->regmap, KTD3136_REG_ENABLE, &ktd->enable);
++	if (!ret)
++		ret = regmap_read(ktd->regmap, KTD3136_REG_BRT_LSB, &lsb);
++	if (!ret)
++		ret = regmap_read(ktd->regmap, KTD3136_REG_BRT_MSB, &msb);
++	if (ret)
++		return ret;
++
++	ktd->on = ktd->enable != 0;
++	if (!ktd->on)
++		ktd->enable = KTD3136_ENABLE_DEFAULT;
++	props.brightness = ktd->on ? (msb << 3) | (lsb & 0x7) : 0;
++	dev_info(dev, "enable 0x%02x, brightness %d\n", ktd->enable, props.brightness);
++
++	bl = devm_backlight_device_register(dev, dev_name(dev), dev, ktd,
++					    &ktd3136_ops, &props);
++	return PTR_ERR_OR_ZERO(bl);
++}
++
++static const struct of_device_id ktd3136_of_match[] = {
++	{ .compatible = "kinetic,ktd3136" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, ktd3136_of_match);
++
++static struct i2c_driver ktd3136_driver = {
++	.driver = {
++		.name = "ktd3136-backlight",
++		.of_match_table = ktd3136_of_match,
++	},
++	.probe = ktd3136_probe,
++};
++module_i2c_driver(ktd3136_driver);
++
++MODULE_DESCRIPTION("Kinetic KTD3136 backlight driver");
++MODULE_LICENSE("GPL");

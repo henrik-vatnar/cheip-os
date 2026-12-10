@@ -1,0 +1,21 @@
+#!/sbin/openrc-run
+description="Mi MAX 3: keep the date across restarts"
+
+command="/usr/libexec/cheip/nitrogen-rtc"
+command_args="watch"
+command_background=true
+pidfile="/run/nitrogen-rtc.pid"
+
+depend() {
+	need localmount
+	after hwclock swclock
+	before cheip-shell
+}
+
+start_pre() {
+	/usr/libexec/cheip/nitrogen-rtc restore
+}
+
+stop_post() {
+	/usr/libexec/cheip/nitrogen-rtc save
+}

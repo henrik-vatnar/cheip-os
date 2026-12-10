@@ -1,0 +1,31 @@
+{
+  "name": "Google Nexus 5",
+  "codename": "lg-hammerhead",
+  "arch": "armv7",
+  "pmos_device": "lg-hammerhead",
+  "status": "port",
+  "maintainer": "Max028",
+  "works": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "bluetooth",
+    "charging",
+    "battery",
+    "usb",
+    "power-key",
+    "volume-keys",
+    "sensors"
+  ],
+  "missing": [
+    "audio",
+    "cpufreq",
+    "android-apps",
+    "modem",
+    "camera",
+    "suspend"
+  ],
+  "install": "emmc",
+  "notes": "MSM8974 (Snapdragon 800, 4x Krait), 2 GB RAM, Adreno 330, 1080x1920. pmaports kernel linux-postmarketos-qcom-msm8974 (6.16). lk2nd (lk2nd-msm8974) goes to the boot partition, the Cheip OS image to userdata (written from TWRP): booting the kernel straight from the LG bootloader hangs at the Google logo on most boots. The shell runs on plain KMS (linuxkms-skia-opengl), GPU rendering with freedreno at 72 Hz. simpledrm is blocked on the kernel command line: loaded early from the initramfs it hung the boot. No cpufreq in this kernel (ARM_QCOM_CPUFREQ_NVMEM off): the cores stay at the bootloader clock, so animations are slow. Android apps (Waydroid) hung while installing Aurora Store, not investigated yet. Work in progress."
+}

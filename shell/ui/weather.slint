@@ -2,7 +2,7 @@
 // night) inside the Material You palette. open-meteo.com: free, no account
 import { Theme } from "theme.slint";
 import { Weather, WxHour, WxDay, WxPlace } from "data.slint";
-import { Icon, Icons, StatusBar, Field, AppGear, CheipLoader } from "components.slint";
+import { Icon, Icons, StatusBar, Field, AppGear, CheipLoader, PillButton } from "components.slint";
 
 // the big now: place, temperature, the sky (top of the page, or the left
 // side in landscape)
@@ -14,7 +14,7 @@ component WxHero inherits Rectangle {
         ? @linear-gradient(180deg, Theme.primary-container 0%, Theme.surface 100%)
         : @linear-gradient(180deg, Theme.tertiary-container.darker(0.35) 0%, Theme.surface 100%);
     StatusBar { y: 0; width: root.bar-w > 0px ? root.bar-w : parent.width; }
-    Text { x: 24px; y: 44px; width: parent.width - 172px; text: Weather.place == "" ? "Weather" : Weather.place; color: Theme.on-surface; font-family: Theme.display; font-size: 24px; font-weight: 500; overflow: elide; }
+    Text { x: 24px; y: 44px; width: parent.width - 172px; text: Weather.place == "" ? @tr("Weather") : Weather.place; color: Theme.on-surface; font-family: Theme.display; font-size: 24px; font-weight: 500; overflow: elide; }
     Text { x: 24px; y: 76px; text: Weather.updated; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; }
     Rectangle {
         x: parent.width - 164px; y: 38px; width: 44px; height: 44px; border-radius: 22px;
@@ -75,7 +75,7 @@ export component WeatherApp inherits Rectangle {
                 for k[i] in [Weather.humidity, Weather.wind, Weather.sun]: Rectangle {
                     x: 16px + i * (parent.width - 32px + 10px) / 3; y: 8px; width: (parent.width - 52px) / 3; height: 80px; border-radius: 24px;
                     background: Theme.container-high;
-                    Text { y: 14px; width: parent.width; text: i == 0 ? "Humidity" : i == 1 ? "Wind" : "Sun"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; horizontal-alignment: center; }
+                    Text { y: 14px; width: parent.width; text: i == 0 ? @tr("Humidity") : i == 1 ? @tr("Wind") : @tr("Sun"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; horizontal-alignment: center; }
                     Text { y: 36px; width: parent.width; text: k == "" ? "--" : k; color: Theme.on-surface; font-family: Theme.display; font-size: 17px; font-weight: 600; horizontal-alignment: center; }
                 }
             }
@@ -84,7 +84,7 @@ export component WeatherApp inherits Rectangle {
                 height: 150px;
                 Rectangle {
                     x: 16px; y: 8px; width: parent.width - 32px; height: 134px; border-radius: 28px; background: Theme.container-low; clip: true;
-                    Text { x: 18px; y: 12px; text: "Next hours"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; font-weight: 600; }
+                    Text { x: 18px; y: 12px; text: @tr("Next hours"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; font-weight: 600; }
                     Flickable {
                         y: 36px; height: 96px; viewport-width: Weather.hours.length * 62px + 16px;
                         for h[i] in Weather.hours: Rectangle {
@@ -102,7 +102,7 @@ export component WeatherApp inherits Rectangle {
                 height: Weather.days.length * 56px + 56px;
                 Rectangle {
                     x: 16px; y: 8px; width: parent.width - 32px; height: parent.height - 16px; border-radius: 28px; background: Theme.container-low;
-                    Text { x: 18px; y: 12px; text: "This week"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; font-weight: 600; }
+                    Text { x: 18px; y: 12px; text: @tr("This week"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; font-weight: 600; }
                     for d[i] in Weather.days: Rectangle {
                         y: 40px + i * 56px; height: 56px; width: parent.width;
                         Text { x: 18px; width: 64px; text: d.day; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 500; vertical-alignment: center; }
@@ -123,7 +123,7 @@ export component WeatherApp inherits Rectangle {
                     }
                 }
             }
-            Text { x: 24px; height: 28px; text: "Data: open-meteo.com"; color: Theme.on-surface-variant.with-alpha(0.6); font-family: Theme.body; font-size: 11px; horizontal-alignment: center; }
+            Text { x: 24px; height: 28px; text: @tr("Data: open-meteo.com"); color: Theme.on-surface-variant.with-alpha(0.6); font-family: Theme.body; font-size: 11px; horizontal-alignment: center; }
         }
     }
     // add a place
@@ -139,14 +139,27 @@ export component WeatherApp inherits Rectangle {
         }
         f := Field {
             x: 60px; y: 32px; width: parent.width - 76px;
-            placeholder: "City or town";
+            placeholder: @tr("City or town");
             edited(t) => { Weather.search(t); }
             accepted(t) => { Weather.search(t); }
             init => { self.focus-it(); }
         }
+        // the place where the phone is, from the GPS
+        if Weather.results.length == 0: Rectangle {
+            y: 96px; height: 64px; width: parent.width;
+            background: hr.pressed ? Theme.on-surface.with-alpha(0.08) : transparent;
+            Icon { x: 24px; d: Icons.location-f; size: 22px; tint: Theme.primary; }
+            Text { x: 64px; y: 12px; width: parent.width - 84px; text: Weather.locating ? @tr("Finding where you are…") : @tr("Use my location"); color: Theme.on-surface; font-family: Theme.body; font-size: 16px; font-weight: 500; overflow: elide; }
+            Text { x: 64px; y: 36px; width: parent.width - 84px; text: Weather.locating ? @tr("Outside or near a window it takes less") : @tr("With the GPS"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
+            hr := TouchArea { enabled: !Weather.locating; clicked => { Weather.here(); } }
+        }
+        if Weather.results.length == 0 && Weather.error != "" && Weather.adding: Text {
+            x: 64px; y: 160px; width: parent.width - 84px; text: Weather.error; wrap: word-wrap;
+            color: Theme.error; font-family: Theme.body; font-size: 13px;
+        }
         if Weather.results.length == 0 && Weather.places.length > 0: VerticalLayout {
-            y: 100px; width: parent.width;
-            Text { x: 24px; height: 32px; text: "   Your places"; color: Theme.primary; font-family: Theme.body; font-size: 13px; font-weight: 600; }
+            y: 196px; width: parent.width;
+            Text { x: 24px; height: 32px; text: @tr("   Your places"); color: Theme.primary; font-family: Theme.body; font-size: 13px; font-weight: 600; }
             for p[i] in Weather.places: Rectangle {
                 height: 60px;
                 Text { x: 24px; y: 10px; width: parent.width - 100px; text: p.name; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; overflow: elide; }
@@ -167,6 +180,20 @@ export component WeatherApp inherits Rectangle {
             Text { x: 64px; y: 12px; width: parent.width - 84px; text: r.name; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; overflow: elide; }
             Text { x: 64px; y: 36px; width: parent.width - 84px; text: r.sub; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
             rt := TouchArea { clicked => { Weather.add(i); Weather.adding = false; } }
+        }
+        // the GPS is off: ask before turning it on
+        if Weather.gps-ask: Rectangle {
+            background: #000000.with-alpha(0.45);
+            TouchArea { clicked => { Weather.gps-ask = false; } }
+            Rectangle {
+                x: 24px; width: parent.width - 48px; height: 196px; y: (parent.height - self.height) / 2;
+                border-radius: 28px; background: Theme.container-high;
+                TouchArea { }
+                Text { x: 24px; y: 24px; width: parent.width - 48px; text: @tr("Turn on location?"); color: Theme.on-surface; font-family: Theme.display; font-size: 22px; }
+                Text { x: 24px; y: 64px; width: parent.width - 48px; text: @tr("Weather uses the GPS to find where you are. You can turn it off again from the quick settings."); wrap: word-wrap; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; }
+                PillButton { x: parent.width - 24px - self.width; y: parent.height - 64px; height: 44px; label: @tr("Turn on"); active: true; clicked => { Weather.gps-allow(); } }
+                PillButton { x: parent.width - 24px - self.width - 130px; y: parent.height - 64px; height: 44px; label: @tr("Cancel"); active: false; clicked => { Weather.gps-ask = false; } }
+            }
         }
     }
 }

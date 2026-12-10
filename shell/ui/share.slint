@@ -1,0 +1,49 @@
+// The share menu: what is shared on top, then the apps that can take it,
+// the same icons as the home. Swipe down or tap outside to close
+import { Theme } from "theme.slint";
+import { ShareG, Style } from "data.slint";
+import { Icons } from "icons.slint";
+import { Icon, BottomSheet, AppIcon } from "components.slint";
+
+export component ShareSheet inherits Rectangle {
+    property <bool> land: root.width > root.height;
+    property <int> cols: root.land ? 6 : 4;
+    property <length> cw: (root.width - 32px) / root.cols;
+    property <int> rows: ceil(ShareG.targets.length / root.cols);
+    BottomSheet {
+        width: root.width; height: root.height;
+        open: ShareG.open;
+        sheet-height: 196px + root.rows * 100px;
+        closed => { ShareG.open = false; }
+        Text {
+            x: 24px; y: 22px; width: parent.width - 48px;
+            text: @tr("Share"); color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500;
+        }
+        // what goes out, and Copy
+        Rectangle {
+            x: 16px; y: 64px; width: parent.width - 32px; height: 72px; border-radius: 20px;
+            background: Theme.container-high;
+            Text {
+                x: 18px; width: parent.width - 90px; height: parent.height;
+                text: ShareG.text; vertical-alignment: center; wrap: word-wrap; overflow: elide;
+                color: Theme.on-surface; font-family: Theme.body; font-size: 14px;
+            }
+            Rectangle {
+                x: parent.width - 60px; y: 12px; width: 48px; height: 48px; border-radius: 24px;
+                background: cp.pressed ? Theme.state-pressed : transparent;
+                Icon { d: Icons.copy; size: 22px; tint: Theme.on-surface-variant; }
+                cp := TouchArea { clicked => { ShareG.copy(); } }
+            }
+        }
+        for a[i] in ShareG.targets: Rectangle {
+            x: 16px + mod(i, root.cols) * root.cw; y: 156px + floor(i / root.cols) * 100px;
+            width: root.cw; height: 96px;
+            AppIcon { x: (parent.width - 56px) / 2; y: 4px; app: a; size: 56px; interactive: false; }
+            Text {
+                x: 2px; y: 66px; width: parent.width - 4px; text: a.name; horizontal-alignment: center; overflow: elide;
+                color: Theme.on-surface; font-family: Theme.body; font-size: 12px;
+            }
+            TouchArea { clicked => { ShareG.pick(a.id); } }
+        }
+    }
+}

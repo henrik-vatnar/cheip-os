@@ -1,0 +1,27 @@
+#!/sbin/openrc-run
+description="Mi MAX 3 modem: stand-in network port, radio on when the SIM is ready"
+
+command=/usr/libexec/cheip/nitrogen-modem-watch
+command_background=true
+pidfile=/run/nitrogen-modem.pid
+output_log=/var/log/nitrogen-modem.log
+error_log=/var/log/nitrogen-modem.log
+
+depend() {
+	need localmount
+	# polkit before NetworkManager asks for it over D-Bus (ModemManager
+	# needs the polkit service to be running)
+	want dbus polkit
+	after modules dbus polkit
+	before modemmanager networkmanager
+}
+
+# Before ModemManager starts, so that it finds the port in its first scan
+start_pre() {
+	[ -e /sys/class/net/mmstub0 ] || ip link add mmstub0 type dummy || return 1
+	udevadm settle -t 5 || true
+}
+
+stop_post() {
+	ip link del mmstub0 2>/dev/null || true
+}

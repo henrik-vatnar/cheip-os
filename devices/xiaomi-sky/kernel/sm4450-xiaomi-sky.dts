@@ -1,0 +1,2088 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Xiaomi Redmi 12 5G / Redmi Note 12R / POCO M6 Pro 5G (sky)
+ *
+ * Bring-up stage 1. Upstream sm4450.dtsi has only CPUs, clocks, interrupts
+ * and UART7, so this boots to the initramfs and nothing more yet.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include <dt-bindings/dma/qcom-gpi.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/interconnect/qcom,icc.h>
+#include <dt-bindings/interconnect/qcom,sm4450.h>
+#include <dt-bindings/mailbox/qcom-ipcc.h>
+#include <dt-bindings/power/qcom,rpmhpd.h>
+#include <dt-bindings/clock/qcom,sm4450-gpucc.h>
+#include <dt-bindings/thermal/thermal.h>
+#include <dt-bindings/clock/qcom,sm4450-dispcc.h>
+#include <dt-bindings/clock/qcom,dsi-phy-28nm.h>
+#include "sm4450.dtsi"
+
+/*
+ * shortcut: sm4450.dtsi has no SPMI bus yet; this is the stock one (PMIC
+ * arbiter v7, same layout as SM8450). Move it to sm4450.dtsi when upstreaming.
+ */
+&soc {
+	spmi_bus: spmi@c400000 {
+		compatible = "qcom,spmi-pmic-arb";
+		reg = <0x0 0x0c400000 0x0 0x3000>,
+		      <0x0 0x0c500000 0x0 0x400000>,
+		      <0x0 0x0c440000 0x0 0x80000>,
+		      <0x0 0x0c4c0000 0x0 0x10000>,
+		      <0x0 0x0c42d000 0x0 0x4000>;
+		reg-names = "core", "chnls", "obsrvr", "intr", "cnfg";
+		interrupts-extended = <&pdc 1 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "periph_irq";
+		qcom,ee = <0>;
+		qcom,channel = <0>;
+		interrupt-controller;
+		#interrupt-cells = <4>;
+		#address-cells = <2>;
+		#size-cells = <0>;
+	};
+};
+
+/* power key and volume down (resin) */
+#include "pmk8350.dtsi"
+
+/*
+ * Wi-Fi: the WCN3988 firmware runs on the WPSS (firmware adrastea/wpss.mdt),
+ * which ath10k talks to over QMI/QRTR. Nodes as in sc7280.dtsi, addresses
+ * from the stock DT. shortcut: move the SoC parts to sm4450.dtsi later.
+ */
+/ {
+	/* TrustZone calls; the PAS remoteproc driver defers until this exists */
+	firmware {
+		scm {
+			compatible = "qcom,scm-sm4450", "qcom,scm";
+		};
+	};
+
+	smem {
+		compatible = "qcom,smem";
+		memory-region = <&smem_mem>;
+		hwlocks = <&tcsr_mutex 3>;
+	};
+
+	smp2p-wpss {
+		compatible = "qcom,smp2p";
+		qcom,smem = <617>, <616>;
+		interrupts-extended = <&ipcc IPCC_CLIENT_WPSS
+					     IPCC_MPROC_SIGNAL_SMP2P
+					     IRQ_TYPE_EDGE_RISING>;
+		mboxes = <&ipcc IPCC_CLIENT_WPSS IPCC_MPROC_SIGNAL_SMP2P>;
+		qcom,local-pid = <0>;
+		qcom,remote-pid = <13>;
+
+		wpss_smp2p_out: master-kernel {
+			qcom,entry-name = "master-kernel";
+			#qcom,smem-state-cells = <1>;
+		};
+
+		wpss_smp2p_in: slave-kernel {
+			qcom,entry-name = "slave-kernel";
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+	};
+
+	smp2p-adsp {
+		compatible = "qcom,smp2p";
+		qcom,smem = <443>, <429>;
+		interrupts-extended = <&ipcc IPCC_CLIENT_LPASS
+					     IPCC_MPROC_SIGNAL_SMP2P
+					     IRQ_TYPE_EDGE_RISING>;
+		mboxes = <&ipcc IPCC_CLIENT_LPASS IPCC_MPROC_SIGNAL_SMP2P>;
+		qcom,local-pid = <0>;
+		qcom,remote-pid = <2>;
+
+		adsp_smp2p_out: master-kernel {
+			qcom,entry-name = "master-kernel";
+			#qcom,smem-state-cells = <1>;
+		};
+
+		adsp_smp2p_in: slave-kernel {
+			qcom,entry-name = "slave-kernel";
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+	};
+
+	/* battery and charger are run by the ADSP (stock: battmgr, charger_pd) */
+	pmic-glink {
+		compatible = "qcom,sm4450-pmic-glink", "qcom,pmic-glink";
+		#address-cells = <1>;
+		#size-cells = <0>;
+	};
+};
+
+&soc {
+	ipcc: mailbox@ed18000 {
+		compatible = "qcom,sm4450-ipcc", "qcom,ipcc";
+		reg = <0x0 0x0ed18000 0x0 0x1000>;
+		interrupts = <GIC_SPI 229 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-controller;
+		#interrupt-cells = <3>;
+		#mbox-cells = <2>;
+	};
+
+	aoss_qmp: power-management@c300000 {
+		compatible = "qcom,sm4450-aoss-qmp", "qcom,aoss-qmp";
+		reg = <0x0 0x0c300000 0x0 0x400>;
+		interrupts-extended = <&ipcc IPCC_CLIENT_AOP
+					     IPCC_MPROC_SIGNAL_GLINK_QMP
+					     IRQ_TYPE_EDGE_RISING>;
+		mboxes = <&ipcc IPCC_CLIENT_AOP IPCC_MPROC_SIGNAL_GLINK_QMP>;
+		#clock-cells = <0>;
+	};
+
+	/* same PAS data as sc7280 (PAS id 6); started by hand for now */
+	remoteproc_wpss: remoteproc@8a00000 {
+		compatible = "qcom,sc7280-wpss-pas";
+		reg = <0x0 0x08a00000 0x0 0x10000>;
+		interrupts-extended = <&intc GIC_SPI 587 IRQ_TYPE_EDGE_RISING>,
+				      <&wpss_smp2p_in 0 IRQ_TYPE_EDGE_RISING>,
+				      <&wpss_smp2p_in 1 IRQ_TYPE_EDGE_RISING>,
+				      <&wpss_smp2p_in 2 IRQ_TYPE_EDGE_RISING>,
+				      <&wpss_smp2p_in 3 IRQ_TYPE_EDGE_RISING>,
+				      <&wpss_smp2p_in 7 IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "wdog", "fatal", "ready", "handover",
+				  "stop-ack", "shutdown-ack";
+		clocks = <&rpmhcc RPMH_CXO_CLK>;
+		clock-names = "xo";
+		power-domains = <&rpmhpd RPMHPD_CX>, <&rpmhpd RPMHPD_MX>;
+		power-domain-names = "cx", "mx";
+		memory-region = <&wpss_mem>;
+		qcom,qmp = <&aoss_qmp>;
+		qcom,smem-states = <&wpss_smp2p_out 0>;
+		qcom,smem-state-names = "stop";
+		firmware-name = "qcom/sm4450/xiaomi/sky/wpss.mdt";
+
+		glink-edge {
+			interrupts-extended = <&ipcc IPCC_CLIENT_WPSS
+						     IPCC_MPROC_SIGNAL_GLINK_QMP
+						     IRQ_TYPE_EDGE_RISING>;
+			mboxes = <&ipcc IPCC_CLIENT_WPSS IPCC_MPROC_SIGNAL_GLINK_QMP>;
+			label = "wpss";
+			qcom,remote-pid = <13>;
+		};
+	};
+
+	/* same PAS data as sm8350 (PAS id 1, LCX + LMX); stock qcom,ravelin-adsp-pas */
+	remoteproc_adsp: remoteproc@3000000 {
+		compatible = "qcom,sm4450-adsp-pas", "qcom,sm8350-adsp-pas";
+		reg = <0x0 0x03000000 0x0 0x10000>;
+		interrupts-extended = <&pdc 6 IRQ_TYPE_EDGE_RISING>,
+				      <&adsp_smp2p_in 0 IRQ_TYPE_EDGE_RISING>,
+				      <&adsp_smp2p_in 1 IRQ_TYPE_EDGE_RISING>,
+				      <&adsp_smp2p_in 2 IRQ_TYPE_EDGE_RISING>,
+				      <&adsp_smp2p_in 3 IRQ_TYPE_EDGE_RISING>,
+				      <&adsp_smp2p_in 7 IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "wdog", "fatal", "ready", "handover",
+				  "stop-ack", "shutdown-ack";
+		clocks = <&rpmhcc RPMH_CXO_CLK>;
+		clock-names = "xo";
+		power-domains = <&rpmhpd RPMHPD_LCX>, <&rpmhpd RPMHPD_LMX>;
+		power-domain-names = "lcx", "lmx";
+		memory-region = <&adsp_mem>;
+		qcom,qmp = <&aoss_qmp>;
+		qcom,smem-states = <&adsp_smp2p_out 0>;
+		qcom,smem-state-names = "stop";
+		firmware-name = "qcom/sm4450/xiaomi/sky/adsp.mdt";
+
+		glink-edge {
+			interrupts-extended = <&ipcc IPCC_CLIENT_LPASS
+						     IPCC_MPROC_SIGNAL_GLINK_QMP
+						     IRQ_TYPE_EDGE_RISING>;
+			mboxes = <&ipcc IPCC_CLIENT_LPASS IPCC_MPROC_SIGNAL_GLINK_QMP>;
+			label = "lpass";
+			qcom,remote-pid = <2>;
+		};
+	};
+
+	wifi: wifi@22800000 {
+		compatible = "qcom,wcn3990-wifi";
+		reg = <0x0 0x22800000 0x0 0x800000>;
+		reg-names = "membase";
+		memory-region = <&wlan_msa_mem>;
+		/* TZ refuses to reassign the MSA region (-EINVAL), as on sm6350/sm6375 */
+		qcom,msa-fixed-perm;
+		interrupts = <GIC_SPI 389 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 413 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 416 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 417 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 434 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 435 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 438 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 439 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 440 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 451 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 453 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 454 IRQ_TYPE_LEVEL_HIGH>;
+		vdd-0.8-cx-mx-supply = <&vreg_l11b_0p752>;
+		vdd-1.8-xo-supply = <&vreg_l23b_1p8>;
+		vdd-1.3-rfa-supply = <&vreg_l14b_1p304>;
+		vdd-3.3-ch0-supply = <&vreg_l7e_3p0>;
+	};
+};
+
+/ {
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-0 = <&vol_up_default>;
+		pinctrl-names = "default";
+
+		key-volume-up {
+			label = "Volume Up";
+			gpios = <&tlmm 53 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;
+			linux,can-disable;
+			wakeup-source;
+		};
+	};
+};
+
+/ {
+	model = "Xiaomi Redmi 12 5G";
+	compatible = "xiaomi,sky", "qcom,sm4450";
+	chassis-type = "handset";
+
+	/*
+	 * ABL boots only a DTB whose ids match the phone. From the stock DTBs:
+	 * SM4450 v1, QRD board (0x1000b), subtype 0x600 = 4 GB DDR, 0 = generic.
+	 */
+	qcom,msm-id = <568 0x10000>;
+	qcom,board-id = <0x1000b 0x600>, <0x1000b 0x0>;
+
+	aliases {
+		serial0 = &uart7;
+		serial1 = &uart2;
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		stdout-path = "serial0:115200n8";
+
+		/*
+		 * The splash screen ABL leaves on the panel (1080x2460).
+		 * cont_splash_region from the stock dtbo (XIG03 V14.0.2.0).
+		 * shortcut: 32 bpp is the usual ABL format, not seen on screen yet
+		 */
+		framebuffer0: framebuffer@b8000000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0xb8000000 0x0 (1080 * 2460 * 4)>;
+			memory-region = <&splash_mem>;
+			width = <1080>;
+			height = <2460>;
+			stride = <(1080 * 4)>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	/*
+	 * Fixed no-map carveouts from the stock DTB (XIG03 V14, same in the
+	 * Global OS2 bootloader). Upstream sm4450.dtsi only has cmd-db; the
+	 * kernel touching hyp/TZ memory hangs the SoC with no reboot.
+	 */
+	reserved-memory {
+		hyp_mem: hyp@80000000 { reg = <0x0 0x80000000 0x0 0x600000>; no-map; };
+		xbl_dtlog_mem: xbl-dtlog@80600000 { reg = <0x0 0x80600000 0x0 0x40000>; no-map; };
+		xbl_ramdump_mem: xbl-ramdump@80640000 { reg = <0x0 0x80640000 0x0 0x1c0000>; no-map; };
+		aop_image_mem: aop-image@80800000 { reg = <0x0 0x80800000 0x0 0x60000>; no-map; };
+		/* cmd-db@80860000 is in sm4450.dtsi */
+		aop_config_mem: aop-config@80880000 { reg = <0x0 0x80880000 0x0 0x20000>; no-map; };
+		tme_crash_dump_mem: tme-crash-dump@808a0000 { reg = <0x0 0x808a0000 0x0 0x40000>; no-map; };
+		tme_log_mem: tme-log@808e0000 { reg = <0x0 0x808e0000 0x0 0x4000>; no-map; };
+		uefi_log_mem: uefi-log@808e4000 { reg = <0x0 0x808e4000 0x0 0x10000>; no-map; };
+		smem_mem: smem@80900000 { reg = <0x0 0x80900000 0x0 0x200000>; no-map; };
+		cpucp_fw_mem: cpucp-fw@80b00000 { reg = <0x0 0x80b00000 0x0 0x100000>; no-map; };
+		/* 3 MiB as in the stock overlay (fragment@21), the size ath10k reports as MSA */
+		wlan_msa_mem: wlan-msa@82a00000 { reg = <0x0 0x82a00000 0x0 0x300000>; no-map; };
+		camera_mem: camera@84b00000 { reg = <0x0 0x84b00000 0x0 0x800000>; no-map; };
+		wpss_mem: wpss@85300000 { reg = <0x0 0x85300000 0x0 0x1900000>; no-map; };
+		video_mem: video@86c00000 { reg = <0x0 0x86c00000 0x0 0x700000>; no-map; };
+		adsp_mem: adsp@87300000 { reg = <0x0 0x87300000 0x0 0x2900000>; no-map; };
+		ipa_fw_mem: ipa-fw@89c00000 { reg = <0x0 0x89c00000 0x0 0x10000>; no-map; };
+		ipa_gsi_mem: ipa-gsi@89c10000 { reg = <0x0 0x89c10000 0x0 0xa000>; no-map; };
+		gpu_microcode_mem: gpu-microcode@89c1a000 { reg = <0x0 0x89c1a000 0x0 0x2000>; no-map; };
+		mpss_mem: mpss@8a000000 { reg = <0x0 0x8a000000 0x0 0xd700000>; no-map; };
+		/* "Display Demura" in the bootloader's UEFI memory map */
+		demura_mem: demura@a1400000 { reg = <0x0 0xa1400000 0x0 0x2b00000>; no-map; };
+		xbl_sc_mem: xbl-sc@a6e00000 { reg = <0x0 0xa6e00000 0x0 0x40000>; no-map; };
+		global_sync_mem: global-sync@a6f00000 { reg = <0x0 0xa6f00000 0x0 0x100000>; no-map; };
+		/* ABL looks up /reserved-memory/splash_region and powers the display off if it is missing */
+		splash_mem: splash_region@b8000000 { reg = <0x0 0xb8000000 0x0 0x2b00000>; no-map; };
+
+		/*
+		 * Same layout as the stock kernel: RAM keeps it across a reset and
+		 * `fastboot oem lkmsg` prints it, so a boot with no screen still leaves a log.
+		 */
+		ramoops@97700000 {
+			compatible = "ramoops";
+			reg = <0x0 0x97700000 0x0 0x200000>;
+			record-size = <0x40000>;
+			console-size = <0x80000>;
+			pmsg-size = <0x100000>;
+		};
+		cpusys_vm_mem: cpusys-vm@e0600000 { reg = <0x0 0xe0600000 0x0 0x400000>; no-map; };
+		trust_ui_vm_mem: trust-ui-vm@e0b00000 { reg = <0x0 0xe0b00000 0x0 0x4af3000>; no-map; };
+		trust_ui_vm_qrtr_mem: trust-ui-vm-qrtr@e55f3000 { reg = <0x0 0xe55f3000 0x0 0x9000>; no-map; };
+		trust_ui_vm_vblk0_mem: trust-ui-vm-vblk0@e55fc000 { reg = <0x0 0xe55fc000 0x0 0x4000>; no-map; };
+		trust_ui_vm_swiotlb_mem: trust-ui-vm-swiotlb@e5600000 { reg = <0x0 0xe5600000 0x0 0x100000>; no-map; };
+		tz_stat_mem: tz-stat@e8800000 { reg = <0x0 0xe8800000 0x0 0x100000>; no-map; };
+		tags_mem: tags@e8900000 { reg = <0x0 0xe8900000 0x0 0x680000>; no-map; };
+		qtee_mem: qtee@e8f80000 { reg = <0x0 0xe8f80000 0x0 0x500000>; no-map; };
+		trusted_apps_mem: trusted-apps@e9480000 { reg = <0x0 0xe9480000 0x0 0x1200000>; no-map; };
+	};
+};
+
+/*
+ * Internal storage (UFS 2 lanes), from the stock DT, not in sm4450.dtsi yet.
+ * shortcut: no interconnects.
+ */
+&apps_rsc {
+	/* PM6450 LDOs come from 0002-sm4450-ufs.patch; voltages from the stock DT */
+	regulators-0 {
+		compatible = "qcom,pm6450-rpmh-regulators";
+		qcom,pmic-id = "b";
+
+		vreg_l5b_0p88: ldo5 {
+			regulator-name = "vreg_l5b_0p88";
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <880000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l13b_1p2: ldo13 {
+			regulator-name = "vreg_l13b_1p2";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l16b_1p2: ldo16 {
+			regulator-name = "vreg_l16b_1p2";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l19b_1p8: ldo19 {
+			regulator-name = "vreg_l19b_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* Wi-Fi vdd-0.8-cx-mx; stock range 0.312-0.752 V, fixed at the top */
+		vreg_l11b_0p752: ldo11 {
+			regulator-name = "vreg_l11b_0p752";
+			regulator-min-microvolt = <752000>;
+			regulator-max-microvolt = <752000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* Wi-Fi vdd-1.3-rfa */
+		vreg_l14b_1p304: ldo14 {
+			regulator-name = "vreg_l14b_1p304";
+			regulator-min-microvolt = <1304000>;
+			regulator-max-microvolt = <1304000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* Bluetooth vddio; stock range 1.7-1.9 V */
+		vreg_l21b_1p8: ldo21 {
+			regulator-name = "vreg_l21b_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			/* also the NFC chip's supply: nxp-nci cannot switch a supply */
+			regulator-always-on;
+		};
+
+		/* USB HS-PHY 1.8 V */
+		vreg_l23b_1p8: ldo23 {
+			regulator-name = "vreg_l23b_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* USB HS-PHY 3.072 V (stock init voltage) */
+		vreg_l25b_3p072: ldo25 {
+			regulator-name = "vreg_l25b_3p072";
+			regulator-min-microvolt = <3072000>;
+			regulator-max-microvolt = <3072000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/*
+		 * microSD card power, 2.96 V as the stock sdhc_2 asks. Only the
+		 * voltage is voted here; it is switched on by vreg_pbs_sd.
+		 */
+		vreg_l24b_2p96: ldo24 {
+			regulator-name = "vreg_l24b_2p96";
+			regulator-min-microvolt = <2960000>;
+			regulator-max-microvolt = <2960000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/*
+		 * microSD I/O, voltage only; switched on by vreg_pbs_px2.
+		 * shortcut: fixed 2.96 V (no UHS 1.8 V signalling) until switching
+		 * the voltage through RPMh is tested.
+		 */
+		vreg_l28b_2p96: ldo28 {
+			regulator-name = "vreg_l28b_2p96";
+			regulator-min-microvolt = <2960000>;
+			regulator-max-microvolt = <2960000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* PBS switches of L24B and L28B (stock: rpmh-pbs-regulator) */
+		vreg_pbs_sd: pbs-sd {
+			regulator-name = "vreg_pbs_sd";
+			regulator-min-microvolt = <2960000>;
+			regulator-max-microvolt = <2960000>;
+		};
+
+		vreg_pbs_px2: pbs-px2 {
+			regulator-name = "vreg_pbs_px2";
+			regulator-min-microvolt = <2960000>;
+			regulator-max-microvolt = <2960000>;
+		};
+	};
+
+	regulators-1 {
+		compatible = "qcom,pm8010-rpmh-regulators";
+		qcom,pmic-id = "e";
+
+		/* UFS VCC; the stock DT sets no voltage, so neither do we */
+		vreg_l5e: ldo5 {
+			regulator-name = "vreg_l5e";
+		};
+
+		/* Wi-Fi vdd-3.3-ch0, stock qcom,vdd-3.3-ch0-config 3.0-3.3 V */
+		vreg_l7e_3p0: ldo7 {
+			regulator-name = "vreg_l7e_3p0";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+&gcc {
+	clocks = <&rpmhcc RPMH_CXO_CLK>,
+		 <&sleep_clk>,
+		 <0>,
+		 <&ufs_mem_phy 0>,
+		 <&ufs_mem_phy 1>,
+		 <&ufs_mem_phy 2>,
+		 <0>;
+};
+
+&soc {
+	ufs_mem_phy: phy@1d87000 {
+		/* stock: "qcom,ufs-phy-qmp-v4-parrot"; tables in 0002-sm4450-ufs.patch */
+		compatible = "qcom,sm4450-qmp-ufs-phy";
+		reg = <0x0 0x01d87000 0x0 0xe00>;
+		clocks = <&rpmhcc RPMH_CXO_CLK>,
+			 <&gcc GCC_UFS_PHY_PHY_AUX_CLK>,
+			 <&gcc GCC_UFS_0_CLKREF_EN>;
+		clock-names = "ref", "ref_aux", "qref";
+		power-domains = <&gcc GCC_UFS_PHY_GDSC>;
+		resets = <&ufs_mem_hc 0>;
+		reset-names = "ufsphy";
+		vdda-phy-supply = <&vreg_l5b_0p88>;
+		vdda-pll-supply = <&vreg_l16b_1p2>;
+		#clock-cells = <1>;
+		#phy-cells = <0>;
+	};
+
+	/* USB 2.0 PHY, the SC7280 one; stock: qcom,usb-hsphy-snps-femto */
+	usb_1_hsphy: phy@88e3000 {
+		compatible = "qcom,sm4450-usb-hs-phy", "qcom,usb-snps-hs-7nm-phy";
+		reg = <0x0 0x088e3000 0x0 0x400>;
+		#phy-cells = <0>;
+		clocks = <&rpmhcc RPMH_CXO_CLK>;
+		clock-names = "ref";
+		resets = <&gcc GCC_QUSB2PHY_PRIM_BCR>;
+		vdda-pll-supply = <&vreg_l5b_0p88>;
+		vdda18-supply = <&vreg_l23b_1p8>;
+		vdda33-supply = <&vreg_l25b_3p072>;
+	};
+
+	/*
+	 * USB controller. Stock runs it High-Speed only (the USB3/DP PHY is
+	 * disabled), so only the HS-PHY is wired.
+	 * shortcut: dr_mode peripheral, no Type-C role switch (no host/OTG),
+	 * no interconnects. Wiring it to the ADSP's ucsi port left the gadget
+	 * "not attached" after the ADSP started; xiaomi-sky-adsp.service
+	 * rebinds the controller instead.
+	 */
+	usb_1: usb@a600000 {
+		compatible = "qcom,sm4450-dwc3", "qcom,snps-dwc3";
+		reg = <0x0 0x0a600000 0x0 0xfc100>;
+		clocks = <&gcc GCC_CFG_NOC_USB3_PRIM_AXI_CLK>,
+			 <&gcc GCC_USB30_PRIM_MASTER_CLK>,
+			 <&gcc GCC_AGGRE_USB3_PRIM_AXI_CLK>,
+			 <&gcc GCC_USB30_PRIM_SLEEP_CLK>,
+			 <&gcc GCC_USB30_PRIM_MOCK_UTMI_CLK>;
+		clock-names = "cfg_noc", "core", "iface", "sleep", "mock_utmi";
+		assigned-clocks = <&gcc GCC_USB30_PRIM_MOCK_UTMI_CLK>,
+				  <&gcc GCC_USB30_PRIM_MASTER_CLK>;
+		assigned-clock-rates = <19200000>, <133333333>;
+		interrupts-extended = <&intc GIC_SPI 133 IRQ_TYPE_LEVEL_HIGH>,
+				      <&intc GIC_SPI 130 IRQ_TYPE_LEVEL_HIGH>,
+				      <&intc GIC_SPI 131 IRQ_TYPE_LEVEL_HIGH>,
+				      <&pdc 14 IRQ_TYPE_EDGE_BOTH>,
+				      <&pdc 15 IRQ_TYPE_EDGE_BOTH>,
+				      <&pdc 17 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "dwc_usb3", "pwr_event", "hs_phy_irq",
+				  "dp_hs_phy_irq", "dm_hs_phy_irq", "ss_phy_irq";
+		power-domains = <&gcc GCC_USB30_PRIM_GDSC>;
+		resets = <&gcc GCC_USB30_PRIM_BCR>;
+		phys = <&usb_1_hsphy>;
+		phy-names = "usb2-phy";
+		maximum-speed = "high-speed";
+		dr_mode = "peripheral";
+		/* no USB3 PHY in use, so clock the PIPE interface from UTMI */
+		qcom,select-utmi-as-pipe-clk;
+		snps,dis_u2_susphy_quirk;
+		snps,dis_enblslpm_quirk;
+		snps,dis-u1-entry-quirk;
+		snps,dis-u2-entry-quirk;
+	};
+
+	/* microSD slot (sdhc_2), from the stock DT; card detect GPIO 101 */
+	sdhc_2: mmc@8804000 {
+		compatible = "qcom,sm4450-sdhci", "qcom,sdhci-msm-v5";
+		reg = <0x0 0x08804000 0x0 0x1000>;
+		reg-names = "hc";
+		interrupts = <GIC_SPI 207 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 223 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "hc_irq", "pwr_irq";
+		clocks = <&gcc GCC_SDCC2_AHB_CLK>,
+			 <&gcc GCC_SDCC2_APPS_CLK>,
+			 <&rpmhcc RPMH_CXO_CLK>;
+		clock-names = "iface", "core", "xo";
+		bus-width = <4>;
+		no-sdio;
+		no-mmc;
+		cd-gpios = <&tlmm 101 GPIO_ACTIVE_HIGH>;
+		vmmc-supply = <&vreg_pbs_sd>;
+		vqmmc-supply = <&vreg_pbs_px2>;
+		pinctrl-0 = <&sdc2_default>;
+		pinctrl-1 = <&sdc2_sleep>;
+		pinctrl-names = "default", "sleep";
+	};
+
+	ufs_mem_hc: ufshc@1d84000 {
+		compatible = "qcom,sc7280-ufshc", "qcom,ufshc", "jedec,ufs-2.0";
+		reg = <0x0 0x01d84000 0x0 0x3000>;
+		interrupts = <GIC_SPI 265 IRQ_TYPE_LEVEL_HIGH>;
+		phys = <&ufs_mem_phy>;
+		phy-names = "ufsphy";
+		lanes-per-direction = <2>;
+		/* UFS 2.2 part; the PHY entry only has the stock non-G4 tables */
+		limit-hs-gear = <3>;
+		#reset-cells = <1>;
+		resets = <&gcc GCC_UFS_PHY_BCR>;
+		reset-names = "rst";
+		reset-gpios = <&tlmm 136 GPIO_ACTIVE_LOW>;
+		vcc-supply = <&vreg_l5e>;
+		vccq-supply = <&vreg_l13b_1p2>;
+		vccq2-supply = <&vreg_l19b_1p8>;
+		power-domains = <&gcc GCC_UFS_PHY_GDSC>;
+		clocks = <&gcc GCC_UFS_PHY_AXI_CLK>,
+			 <&gcc GCC_AGGRE_UFS_PHY_AXI_CLK>,
+			 <&gcc GCC_UFS_PHY_AHB_CLK>,
+			 <&gcc GCC_UFS_PHY_UNIPRO_CORE_CLK>,
+			 <&rpmhcc RPMH_CXO_CLK>,
+			 <&gcc GCC_UFS_PHY_TX_SYMBOL_0_CLK>,
+			 <&gcc GCC_UFS_PHY_RX_SYMBOL_0_CLK>,
+			 <&gcc GCC_UFS_PHY_RX_SYMBOL_1_CLK>;
+		clock-names = "core_clk", "bus_aggr_clk", "iface_clk",
+			      "core_clk_unipro", "ref_clk", "tx_lane0_sync_clk",
+			      "rx_lane0_sync_clk", "rx_lane1_sync_clk";
+		/*
+		 * The GCC symbol clock muxes are plain muxes on SM4450; the stock
+		 * driver switches them to the PHY outputs, mainline must be told.
+		 */
+		assigned-clocks = <&gcc GCC_UFS_PHY_RX_SYMBOL_0_CLK_SRC>,
+				  <&gcc GCC_UFS_PHY_RX_SYMBOL_1_CLK_SRC>,
+				  <&gcc GCC_UFS_PHY_TX_SYMBOL_0_CLK_SRC>;
+		assigned-clock-parents = <&ufs_mem_phy 0>,
+					 <&ufs_mem_phy 1>,
+					 <&ufs_mem_phy 2>;
+		freq-table-hz = <75000000 300000000>,
+				<0 0>,
+				<0 0>,
+				<75000000 300000000>,
+				<0 0>,
+				<0 0>,
+				<0 0>,
+				<0 0>;
+	};
+};
+
+&qupv3_id_0 {
+	status = "okay";
+	/* this wrapper (0xac0000) is QUP wrapper 1: sm4450.dtsi gives it wrapper 0 clocks */
+	clocks = <&gcc GCC_QUPV3_WRAP_1_M_AHB_CLK>,
+		 <&gcc GCC_QUPV3_WRAP_1_S_AHB_CLK>;
+	/*
+	 * Stock SID. spi-geni maps GPI transfer buffers with this device: without
+	 * it the buffers get physical addresses, the unmatched SID 0x403 access
+	 * deadlocks the bus and the SoC hangs on the first SPI transfer.
+	 */
+	iommus = <&apps_smmu 0x403 0x0>;
+	dma-coherent;
+
+	/* stock qupv3_se6_spi (QUP wrapper 1, SE1), not in sm4450.dtsi yet */
+	spi_se6: spi@a84000 {
+		compatible = "qcom,geni-spi";
+		reg = <0x0 0x00a84000 0x0 0x4000>;
+		clocks = <&gcc GCC_QUPV3_WRAP1_S1_CLK>;
+		clock-names = "se";
+		interrupts = <GIC_SPI 354 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-0 = <&qup_spi_se6_default>;
+		pinctrl-names = "default";
+		/* the SE has FIFO mode disabled: GPI DMA only, FIFO transfers time out */
+		dmas = <&gpi_dma1 0 1 QCOM_GPI_SPI>,
+		       <&gpi_dma1 1 1 QCOM_GPI_SPI>;
+		dma-names = "tx", "rx";
+		interconnects = <&clk_virt MASTER_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS
+				 &clk_virt SLAVE_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS>,
+				<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
+				 &cnoc2 SLAVE_QUP_1 QCOM_ICC_TAG_ALWAYS>;
+		interconnect-names = "qup-core", "qup-config";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/*
+		 * Tianma panel m19_36_02_0a: Novatek NT36672C in-cell touch. The
+		 * driver uploads the stock /vendor/firmware/novatek_ts_fw.bin at
+		 * every probe. shortcut: no panel follower (no DSI panel driver yet).
+		 */
+		touchscreen@0 {
+			compatible = "novatek,nt36xxx-spi";
+			reg = <0>;
+			spi-max-frequency = <8000000>;
+			reset-gpio = <&tlmm 12 GPIO_ACTIVE_HIGH>;
+			irq-gpio = <&tlmm 13 GPIO_ACTIVE_HIGH>;
+			firmware-name = "novatek/xiaomi-sky/novatek_ts_fw.bin";
+			touchscreen-size-x = <1080>;
+			touchscreen-size-y = <2460>;
+		};
+	};
+
+	/* stock qupv3_se9_spi (QUP wrapper 1, SE4), not in sm4450.dtsi yet */
+	spi_se9: spi@a90000 {
+		compatible = "qcom,geni-spi";
+		reg = <0x0 0x00a90000 0x0 0x4000>;
+		clocks = <&gcc GCC_QUPV3_WRAP1_S4_CLK>;
+		clock-names = "se";
+		interrupts = <GIC_SPI 357 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-0 = <&qup_spi_se9_default>;
+		pinctrl-names = "default";
+		dmas = <&gpi_dma1 0 4 QCOM_GPI_SPI>,
+		       <&gpi_dma1 1 4 QCOM_GPI_SPI>;
+		dma-names = "tx", "rx";
+		interconnects = <&clk_virt MASTER_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS
+				 &clk_virt SLAVE_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS>,
+				<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
+				 &cnoc2 SLAVE_QUP_1 QCOM_ICC_TAG_ALWAYS>;
+		interconnect-names = "qup-core", "qup-config";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* IR blaster LED, driven by MOSI (stock spi_ir@1, ir-spi-led) */
+		irled@1 {
+			compatible = "ir-spi-led";
+			reg = <1>;
+			spi-max-frequency = <50000000>;
+			spi-cpol;
+		};
+	};
+};
+
+&tlmm {
+	/* qcom,gpios-reserved in the stock DTB: TrustZone owns them, touching them resets the SoC */
+	gpio-reserved-ranges = <0 4>, <18 4>;
+
+	vol_up_default: vol-up-default-state {
+		pins = "gpio53";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		input-enable;
+	};
+
+	sdc2_default: sdc2-default-state {
+		clk-pins {
+			pins = "sdc2_clk";
+			drive-strength = <16>;
+			bias-disable;
+		};
+
+		cmd-pins {
+			pins = "sdc2_cmd";
+			drive-strength = <10>;
+			bias-pull-up;
+		};
+
+		data-pins {
+			pins = "sdc2_data";
+			drive-strength = <10>;
+			bias-pull-up;
+		};
+
+		cd-pins {
+			pins = "gpio101";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	sdc2_sleep: sdc2-sleep-state {
+		clk-pins {
+			pins = "sdc2_clk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		cmd-pins {
+			pins = "sdc2_cmd";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		data-pins {
+			pins = "sdc2_data";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		cd-pins {
+			pins = "gpio101";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+
+	qup_i2c_se0_default: qup-i2c-se0-default-state {
+		pins = "gpio4", "gpio5";
+		function = "qup0_se0";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	/* stock nfc_int_active / nfc_enable_active: IRQ 9; VEN 6, FW 8, CLKREQ 7 */
+	nfc_default: nfc-default-state {
+		int-pins {
+			pins = "gpio9";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		ctrl-pins {
+			pins = "gpio6", "gpio7", "gpio8";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	qup_i2c_se1_default: qup-i2c-se1-default-state {
+		pins = "gpio10", "gpio11";
+		function = "qup0_se1";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	/* Bluetooth UART: CTS, RFR, TX, RX; pulls as on the Fairphone 4 (WCN3988) */
+	qup_uart2_default: qup-uart2-default-state {
+		cts-pins {
+			pins = "gpio14";
+			function = "qup0_se2";
+			drive-strength = <2>;
+			bias-bus-hold;
+		};
+
+		rts-pins {
+			pins = "gpio15";
+			function = "qup0_se2";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		tx-pins {
+			pins = "gpio16";
+			function = "qup0_se2";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		rx-pins {
+			pins = "gpio17";
+			function = "qup0_se2";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	/* RX as a GPIO so the controller can wake the host through it */
+	qup_uart2_sleep: qup-uart2-sleep-state {
+		cts-pins {
+			pins = "gpio14";
+			function = "gpio";
+			bias-bus-hold;
+		};
+
+		rts-pins {
+			pins = "gpio15";
+			function = "gpio";
+			bias-pull-down;
+		};
+
+		tx-pins {
+			pins = "gpio16";
+			function = "gpio";
+			bias-pull-up;
+		};
+
+		rx-pins {
+			pins = "gpio17";
+			function = "gpio";
+			bias-pull-up;
+		};
+	};
+
+	qup_spi_se6_default: qup-spi-se6-default-state {
+		pins = "gpio26", "gpio27", "gpio50", "gpio51";
+		function = "qup1_se1";
+		drive-strength = <6>;
+		bias-pull-down;
+	};
+
+	/* stock qupv3_se9_spi: MISO 91, MOSI 90 (drives the IR LED), CLK 48, CS 43 */
+	qup_spi_se9_default: qup-spi-se9-default-state {
+		miso-clk-cs-pins {
+			pins = "gpio91", "gpio48", "gpio43";
+			function = "qup1_se4";
+			drive-strength = <6>;
+			bias-pull-down;
+		};
+
+		mosi-pins {
+			pins = "gpio90";
+			function = "qup1_se4";
+			drive-strength = <12>;
+			bias-pull-down;
+		};
+	};
+};
+
+&uart7 {
+	status = "okay";
+};
+
+/ {
+	/* the Gunyah hypervisor's overlay, applied by ABL, refers to this label */
+	arch_timer: timer {
+	};
+};
+
+/*
+ * sm4450.dtsi maps PDC pins 94-124 to GIC 494, stock (qcom,ravelin-pdc) has
+ * 609, and lacks 126-137. With the mainline table no wake-capable GPIO in that
+ * range (e.g. volume up, GPIO 53 -> PDC 114) ever delivers an interrupt.
+ * shortcut: fix it in sm4450.dtsi when upstreaming.
+ */
+/*
+ * The EPSS frequency table counts in steps of the 19.2 MHz XO (stock gives
+ * it rpmhcc CXO); bi_tcxo_div2 is 9.6 MHz on SM4450, so every frequency was
+ * reported at half (979 MHz instead of 1958). shortcut: fix sm4450.dtsi.
+ */
+&cpufreq_hw {
+	clocks = <&rpmhcc RPMH_CXO_CLK>, <&gcc GCC_GPLL0>;
+};
+
+&pdc {
+	qcom,pdc-ranges = <0 480 94>, <94 609 31>, <125 63 1>, <126 716 12>;
+};
+
+&pon_pwrkey {
+	status = "okay";
+};
+
+/* read-only clock: TrustZone refuses writes, xiaomi-sky-rtc keeps the offset */
+&pmk8350_rtc {
+	status = "okay";
+};
+
+&pon_resin {
+	linux,code = <KEY_VOLUMEDOWN>;
+	status = "okay";
+};
+
+/*
+ * Apps SMMU (stock apps-smmu@15000000, "qcom,qsmmu-v500"; interrupts in stock
+ * order: 1 global + 96 context banks). The qcom impl keeps the bootloader's
+ * stream mappings (display handoff) as bypass. Stream IDs below are stock.
+ * shortcut: no TCU/TBU clocks or interconnect votes; the bootloader leaves them on.
+ */
+&soc {
+	apps_smmu: iommu@15000000 {
+		compatible = "qcom,sm4450-smmu-500", "qcom,smmu-500", "arm,mmu-500";
+		reg = <0x0 0x15000000 0x0 0x100000>;
+		#iommu-cells = <2>;
+		#global-interrupts = <1>;
+		dma-coherent;
+		interrupts = <GIC_SPI 65 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 94 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 95 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 96 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 670 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 671 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 97 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 98 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 99 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 100 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 101 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 102 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 103 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 104 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 105 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 107 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 108 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 109 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 110 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 111 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 112 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 113 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 114 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 115 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 116 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 117 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 118 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 181 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 182 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 183 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 184 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 185 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 186 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 187 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 188 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 189 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 190 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 191 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 192 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 315 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 316 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 317 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 318 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 319 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 320 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 321 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 322 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 323 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 324 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 325 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 326 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 327 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 328 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 329 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 330 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 331 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 332 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 333 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 334 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 335 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 336 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 337 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 338 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 339 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 340 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 341 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 342 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 343 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 344 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 345 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 395 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 396 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 397 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 398 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 399 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 400 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 401 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 402 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 403 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 404 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 405 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 406 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 407 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 408 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 409 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 418 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 419 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 412 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 421 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 707 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 423 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 424 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 425 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 690 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 691 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 692 IRQ_TYPE_LEVEL_HIGH>;
+	};
+};
+
+/* GPI DMA for QUP wrapper 1 (stock qcom,gpi-dma@a00000, ee offset 0x10000) */
+&soc {
+	gpi_dma1: dma-controller@a00000 {
+		compatible = "qcom,sm4450-gpi-dma", "qcom,sm6350-gpi-dma";
+		reg = <0x0 0x00a00000 0x0 0x60000>;
+		interrupts = <GIC_SPI 279 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 280 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 281 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 282 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 283 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 284 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 293 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 294 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 295 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 296 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 297 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 298 IRQ_TYPE_LEVEL_HIGH>;
+		dma-channels = <12>;
+		/* GPII 0 left out: tested with SE1 on GPII 1; GPII 0 was not retried after the wrapper SID fix */
+		dma-channel-mask = <0x3e>;
+		iommus = <&apps_smmu 0x416 0x0>;
+		dma-coherent;
+		#dma-cells = <3>;
+	};
+};
+
+&wifi {
+	iommus = <&apps_smmu 0x4c0 0x1>;
+};
+
+&ufs_mem_hc {
+	iommus = <&apps_smmu 0x580 0x0>;
+	interconnects = <&aggre2_noc MASTER_UFS_MEM QCOM_ICC_TAG_ALWAYS
+			 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>,
+			<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
+			 &cnoc2 SLAVE_UFS_MEM_CFG QCOM_ICC_TAG_ALWAYS>;
+	interconnect-names = "ufs-ddr", "cpu-ufs";
+};
+
+&sdhc_2 {
+	iommus = <&apps_smmu 0x140 0x0>;
+	interconnects = <&aggre1_noc MASTER_SDCC_2 QCOM_ICC_TAG_ALWAYS
+			 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>,
+			<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
+			 &cnoc2 SLAVE_SDCC_2 QCOM_ICC_TAG_ALWAYS>;
+	interconnect-names = "sdhc-ddr", "cpu-sdhc";
+};
+
+/* NoC providers (kernel/0009); addresses from the stock DTB's qcom,ravelin-* nodes */
+&soc {
+	/* no watchdog@17410000: the hypervisor owns the APSS watchdog, touching it hangs the boot */
+
+	clk_virt: interconnect-0 {
+		compatible = "qcom,sm4450-clk-virt";
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	mc_virt: interconnect-1 {
+		compatible = "qcom,sm4450-mc-virt";
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	cnoc2: interconnect@1500000 {
+		compatible = "qcom,sm4450-cnoc2";
+		reg = <0x0 0x01500000 0x0 0x6200>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	cnoc3: interconnect@1510000 {
+		compatible = "qcom,sm4450-cnoc3";
+		reg = <0x0 0x01510000 0x0 0xf200>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	system_noc: interconnect@1680000 {
+		compatible = "qcom,sm4450-system-noc";
+		reg = <0x0 0x01680000 0x0 0x19080>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	pcie_anoc: interconnect@16c0000 {
+		compatible = "qcom,sm4450-pcie-anoc";
+		reg = <0x0 0x016c0000 0x0 0x7080>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	aggre1_noc: interconnect@16e0000 {
+		compatible = "qcom,sm4450-aggre1-noc";
+		reg = <0x0 0x016e0000 0x0 0x13080>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	aggre2_noc: interconnect@1700000 {
+		compatible = "qcom,sm4450-aggre2-noc";
+		reg = <0x0 0x01700000 0x0 0x1b080>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	mmss_noc: interconnect@1740000 {
+		compatible = "qcom,sm4450-mmss-noc";
+		reg = <0x0 0x01740000 0x0 0x19080>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	video_aggre_noc: interconnect@1760000 {
+		compatible = "qcom,sm4450-video-aggre-noc";
+		reg = <0x0 0x01760000 0x0 0x1100>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	lpass_ag_noc: interconnect@3c40000 {
+		compatible = "qcom,sm4450-lpass-ag-noc";
+		reg = <0x0 0x03c40000 0x0 0x17200>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+
+	gem_noc: interconnect@19100000 {
+		compatible = "qcom,sm4450-gem-noc";
+		reg = <0x0 0x19100000 0x0 0xbc080>;
+		#interconnect-cells = <2>;
+		qcom,bcm-voters = <&apps_bcm_voter>;
+	};
+};
+
+&usb_1 {
+	iommus = <&apps_smmu 0x540 0x0>;
+};
+
+/* QUP wrapper 0 (stock qupv3_0_geni_se@9c0000), not in sm4450.dtsi yet */
+&soc {
+	qupv3_id_1: geniqup@9c0000 {
+		compatible = "qcom,geni-se-qup";
+		reg = <0x0 0x009c0000 0x0 0x2000>;
+		clocks = <&gcc GCC_QUPV3_WRAP_0_M_AHB_CLK>,
+			 <&gcc GCC_QUPV3_WRAP_0_S_AHB_CLK>;
+		clock-names = "m-ahb", "s-ahb";
+		iommus = <&apps_smmu 0x163 0x0>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* stock qupv3_se0_i2c, same setup as i2c_se1 below */
+		i2c_se0: i2c@980000 {
+			compatible = "qcom,geni-i2c";
+			reg = <0x0 0x00980000 0x0 0x4000>;
+			clocks = <&gcc GCC_QUPV3_WRAP0_S0_CLK>;
+			clock-names = "se";
+			interrupts = <GIC_SPI 601 IRQ_TYPE_LEVEL_HIGH>;
+			pinctrl-0 = <&qup_i2c_se0_default>;
+			pinctrl-names = "default";
+			dmas = <&gpi_dma0 0 0 QCOM_GPI_I2C>,
+			       <&gpi_dma0 1 0 QCOM_GPI_I2C>;
+			dma-names = "tx", "rx";
+			interconnects = <&clk_virt MASTER_QUP_CORE_0 QCOM_ICC_TAG_ALWAYS
+					 &clk_virt SLAVE_QUP_CORE_0 QCOM_ICC_TAG_ALWAYS>,
+					<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
+					 &cnoc2 SLAVE_QUP_0 QCOM_ICC_TAG_ALWAYS>,
+					<&aggre1_noc MASTER_QUP_0 QCOM_ICC_TAG_ALWAYS
+					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
+			interconnect-names = "qup-core", "qup-config", "qup-memory";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			/* NXP NCI controller (stock "qcom,sn-nci", SN1xx/SN2xx) */
+			nfc@28 {
+				compatible = "nxp,nxp-nci-i2c";
+				reg = <0x28>;
+				interrupts-extended = <&tlmm 9 IRQ_TYPE_LEVEL_HIGH>;
+				enable-gpios = <&tlmm 6 GPIO_ACTIVE_HIGH>;
+				firmware-gpios = <&tlmm 8 GPIO_ACTIVE_HIGH>;
+				pinctrl-0 = <&nfc_default>;
+				pinctrl-names = "default";
+			};
+		};
+
+		/* stock qupv3_se1_i2c; DMA like the stock node (GPI) */
+		i2c_se1: i2c@984000 {
+			compatible = "qcom,geni-i2c";
+			reg = <0x0 0x00984000 0x0 0x4000>;
+			clocks = <&gcc GCC_QUPV3_WRAP0_S1_CLK>;
+			clock-names = "se";
+			interrupts = <GIC_SPI 602 IRQ_TYPE_LEVEL_HIGH>;
+			pinctrl-0 = <&qup_i2c_se1_default>;
+			pinctrl-names = "default";
+			dmas = <&gpi_dma0 0 1 QCOM_GPI_I2C>,
+			       <&gpi_dma0 1 1 QCOM_GPI_I2C>;
+			dma-names = "tx", "rx";
+			interconnects = <&clk_virt MASTER_QUP_CORE_0 QCOM_ICC_TAG_ALWAYS
+					 &clk_virt SLAVE_QUP_CORE_0 QCOM_ICC_TAG_ALWAYS>,
+					<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
+					 &cnoc2 SLAVE_QUP_0 QCOM_ICC_TAG_ALWAYS>,
+					<&aggre1_noc MASTER_QUP_0 QCOM_ICC_TAG_ALWAYS
+					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
+			/* geni-i2c needs qup-memory too once interconnects are given */
+			interconnect-names = "qup-core", "qup-config", "qup-memory";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			/*
+			 * LCD backlight. Stock also lists an OCP2131 bias at 0x3e and
+			 * an HWEN line (PM6450 GPIO 6); the bootloader leaves both on.
+			 */
+			lcd_bl: backlight@36 {
+				compatible = "kinetic,ktd3136";
+				reg = <0x36>;
+			};
+		};
+
+		/* stock qupv3_se2_4uart (hsuart0), RX wakeup on GPIO 17 */
+		uart2: serial@988000 {
+			compatible = "qcom,geni-uart";
+			reg = <0x0 0x00988000 0x0 0x4000>;
+			clocks = <&gcc GCC_QUPV3_WRAP0_S2_CLK>;
+			clock-names = "se";
+			interrupts-extended = <&intc GIC_SPI 603 IRQ_TYPE_LEVEL_HIGH>,
+					      <&tlmm 17 IRQ_TYPE_EDGE_FALLING>;
+			pinctrl-0 = <&qup_uart2_default>;
+			pinctrl-1 = <&qup_uart2_sleep>;
+			pinctrl-names = "default", "sleep";
+
+			/* WCN3988 Bluetooth; supplies as the stock bt_wcn3990 node */
+			bluetooth {
+				compatible = "qcom,wcn3988-bt";
+				vddio-supply = <&vreg_l21b_1p8>;
+				vddxo-supply = <&vreg_l23b_1p8>;
+				vddrf-supply = <&vreg_l14b_1p304>;
+				vddch0-supply = <&vreg_l7e_3p0>;
+				swctrl-gpios = <&tlmm 56 GPIO_ACTIVE_HIGH>;
+				max-speed = <3200000>;
+			};
+		};
+	};
+};
+
+/* GPI DMA for QUP wrapper 0 (stock qcom,gpi-dma@900000, ee offset 0x10000) */
+&soc {
+	gpi_dma0: dma-controller@900000 {
+		compatible = "qcom,sm4450-gpi-dma", "qcom,sm6350-gpi-dma";
+		reg = <0x0 0x00900000 0x0 0x60000>;
+		interrupts = <GIC_SPI 244 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 245 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 246 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 247 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 248 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 249 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 250 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 251 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 252 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 253 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 254 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 255 IRQ_TYPE_LEVEL_HIGH>;
+		dma-channels = <12>;
+		/* stock gpii-mask; GPII 0 is static (qcom,static-gpii-mask) */
+		dma-channel-mask = <0x3e>;
+		iommus = <&apps_smmu 0x176 0x0>;
+		dma-coherent;
+		#dma-cells = <3>;
+	};
+};
+
+/* PM7250B first SID: only its GPIOs (the charger parts are run by the ADSP) */
+&spmi_bus {
+	pmic@8 {
+		compatible = "qcom,pm7250b", "qcom,spmi-pmic";
+		reg = <8 SPMI_USID>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		pm7250b_gpios: gpio@c000 {
+			compatible = "qcom,pm7250b-gpio", "qcom,spmi-gpio";
+			reg = <0xc000>;
+			gpio-controller;
+			gpio-ranges = <&pm7250b_gpios 0 0 12>;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+
+			torch_default: torch-default-state {
+				pins = "gpio5";
+				function = "normal";
+				power-source = <0>;
+				output-low;
+			};
+		};
+	};
+};
+
+/*
+ * Rear flash: a GPIO-switched flash chip (stock qcom,camera-flash with
+ * cam_torch_on = PM7250B GPIO 5 high, cam_flash_on = GPIO 3 high).
+ * shortcut: torch only; the flash pin has no timeout here, add it with
+ * leds-sgm3140 style handling when the camera needs it.
+ */
+/ {
+	leds {
+		compatible = "gpio-leds";
+		pinctrl-0 = <&torch_default>;
+		pinctrl-names = "default";
+
+		led-0 {
+			function = LED_FUNCTION_FLASH;
+			color = <LED_COLOR_ID_WHITE>;
+			gpios = <&pm7250b_gpios 5 GPIO_ACTIVE_HIGH>;
+			default-state = "off";
+		};
+	};
+};
+
+/* PM7250B second SID: only its LDO vibrator (stock qcom,qpnp-vibrator-ldo, 3.0 V) */
+&spmi_bus {
+	pmic@9 {
+		compatible = "qcom,pm7250b", "qcom,spmi-pmic";
+		reg = <9 SPMI_USID>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		vibrator@5300 {
+			compatible = "qcom,pmi632-vib";
+			reg = <0x5300>;
+		};
+	};
+};
+
+/*
+ * Temperature sensors (stock thermal-sensor@c263000/c265000, tsens v2) and
+ * the stock zone names. Readings only: each zone has the lowest stock
+ * passive trip and no cooling map, so the kernel never acts on them; the
+ * CPU's own LMh throttling is separate. The GPU zone is the exception: it
+ * throttles the GPU and has a critical trip. shortcut: other zones have no
+ * cooling maps or critical trips yet.
+ */
+&soc {
+	tsens0: thermal-sensor@c263000 {
+		compatible = "qcom,tsens-v2";
+		reg = <0x0 0x0c263000 0x0 0x1ff>,
+		      <0x0 0x0c222000 0x0 0x1ff>;
+		interrupts = <GIC_SPI 506 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 508 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "uplow", "critical";
+		#qcom,sensors = <16>;
+		#thermal-sensor-cells = <1>;
+	};
+
+	tsens1: thermal-sensor@c265000 {
+		compatible = "qcom,tsens-v2";
+		reg = <0x0 0x0c265000 0x0 0x1ff>,
+		      <0x0 0x0c223000 0x0 0x1ff>;
+		interrupts = <GIC_SPI 507 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 509 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "uplow", "critical";
+		#qcom,sensors = <16>;
+		#thermal-sensor-cells = <1>;
+	};
+};
+
+/ {
+	thermal-zones {
+		aoss-0-thermal {
+			thermal-sensors = <&tsens0 0>;
+
+			trips {
+				aoss-0-alert {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		cpu-0-0-thermal {
+			thermal-sensors = <&tsens0 1>;
+
+			trips {
+				cpu-0-0-alert {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		cpu-0-1-thermal {
+			thermal-sensors = <&tsens0 2>;
+
+			trips {
+				cpu-0-1-alert {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		cpu-0-2-thermal {
+			thermal-sensors = <&tsens0 3>;
+
+			trips {
+				cpu-0-2-alert {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		cpu-0-3-thermal {
+			thermal-sensors = <&tsens0 4>;
+
+			trips {
+				cpu-0-3-alert {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		cpu-0-4-thermal {
+			thermal-sensors = <&tsens0 5>;
+
+			trips {
+				cpu-0-4-alert {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		cpu-0-5-thermal {
+			thermal-sensors = <&tsens0 6>;
+
+			trips {
+				cpu-0-5-alert {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		cpuss-0-thermal {
+			thermal-sensors = <&tsens0 7>;
+
+			trips {
+				cpuss-0-alert {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		cpuss-1-thermal {
+			thermal-sensors = <&tsens0 8>;
+
+			trips {
+				cpuss-1-alert {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		cpu-1-0-thermal {
+			thermal-sensors = <&tsens0 9>;
+
+			trips {
+				cpu-1-0-alert {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		cpu-1-1-thermal {
+			thermal-sensors = <&tsens0 10>;
+
+			trips {
+				cpu-1-1-alert {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		cpu-1-2-thermal {
+			thermal-sensors = <&tsens0 11>;
+
+			trips {
+				cpu-1-2-alert {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		cpu-1-3-thermal {
+			thermal-sensors = <&tsens0 12>;
+
+			trips {
+				cpu-1-3-alert {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		/* the GPU steps down its OPPs past the stock 95 C trip */
+		gpuss-thermal {
+			polling-delay-passive = <10>;
+			thermal-sensors = <&tsens0 13>;
+
+			trips {
+				gpuss_alert: gpuss-alert {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				gpuss-crit {
+					temperature = <115000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&gpuss_alert>;
+					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		camera-thermal {
+			thermal-sensors = <&tsens0 14>;
+
+			trips {
+				camera-alert {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		video-thermal {
+			thermal-sensors = <&tsens0 15>;
+
+			trips {
+				video-alert {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		aoss-1-thermal {
+			thermal-sensors = <&tsens1 0>;
+
+			trips {
+				aoss-1-alert {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		ddr-thermal {
+			thermal-sensors = <&tsens1 1>;
+
+			trips {
+				ddr-alert {
+					temperature = <90000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		mdmss-0-thermal {
+			thermal-sensors = <&tsens1 2>;
+
+			trips {
+				mdmss-0-alert {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		mdmss-1-thermal {
+			thermal-sensors = <&tsens1 3>;
+
+			trips {
+				mdmss-1-alert {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		mdmss-2-thermal {
+			thermal-sensors = <&tsens1 4>;
+
+			trips {
+				mdmss-2-alert {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+
+		mdmss-3-thermal {
+			thermal-sensors = <&tsens1 5>;
+
+			trips {
+				mdmss-3-alert {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+		};
+	};
+};
+
+/*
+ * GPU: Adreno 613 (stock qcom,kgsl-3d0, chip ID 0x06010300), run like the
+ * A610 through a GMU wrapper (kernel/0013). Its GX GDSC is fed from CX, so
+ * the GPU votes CX levels (the stock qcom,level per frequency).
+ */
+&soc {
+	qfprom: efuse@221c8000 {
+		compatible = "qcom,sm4450-qfprom", "qcom,qfprom";
+		reg = <0x0 0x221c8000 0x0 0x1000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		gpu_speed_bin: gpu-speed-bin@119 {
+			reg = <0x119 0x2>;
+			bits = <5 8>;
+		};
+	};
+
+	gpucc: clock-controller@3d90000 {
+		compatible = "qcom,sm4450-gpucc";
+		reg = <0x0 0x03d90000 0x0 0xa000>;
+		clocks = <&rpmhcc RPMH_CXO_CLK>,
+			 <&gcc GCC_GPU_GPLL0_CLK_SRC>,
+			 <&gcc GCC_GPU_GPLL0_DIV_CLK_SRC>;
+		/* stock: both GPU GDSCs are fed from CX */
+		power-domains = <&rpmhpd RPMHPD_CX>;
+		#clock-cells = <1>;
+		#reset-cells = <1>;
+		#power-domain-cells = <1>;
+	};
+
+	gmu_wrapper: gmu@3d6a000 {
+		compatible = "qcom,adreno-gmu-wrapper";
+		/* mainline GMU register offsets count from GPU + 0x6a000 (as SM6115) */
+		reg = <0x0 0x03d6a000 0x0 0x30000>;
+		reg-names = "gmu";
+		power-domains = <&gpucc GPU_CC_CX_GDSC>,
+				<&gpucc GPU_CC_GX_GDSC>;
+		power-domain-names = "cx", "gx";
+	};
+
+	adreno_smmu: iommu@3da0000 {
+		compatible = "qcom,sm4450-smmu-500", "qcom,adreno-smmu",
+			     "qcom,smmu-500", "arm,mmu-500";
+		reg = <0x0 0x03da0000 0x0 0x10000>;
+		interrupts = <GIC_SPI 674 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 678 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 679 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 680 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 681 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 682 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 683 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 684 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 685 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 686 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 687 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 688 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&gcc GCC_GPU_MEMNOC_GFX_CLK>,
+			 <&gcc GCC_GPU_SNOC_DVM_GFX_CLK>,
+			 <&gpucc GPU_CC_AHB_CLK>,
+			 <&gpucc GPU_CC_HUB_CX_INT_CLK>,
+			 <&gpucc GPU_CC_CX_GMU_CLK>;
+		clock-names = "mem", "iface", "ahb", "hub", "gmu";
+		power-domains = <&gpucc GPU_CC_CX_GDSC>;
+		#global-interrupts = <1>;
+		#iommu-cells = <2>;
+	};
+
+	gpu: gpu@3d00000 {
+		compatible = "qcom,adreno-613.0", "qcom,adreno";
+		reg = <0x0 0x03d00000 0x0 0x40000>;
+		reg-names = "kgsl_3d0_reg_memory";
+
+		/* no (real) GMU, so the GPU handles its clocks itself */
+		clocks = <&gpucc GPU_CC_GX_GFX3D_CLK>,
+			 <&gpucc GPU_CC_AHB_CLK>,
+			 <&gcc GCC_GPU_MEMNOC_GFX_CLK>,
+			 <&gcc GCC_GPU_SNOC_DVM_GFX_CLK>,
+			 <&gpucc GPU_CC_CX_GMU_CLK>,
+			 <&gpucc GPU_CC_HUB_CX_INT_CLK>,
+			 <&gpucc GPU_CC_CXO_CLK>;
+		clock-names = "core", "iface", "mem_iface", "alt_mem_iface",
+			      "gmu", "hub", "xo";
+
+		interrupts = <GIC_SPI 300 IRQ_TYPE_LEVEL_HIGH>;
+		iommus = <&adreno_smmu 0 0x400>;
+		operating-points-v2 = <&gpu_opp_table>;
+		power-domains = <&rpmhpd RPMHPD_CX>;
+		qcom,gmu = <&gmu_wrapper>;
+		#cooling-cells = <2>;
+		nvmem-cells = <&gpu_speed_bin>;
+		nvmem-cell-names = "speed_bin";
+
+		zap-shader {
+			memory-region = <&gpu_microcode_mem>;
+			firmware-name = "qcom/sm4450/xiaomi/sky/a613_zap.mbn";
+		};
+
+		/*
+		 * Stock levels per speed bin: opp-supported-hw bit n is the
+		 * catalog's speed bin n (fuse 0 / 213 / 201 / 162).
+		 */
+		gpu_opp_table: opp-table {
+			compatible = "operating-points-v2";
+
+			opp-1010000000 {
+				opp-hz = /bits/ 64 <1010000000>;
+				required-opps = <&rpmhpd_opp_turbo_l1>;
+				opp-supported-hw = <0x3>;
+			};
+
+			opp-955000000 {
+				opp-hz = /bits/ 64 <955000000>;
+				required-opps = <&rpmhpd_opp_turbo>;
+				opp-supported-hw = <0x7>;
+			};
+
+			opp-850000000 {
+				opp-hz = /bits/ 64 <850000000>;
+				required-opps = <&rpmhpd_opp_nom_l1>;
+				opp-supported-hw = <0x7>;
+			};
+
+			opp-765000000 {
+				opp-hz = /bits/ 64 <765000000>;
+				required-opps = <&rpmhpd_opp_nom>;
+				opp-supported-hw = <0xf>;
+			};
+
+			opp-605000000 {
+				opp-hz = /bits/ 64 <605000000>;
+				required-opps = <&rpmhpd_opp_svs_l1>;
+				opp-supported-hw = <0xf>;
+			};
+
+			opp-500000000 {
+				opp-hz = /bits/ 64 <500000000>;
+				required-opps = <&rpmhpd_opp_svs>;
+				opp-supported-hw = <0xf>;
+			};
+
+			opp-340000000 {
+				opp-hz = /bits/ 64 <340000000>;
+				required-opps = <&rpmhpd_opp_low_svs>;
+				opp-supported-hw = <0xf>;
+			};
+		};
+	};
+};
+
+/*
+ * Display: MDSS/DPU, DSI 0 and its 5 nm PHY, as stock "qcom,sde-kms" and
+ * qcom,mdss_dsi_ctrl0/phy0 (the DSI PHY is the SM8450 one, same address).
+ * shortcut: MDP OPP levels are guessed from the SM8450 pattern.
+ */
+/ {
+	/* stock display_gpio_regulator@0: panel AVDD 5.5 V on GPIO 127 */
+	panel_avdd: regulator-panel-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "display_panel_avdd";
+		regulator-min-microvolt = <5500000>;
+		regulator-max-microvolt = <5500000>;
+		gpio = <&tlmm 127 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-enable-ramp-delay = <233>;
+		regulator-boot-on;
+	};
+};
+
+&dispcc {
+	clocks = <&rpmhcc RPMH_CXO_CLK>,
+		 <&rpmhcc RPMH_CXO_CLK_A>,
+		 <&gcc GCC_DISP_AHB_CLK>,
+		 <&sleep_clk>,
+		 <&mdss_dsi0_phy DSI_BYTE_PLL_CLK>,
+		 <&mdss_dsi0_phy DSI_PIXEL_PLL_CLK>;
+	power-domains = <&rpmhpd RPMHPD_CX>;
+	/* as on SM8450: keep CX up while rpmhpd drops its boot-time votes */
+	required-opps = <&rpmhpd_opp_low_svs>;
+};
+
+&soc {
+	mdss: display-subsystem@ae00000 {
+		compatible = "qcom,sm4450-mdss";
+		reg = <0x0 0x0ae00000 0x0 0x1000>;
+		reg-names = "mdss";
+
+		interconnects = <&mmss_noc MASTER_MDP QCOM_ICC_TAG_ALWAYS
+				 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>,
+				<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ACTIVE_ONLY
+				 &cnoc2 SLAVE_DISPLAY_CFG QCOM_ICC_TAG_ACTIVE_ONLY>;
+		interconnect-names = "mdp0-mem", "cpu-cfg";
+
+		/*
+		 * No resets: the MDSS BCR hangs the bus while the bootloader splash
+		 * is still scanning out, and stock never resets MDSS either.
+		 */
+		power-domains = <&dispcc DISP_CC_MDSS_CORE_GDSC>;
+
+		clocks = <&dispcc DISP_CC_MDSS_AHB_CLK>,
+			 <&gcc GCC_DISP_HF_AXI_CLK>,
+			 <&dispcc DISP_CC_MDSS_MDP_CLK>;
+
+		interrupts = <GIC_SPI 83 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+
+		/* stock qcom,smmu_sde_unsec_cb */
+		iommus = <&apps_smmu 0x800 0x402>;
+
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		mdss_mdp: display-controller@ae01000 {
+			compatible = "qcom,sm4450-dpu";
+			reg = <0x0 0x0ae01000 0x0 0x8f000>,
+			      <0x0 0x0aeb0000 0x0 0x2008>;
+			reg-names = "mdp", "vbif";
+
+			clocks = <&gcc GCC_DISP_HF_AXI_CLK>,
+				 <&dispcc DISP_CC_MDSS_AHB_CLK>,
+				 <&dispcc DISP_CC_MDSS_MDP_LUT_CLK>,
+				 <&dispcc DISP_CC_MDSS_MDP_CLK>,
+				 <&dispcc DISP_CC_MDSS_VSYNC_CLK>;
+			clock-names = "bus", "iface", "lut", "core", "vsync";
+
+			assigned-clocks = <&dispcc DISP_CC_MDSS_VSYNC_CLK>;
+			assigned-clock-rates = <19200000>;
+
+			operating-points-v2 = <&mdp_opp_table>;
+			power-domains = <&rpmhpd RPMHPD_CX>;
+
+			interrupt-parent = <&mdss>;
+			interrupts = <0>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					dpu_intf1_out: endpoint {
+						remote-endpoint = <&mdss_dsi0_in>;
+					};
+				};
+			};
+
+			/* dispcc-sm4450 MDP rates; stock runs at 506 MHz */
+			mdp_opp_table: opp-table {
+				compatible = "operating-points-v2";
+
+				opp-200000000 {
+					opp-hz = /bits/ 64 <200000000>;
+					required-opps = <&rpmhpd_opp_low_svs>;
+				};
+
+				opp-325000000 {
+					opp-hz = /bits/ 64 <325000000>;
+					required-opps = <&rpmhpd_opp_svs>;
+				};
+
+				opp-380000000 {
+					opp-hz = /bits/ 64 <380000000>;
+					required-opps = <&rpmhpd_opp_svs_l1>;
+				};
+
+				opp-506000000 {
+					opp-hz = /bits/ 64 <506000000>;
+					required-opps = <&rpmhpd_opp_nom>;
+				};
+
+				opp-608000000 {
+					opp-hz = /bits/ 64 <608000000>;
+					required-opps = <&rpmhpd_opp_turbo>;
+				};
+			};
+		};
+
+		mdss_dsi0: dsi@ae94000 {
+			compatible = "qcom,sm4450-dsi-ctrl", "qcom,mdss-dsi-ctrl";
+			reg = <0x0 0x0ae94000 0x0 0x400>;
+			reg-names = "dsi_ctrl";
+
+			interrupt-parent = <&mdss>;
+			interrupts = <4>;
+
+			clocks = <&dispcc DISP_CC_MDSS_BYTE0_CLK>,
+				 <&dispcc DISP_CC_MDSS_BYTE0_INTF_CLK>,
+				 <&dispcc DISP_CC_MDSS_PCLK0_CLK>,
+				 <&dispcc DISP_CC_MDSS_ESC0_CLK>,
+				 <&dispcc DISP_CC_MDSS_AHB_CLK>,
+				 <&gcc GCC_DISP_HF_AXI_CLK>;
+			clock-names = "byte", "byte_intf", "pixel", "core", "iface", "bus";
+
+			assigned-clocks = <&dispcc DISP_CC_MDSS_BYTE0_CLK_SRC>,
+					  <&dispcc DISP_CC_MDSS_PCLK0_CLK_SRC>;
+			assigned-clock-parents = <&mdss_dsi0_phy DSI_BYTE_PLL_CLK>,
+						 <&mdss_dsi0_phy DSI_PIXEL_PLL_CLK>;
+
+			operating-points-v2 = <&mdss_dsi_opp_table>;
+			power-domains = <&rpmhpd RPMHPD_CX>;
+
+			phys = <&mdss_dsi0_phy>;
+			phy-names = "dsi";
+
+			vdda-supply = <&vreg_l16b_1p2>;
+
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					mdss_dsi0_in: endpoint {
+						remote-endpoint = <&dpu_intf1_out>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+					mdss_dsi0_out: endpoint {
+						remote-endpoint = <&panel_in>;
+						data-lanes = <0 1 2 3>;
+					};
+				};
+			};
+
+			mdss_dsi_opp_table: opp-table {
+				compatible = "operating-points-v2";
+
+				opp-187500000 {
+					opp-hz = /bits/ 64 <187500000>;
+					required-opps = <&rpmhpd_opp_low_svs>;
+				};
+
+				opp-300000000 {
+					opp-hz = /bits/ 64 <300000000>;
+					required-opps = <&rpmhpd_opp_svs>;
+				};
+
+				opp-358000000 {
+					opp-hz = /bits/ 64 <358000000>;
+					required-opps = <&rpmhpd_opp_svs_l1>;
+				};
+			};
+
+			/* Tianma m19_36_02_0a (NT36672C), stock dtbo-27 */
+			panel@0 {
+				compatible = "xiaomi,sky-tianma-nt36672c";
+				reg = <0>;
+
+				reset-gpios = <&tlmm 92 GPIO_ACTIVE_LOW>;
+				avdd-supply = <&panel_avdd>;
+				backlight = <&lcd_bl>;
+
+				port {
+					panel_in: endpoint {
+						remote-endpoint = <&mdss_dsi0_out>;
+					};
+				};
+			};
+		};
+
+		mdss_dsi0_phy: phy@ae94400 {
+			compatible = "qcom,sm8450-dsi-phy-5nm";
+			reg = <0x0 0x0ae94400 0x0 0x200>,
+			      <0x0 0x0ae94600 0x0 0x280>,
+			      <0x0 0x0ae94900 0x0 0x260>;
+			reg-names = "dsi_phy", "dsi_phy_lane", "dsi_pll";
+
+			#clock-cells = <1>;
+			#phy-cells = <0>;
+
+			clocks = <&dispcc DISP_CC_MDSS_AHB_CLK>,
+				 <&rpmhcc RPMH_CXO_CLK>;
+			clock-names = "iface", "ref";
+
+			vdds-supply = <&vreg_l5b_0p88>;
+		};
+	};
+};

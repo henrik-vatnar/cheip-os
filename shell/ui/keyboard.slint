@@ -133,12 +133,12 @@ export component Keyboard inherits Rectangle {
         HorizontalLayout {
             height: root.bar-h;
             spacing: 4px;
-            EditKey { icon: Icons.text; label: "Select all"; on: Kbd.selecting; tap => { Kbd.edit("a"); Kbd.selecting = true; Kbd.clip-open = false; } }
-            if Kbd.selecting: EditKey { icon: Icons.copy; label: "Copy"; tap => { Kbd.edit("c"); Kbd.selecting = false; } }
-            if Kbd.selecting: EditKey { label: "Cut"; tap => { Kbd.edit("x"); Kbd.selecting = false; } }
-            if Kbd.clips.length > 0 && !Kbd.selecting: EditKey { icon: Icons.paste; label: "Paste"; tap => { Kbd.paste-clip(Kbd.clips[0]); } }
+            EditKey { icon: Icons.text; label: @tr("Select all"); on: Kbd.selecting; tap => { Kbd.edit("a"); Kbd.selecting = true; Kbd.clip-open = false; } }
+            if Kbd.selecting: EditKey { icon: Icons.copy; label: @tr("Copy"); tap => { Kbd.edit("c"); Kbd.selecting = false; } }
+            if Kbd.selecting: EditKey { label: @tr("Cut"); tap => { Kbd.edit("x"); Kbd.selecting = false; } }
+            if Kbd.clips.length > 0 && !Kbd.selecting: EditKey { icon: Icons.paste; label: @tr("Paste"); tap => { Kbd.paste-clip(Kbd.clips[0]); } }
             Rectangle { }
-            if Kbd.clips.length > 0: EditKey { icon: Icons.history; label: Kbd.selecting ? "" : "Clipboard"; on: Kbd.clip-open; tap => { Kbd.clip-open = !Kbd.clip-open; Kbd.selecting = false; } }
+            if Kbd.clips.length > 0: EditKey { icon: Icons.history; label: Kbd.selecting ? "" : @tr("Clipboard"); on: Kbd.clip-open; tap => { Kbd.clip-open = !Kbd.clip-open; Kbd.selecting = false; } }
         }
 
         // The clipboard: the last copied texts, tap one to type it
@@ -180,9 +180,9 @@ export component Keyboard inherits Rectangle {
         }
         if !Kbd.clip-open: HorizontalLayout {
             spacing: 5px;
-            KeyCap { horizontal-stretch: 1.5; label: Kbd.symbols ? "ABC" : "?123"; accent: true; tap => { Kbd.symbols = !Kbd.symbols; Kbd.shift = false; } }
+            KeyCap { horizontal-stretch: 1.5; label: Kbd.symbols ? @tr("ABC") : "?123"; accent: true; tap => { Kbd.symbols = !Kbd.symbols; Kbd.shift = false; } }
             KeyCap { horizontal-stretch: 1; label: ","; tap => { Kbd.key(","); } }
-            KeyCap { horizontal-stretch: 5; label: "space"; tap => { Kbd.key(" "); } }
+            KeyCap { horizontal-stretch: 5; label: @tr("space"); tap => { Kbd.key(" "); } }
             KeyCap { horizontal-stretch: 1; label: "."; tap => { Kbd.key("."); } }
             KeyCap { horizontal-stretch: 1.5; icon: Icons.check; accent: true; tap => { Kbd.key(Key.Return); root.done(); } }
         }

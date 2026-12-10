@@ -1,0 +1,41 @@
+Subject: [PATCH] arm64: dts: qcom: xiaomi-nitrogen: Enable the GPU
+
+Adreno 509. The secure "zap shader" firmware a512_zap.mbn comes from the
+phone's own partitions (msm-firmware-loader); same setup as the Redmi Note
+6 Pro.
+
+---
+
+diff --git a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+index b13689b..d604a21 100644
+--- a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
++++ b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+@@ -92,6 +92,12 @@
+ 		#size-cells = <2>;
+ 		ranges;
+ 
++		zap_shader_region: gpu-zap-mem@fbc00000 {
++			compatible = "shared-dma-pool";
++			reg = <0x0 0xfbc00000 0x0 0x2000>;
++			no-map;
++		};
++
+ 		ramoops@a0000000 {
+ 			compatible = "ramoops";
+ 			reg = <0x0 0xa0000000 0x0 0x400000>;
+@@ -172,6 +178,15 @@
+ 	};
+ };
+ 
++&adreno_gpu {
++	status = "okay";
++};
++
++&adreno_gpu_zap {
++	firmware-name = "a512_zap.mbn";
++	memory-region = <&zap_shader_region>;
++};
++
+ &blsp_i2c4 {
+ 	status = "okay";
+ 

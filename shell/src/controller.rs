@@ -130,7 +130,7 @@ pub fn when(ts: i64, now: NaiveDateTime) -> String {
 }
 
 /// App di sistema: (id, nome, nel dock)
-pub const SYSTEM_APPS: [(&str, &str, bool); 18] = [
+pub const SYSTEM_APPS: [(&str, &str, bool); 20] = [
     ("phone", "Phone", true),
     ("messages", "Messages", true),
     ("browser", "Browser", true),
@@ -149,10 +149,12 @@ pub const SYSTEM_APPS: [(&str, &str, bool); 18] = [
     ("music", "Music", false),
     ("radio", "Radio & Podcasts", false),
     ("mail", "Mail", false),
+    ("novagram", "Novagram", false),
+    ("maps", "Maps", false),
 ];
 
 /// Cheip apps that start out of the home: installed from the Store
-pub const OPTIONAL_APPS: [&str; 5] = ["music", "radio", "weather", "2048", "tower"];
+pub const OPTIONAL_APPS: [&str; 7] = ["music", "radio", "weather", "2048", "tower", "novagram", "maps"];
 
 /// System apps that stay (no "Uninstall"): calls, texts, the clock and
 /// alarms, plus Settings and the Store (without them nothing could be put back)
@@ -167,6 +169,10 @@ pub fn wipe_app_data(d: &mut crate::store::Data, id: &str) {
         "weather" => d.cities.clear(),
         #[cfg(feature = "native")]
         "mail" => crate::mail::forget_account(),
+        #[cfg(feature = "native")]
+        "novagram" => crate::ctl_novagram::forget(),
+        #[cfg(feature = "native")]
+        "maps" => crate::ctl_maps::forget(),
         _ => {}
     }
     let pre = format!("{id}_");
@@ -226,6 +232,8 @@ pub fn glyph(ui: &AppWindow, id: &str) -> SharedString {
         "music" => i.get_app_music(),
         "radio" => i.get_app_radio(),
         "mail" => i.get_app_mail(),
+        "novagram" => i.get_app_novagram(),
+        "maps" => i.get_app_maps(),
         "linux.amberol" => i.get_music_f(),
         "linux.foliate" => i.get_doc_f(),
         "linux.tuba" => i.get_message_f(),
@@ -350,6 +358,10 @@ pub fn work_notif(key: &str, app_id: &str, title: &str, text: &str, p: Option<f3
         let Some(ui) = ui_handle() else { return };
         let Some(st) = shared() else { return };
         let mut s = st.borrow_mut();
+        // turned off for this app in Settings > Notifications: no card either
+        if notif_off(&s, &app_id) {
+            return;
+        }
         let now = Local::now();
         let id = s.work.get(&key).copied().unwrap_or_else(|| {
             let id = s.next_notif;
@@ -461,7 +473,7 @@ thread_local! {
 /// Messaggio breve in basso (snackbar)
 pub fn toast(ui: &AppWindow, text: &str) {
     let sh = ui.global::<Shell>();
-    sh.set_toast(text.into());
+    sh.set_toast(crate::i18n::tr(text).into());
     sh.set_toast_shown(true);
     let t = slint::Timer::default();
     t.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(2800), || {
@@ -717,6 +729,29 @@ pub fn on_key(k: crate::keys::Key) {
         }
         crate::keys::Key::VolumeUp => volume_step(&ui, &mut s, 1),
         crate::keys::Key::VolumeDown => volume_step(&ui, &mut s, -1),
+        crate::keys::Key::Home => {
+            // Screen off: wake it like a short press of power
+            if s.screen_off {
+                drop(s);
+                on_key(crate::keys::Key::Power);
+                return;
+            }
+            drop(s);
+            let g = ui.global::<Shell>();
+            g.set_controls_open(false);
+            if g.get_app_open() {
+                g.invoke_close_app();
+            }
+        }
+        // Touch keys beside Home (Galaxy S4): they do not wake the screen,
+        // a brush in the pocket must not turn it on
+        crate::keys::Key::Back | crate::keys::Key::Recents => {
+            if s.screen_off {
+                return;
+            }
+            drop(s);
+            if k == crate::keys::Key::Back { ui.invoke_hw_back() } else { ui.invoke_hw_recents() }
+        }
         crate::keys::Key::PowerLong => {
             if s.ring_timer.is_some() {
                 stop_ring(&mut s);
@@ -1342,6 +1377,7 @@ pub fn start_hw_thread() {
     // after the start, not half a minute later
     let _ = std::thread::Builder::new().name("modem".into()).spawn(|| loop {
         if let Ok(modem) = std::panic::catch_unwind(crate::modem::status) {
+            let _ = std::panic::catch_unwind(|| crate::modem::keep_up(&modem));
             SLOW.lock().unwrap_or_else(|e| e.into_inner()).1 = Some(modem);
         }
         std::thread::sleep(std::time::Duration::from_secs(6));
@@ -1458,7 +1494,7 @@ pub fn set_usb_files(ui: &AppWindow, on: bool) {
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = ui_handle() else { return };
             if on {
-                toast(&ui, if ok { "File transfer on: the computer sees the phone" } else { "File transfer could not start. Try the cable again" });
+                toast(&ui, if ok { crate::system::dev_str("File transfer on: the computer sees the phone") } else { "File transfer could not start. Try the cable again" });
             }
             if !ok && on {
                 if let Some(st) = shared() {
@@ -1755,7 +1791,9 @@ fn push_hw(ui: &AppWindow) {
     s.set_disk_used(hw.disk.0.clone().into());
     s.set_disk_frac(hw.disk.1);
     push_power(ui, &hw);
-    s.set_has_cell(hw.has_cell);
+    // no bars without a SIM (nor before the modem is up)
+    let sim_in = hw.modem.as_ref().map(|m| m.present && m.failed != "sim-missing").unwrap_or(false);
+    s.set_has_cell(hw.has_cell && sim_in);
     s.set_diag(hw.diag.clone().into());
     let mut lines: Vec<SharedString> = hw.diag.split(" | ").map(|l| l.into()).collect();
     if let Ok(k) = std::fs::read_to_string("/var/log/cheip-smp.txt") {
@@ -1859,7 +1897,7 @@ pub fn push_toggles(ui: &AppWindow, st: &State) {
             "detox" => ui.global::<crate::DetoxG>().get_active(),
             _ => t.on,
         };
-        ToggleItem { id: t.id.into(), label: t.label.into(), glyph: glyph(ui, t.id), on }
+        ToggleItem { id: t.id.into(), label: crate::i18n::tr(t.label).into(), glyph: glyph(ui, t.id), on }
     };
     let order = qs_order(st);
     let v: Vec<ToggleItem> = order.iter().filter_map(|id| st.toggles.iter().find(|t| t.id == id)).map(item).collect();
@@ -1881,6 +1919,17 @@ fn badge_for(st: &State, id: &str) -> i32 {
         "phone" => st.missed,
         _ => 0,
     }
+}
+
+/// The home's own icons for these app ids, in this order (the share menu)
+pub fn entries_for(ui: &AppWindow, ids: &[String]) -> Vec<AppEntry> {
+    let cat = catalog();
+    let Some(st) = shared() else { return Vec::new() };
+    let Ok(s) = st.try_borrow() else { return Vec::new() };
+    ids.iter()
+        .filter_map(|i| cat.iter().find(|(c, ..)| c == i))
+        .map(|(id, name, android, icon)| entry(ui, &s, id, name, *android, icon.clone()))
+        .collect()
 }
 
 fn entry(ui: &AppWindow, st: &State, id: &str, name: &str, android: bool, icon: Option<PathBuf>) -> AppEntry {
@@ -1915,6 +1964,9 @@ fn entry(ui: &AppWindow, st: &State, id: &str, name: &str, android: bool, icon: 
         };
     }
     let picture = icon.as_deref().and_then(|p| Image::load_from_path(p).ok());
+    // system apps in the current language (Android, Linux and web apps keep their own name)
+    let shown = if SYSTEM_APPS.iter().any(|(a, _, _)| *a == id) { crate::i18n::tr(name) } else { name.to_string() };
+    let name = shown.as_str();
     AppEntry {
         folder: false,
         kids: Default::default(),
@@ -2226,7 +2278,9 @@ fn push_calendar(ui: &AppWindow, st: &State) {
         .collect();
     let c = ui.global::<Cal>();
     // "November" this year, "Jan 2027" another year (always fits)
-    let label = if y == st.today.year() { cal::MONTHS[(m - 1) as usize].to_string() } else { format!("{} {}", &cal::MONTHS[(m - 1) as usize][..3], y) };
+    // the month as a heading: capital first letter in every language
+    let mname: String = { let n = crate::i18n::tr(cal::MONTHS[(m - 1) as usize]); let mut c = n.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default() };
+    let label = if y == st.today.year() { mname } else { format!("{} {}", mname.chars().take(3).collect::<String>(), y) };
     c.set_month_label(label.into());
     c.set_cells(model(cells));
     if let Some(date) = NaiveDate::from_ymd_opt(y, m, sel) {
@@ -2311,8 +2365,21 @@ fn calendar_reminders(ui: &AppWindow) {
     }
 }
 
+/// The Notes app's "Sort notes by" changed: the list again, in the new order
+pub fn notes_resort(ui: &AppWindow) {
+    if let Some(st) = shared() {
+        if let Ok(s) = st.try_borrow() {
+            push_notes(ui, &s);
+        }
+    }
+}
+
 fn push_notes(ui: &AppWindow, st: &State) {
-    let list = st.store.sorted_notes(st.note_filter == 1);
+    let mut list = st.store.sorted_notes(st.note_filter == 1);
+    // by title when chosen in the app's settings; pinned notes stay first
+    if st.store.data.prefs.get("notes_sort").map(|v| v == "1").unwrap_or(false) {
+        list.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
+    }
     let rows = list.len().div_ceil(2) as i32;
     let v = list
         .into_iter()
@@ -2458,7 +2525,35 @@ fn check_update(ui: &AppWindow, live: bool) {
             let Some(ui) = weak.upgrade() else { return };
             let s = ui.global::<Sys>();
             match res {
+                Ok(m) if update::is_newer(&m.version, VERSION) && update::supports_device(&m) && m.kind == "apps" => {
+                    // an update of single apps: each one is announced and
+                    // shown in the Store with its own Update button
+                    crate::appinfo::set_remote(&m.apps);
+                    APPS_RELEASE.store(true, std::sync::atomic::Ordering::Relaxed);
+                    #[cfg(feature = "native")]
+                    crate::ctl_store::push(&ui);
+                    s.set_update_available(false);
+                    s.set_update_state("You're up to date".into());
+                    if let Some(st) = shared() {
+                        let mut st = st.borrow_mut();
+                        // said once for each release
+                        if st.store.data.prefs.get("apps_told").map(|v| v.as_str()) != Some(m.version.as_str()) {
+                            st.store.data.prefs.insert("apps_told".into(), m.version.clone());
+                            st.store.save();
+                            let ups: Vec<(String, String)> = SYSTEM_APPS.iter().filter(|a| !removed(a.0)).filter_map(|a| crate::appinfo::update(a.0).map(|i| (a.1.to_string(), i.version))).collect();
+                            match ups.len() {
+                                0 => {}
+                                1 => post(&ui, &mut st, "store", &format!("{} {}", ups[0].0, ups[0].1), "Update ready. Open the Store to install it", crate::feedback::Sound::Notification),
+                                n => {
+                                    let names: Vec<&str> = ups.iter().map(|u| u.0.as_str()).take(4).collect();
+                                    post(&ui, &mut st, "store", &format!("{n} app updates"), &names.join(", "), crate::feedback::Sound::Notification);
+                                }
+                            }
+                        }
+                    }
+                }
                 Ok(m) if update::is_newer(&m.version, VERSION) && update::supports_device(&m) => {
+                    APPS_RELEASE.store(false, std::sync::atomic::Ordering::Relaxed);
                     crate::appinfo::set_remote(&m.apps);
                     #[cfg(feature = "native")]
                     crate::ctl_store::push(&ui);
@@ -2483,6 +2578,13 @@ fn check_update(ui: &AppWindow, live: bool) {
             }
         });
     });
+}
+
+/// The update that is waiting only brings new versions of apps
+pub static APPS_RELEASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn apps_release() -> bool {
+    APPS_RELEASE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Install the waiting Cheip OS update (the Store's Update on a Cheip app)
@@ -2545,7 +2647,21 @@ fn install_update(ui: &AppWindow, live: bool) {
             }
             #[cfg(feature = "native")]
             crate::ctl_store::push(&ui);
-            if ok {
+            if ok && apps_release() {
+                // apps only: the new ones are in the interface, which starts
+                // again by itself (its service brings it back in two seconds)
+                s.set_update_available(false);
+                s.set_update_state("You're up to date".into());
+                toast(&ui, "Apps updated. The screen comes back in a moment");
+                slint::Timer::single_shot(std::time::Duration::from_millis(2200), || {
+                    if let Some(st) = shared() {
+                        if let Ok(st) = st.try_borrow() {
+                            st.store.save();
+                        }
+                    }
+                    std::process::exit(0);
+                });
+            } else if ok {
                 s.set_update_available(false);
                 s.set_update_ready(true);
                 s.set_update_dialog(true);
@@ -2612,10 +2728,69 @@ pub fn set_lite_pref(ui: &AppWindow, on: bool) {
     ui.global::<Theme>().set_lite(on || software);
 }
 
+/// Display size: small, default, large. A step of this screen's own scale
+/// (2 on a 720 px wide phone, 3 on a 1080 px one: what the session set), so
+/// the same choice looks the same on every device
 pub fn apply_display_size(ui: &AppWindow, i: i32) {
-    let scale = [1.75f32, 2.0, 2.3][i.clamp(0, 2) as usize];
+    static BASE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    let base = *BASE.get_or_init(|| {
+        std::env::var("CHEIP_SCALE_BASE").or_else(|_| std::env::var("SLINT_SCALE_FACTOR")).ok().and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| *v >= 0.5 && *v <= 8.0).unwrap_or_else(|| ui.window().scale_factor().max(0.5))
+    });
+    // large stops at 1.08: every screen was checked down to that width
+    // a tablet: 600 px or more on the shorter side at the default size
+    let px = ui.window().size();
+    let tablet = px.width.min(px.height) as f32 / base >= 600.0;
+    crate::system::TABLET.store(tablet, std::sync::atomic::Ordering::Relaxed);
+    ui.global::<Sys>().set_tablet(tablet);
+    ui.global::<Sys>().set_dev(crate::system::dev_word().into());
+    let scale = base * [0.875f32, 1.0, 1.08][i.clamp(0, 2) as usize];
     ui.global::<Sys>().set_display_size(i.clamp(0, 2));
-    ui.window().dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: scale });
+    // On the phone's own screen the size is set when the interface starts
+    // (main.rs reads the choice): changing it while running left the screen
+    // laid out for the old size, in a corner or cut. On a PC window it can
+    // change at once
+    let live = shared().and_then(|s| s.try_borrow().ok().map(|s| s.live)).unwrap_or(false);
+    if !live {
+        ui.window().dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: scale });
+    }
+}
+
+/// Where the chosen display size waits for the next start of the interface
+pub fn display_size_file() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())).join(".config/cheip/display-size")
+}
+
+/// Before the window exists: the scale of the screen times the chosen size
+pub fn display_size_env() {
+    let Some(base) = std::env::var("SLINT_SCALE_FACTOR").ok().and_then(|v| v.parse::<f32>().ok()).filter(|v| *v >= 0.5 && *v <= 8.0) else { return };
+    let i = std::fs::read_to_string(display_size_file()).ok().and_then(|t| t.trim().parse::<usize>().ok()).unwrap_or(1).min(2);
+    std::env::set_var("CHEIP_SCALE_BASE", base.to_string());
+    if i != 1 {
+        std::env::set_var("SLINT_SCALE_FACTOR", format!("{:.3}", base * [0.875f32, 1.0, 1.08][i]));
+    }
+}
+
+/// A new display size picked in Settings: kept, and on the phone the
+/// interface starts again with it (two seconds)
+pub fn display_size_picked(ui: &AppWindow, i: i32) {
+    let f = display_size_file();
+    if let Some(d) = f.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(&f, i.clamp(0, 2).to_string());
+    let live = shared().and_then(|s| s.try_borrow().ok().map(|s| s.live)).unwrap_or(false);
+    if live {
+        toast(ui, "The screen comes back in a moment with the new size");
+        slint::Timer::single_shot(std::time::Duration::from_millis(1800), || {
+            if let Some(st) = shared() {
+                if let Ok(st) = st.try_borrow() {
+                    st.store.save();
+                }
+            }
+            std::process::exit(0);
+        });
+    }
 }
 
 const TIMEOUTS: [u64; 6] = [15, 30, 60, 120, 300, 0];
@@ -2656,6 +2831,8 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         if live {
             let s = ui.global::<Sys>();
             s.set_has_backlight(sys::has_backlight());
+            // the screen starts on: so do the lights of the hardware keys
+            sys::set_key_lights(true);
             HAS_AUDIO.with(|a| a.set(sys::has_audio()));
             s.set_has_audio(sys::has_audio());
             // Design defaults (78%, Wi-Fi on) are for the demo: on the phone show nothing until read
@@ -2790,6 +2967,22 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
                 }
             });
         }
+        // a tap on the gesture strip belongs to what is under it: given back
+        // as a press and release there, with the strip out of the way
+        let w = ui.as_weak();
+        ui.global::<Shell>().on_tap_through(move |x, y| {
+            let w = w.clone();
+            slint::Timer::single_shot(std::time::Duration::from_millis(0), move || {
+                let Some(ui) = w.upgrade() else { return };
+                use slint::platform::{PointerEventButton, WindowEvent};
+                let position = slint::LogicalPosition::new(x, y);
+                ui.global::<Shell>().set_gbar_pass(true);
+                ui.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+                ui.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+                ui.window().dispatch_event(WindowEvent::PointerExited);
+                ui.global::<Shell>().set_gbar_pass(false);
+            });
+        });
         // a short buzz on every tap, unless turned off in Sound & vibration
         ui.global::<Shell>().on_haptic(|| {
             let on = shared().and_then(|st| st.try_borrow().ok().map(|s| s.store.data.prefs.get("p_touchvib").map(|v| v != "0").unwrap_or(true))).unwrap_or(true);
@@ -2815,6 +3008,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
                 s.store.data.prefs.insert("display_size".into(), i.to_string());
                 s.store.save();
             }
+            display_size_picked(&ui, i);
         });
         let w = ui.as_weak();
         ui.global::<Sys>().on_set_screen_timeout(move |i| {
@@ -2991,6 +3185,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
                         });
                     }
                     "airplane" => {
+                        crate::modem::AIRPLANE.store(t.on, std::sync::atomic::Ordering::Relaxed);
                         sys::radio("all", !t.on);
                     }
                     "gps" => {
@@ -3054,8 +3249,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         sysg.set_android_warm(std::path::Path::new(crate::ctl_wl::ANDROID_WARM).exists());
         sysg.on_android_warm_set(with!(ui, st, |ui, s, on| {
             if s.live {
-                let _ = std::fs::create_dir_all("/var/lib/cheip");
-                let ok = if on { std::fs::write(crate::ctl_wl::ANDROID_WARM, b"").is_ok() } else { std::fs::remove_file(crate::ctl_wl::ANDROID_WARM).is_ok() };
+                let ok = crate::system::flag("android-warm", on);
                 if !ok {
                     toast(&ui, "Could not change it");
                 }
@@ -3110,7 +3304,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
                     work_notif("android", "settings", "Android", "Ready: Android apps open at once", None);
                     toast_any("Android is ready");
                 } else {
-                    work_notif("android", "settings", "Android", "Android did not start. Try again, or restart the phone", None);
+                    work_notif("android", "settings", "Android", crate::system::dev_str("Android did not start. Try again, or restart the phone"), None);
                     toast_any("Android did not start");
                 }
             } else {
@@ -3832,10 +4026,15 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         push_notes(&ui, &s);
     }));
 
+    // Camera: the sensors libcamera can drive (none on the Lumias in mainline)
     #[cfg(feature = "native")]
-    if live {
-        crate::ctl_camera::wire(ui);
+    if live && crate::ctl_camera_helper::available() {
+        crate::ctl_camera_helper::wire(ui);
+    } else {
+        crate::ctl_camera::wire(ui, live);
     }
+    #[cfg(not(feature = "native"))]
+    ui.global::<Cam>().set_available(false);
 
     crate::ctl_comm::wire(ui, &st);
     crate::ctl_comm::wire_sim(ui);
@@ -3846,11 +4045,16 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
     crate::ctl_style::wire(ui, &st);
     crate::ctl_clock::wire(ui, &st);
     crate::ctl_detox::wire(ui, &st);
+    crate::ctl_share::wire(ui, &st);
     crate::ctl_games::wire(ui, &st);
     crate::ctl_appopts::wire(ui, &st);
     crate::ctl_weather::wire(ui, &st);
     #[cfg(feature = "native")]
     crate::ctl_mail::wire(ui, &st);
+    #[cfg(feature = "native")]
+    crate::ctl_novagram::wire(ui);
+    #[cfg(feature = "native")]
+    crate::ctl_maps::wire(ui);
     crate::ctl_audio::wire(ui, &st);
     #[cfg(feature = "native")]
     crate::ctl_browser::wire(ui);
@@ -3897,6 +4101,8 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         set_h24(h24);
         ui.global::<Sys>().set_h24_on(h24);
         let size = s.store.data.prefs.get("display_size").and_then(|v| v.parse().ok()).unwrap_or(1);
+        // the saved display size, and whether this is a phone or a tablet
+        apply_display_size(ui, size);
         let timeout = s.store.data.prefs.get("screen_timeout").and_then(|v| v.parse().ok()).unwrap_or(1);
         ui.global::<Sys>().set_screen_timeout(timeout);
         if s.store.data.prefs.get("noanim").map(|v| v == "1").unwrap_or(false) {
@@ -3998,7 +4204,10 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
                 match id.as_str() {
                     "bt" => sys::radio("bluetooth", on),
                     "dati" => sys::radio("wwan", on),
-                    "airplane" if on => sys::radio("all", false),
+                    "airplane" if on => {
+                        crate::modem::AIRPLANE.store(true, std::sync::atomic::Ordering::Relaxed);
+                        sys::radio("all", false)
+                    }
                     "gps" if on => {
                         std::thread::spawn(|| {
                             // the modem comes up a while after the shell
@@ -4060,7 +4269,8 @@ pub fn start_timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
             let sys = ui.global::<Sys>();
             sys.set_show_fps(on);
             if on {
-                let r = std::fs::read_to_string("/run/cheip-renderer.txt").unwrap_or_default();
+                let run = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+                let r = std::fs::read_to_string(run.join("cheip-renderer.txt")).or_else(|_| std::fs::read_to_string("/run/cheip-renderer.txt")).unwrap_or_default();
                 let renderer = if std::env::var("CHEIP_RENDERER").map(|v| v == "software").unwrap_or(false) {
                     "CPU".to_string()
                 } else if r.starts_with("skia") {
@@ -4068,7 +4278,7 @@ pub fn start_timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
                 } else {
                     "FemtoVG".to_string()
                 };
-                let f = std::fs::read_to_string("/run/cheip-frames.txt").unwrap_or_default();
+                let f = std::fs::read_to_string(run.join("cheip-frames.txt")).or_else(|_| std::fs::read_to_string("/run/cheip-frames.txt")).unwrap_or_default();
                 let ms: Option<f64> = f.split("interval ").nth(1).and_then(|t| t.split(' ').next()).and_then(|v| v.parse().ok());
                 let cpu: Option<f64> = f.split("cpu ").nth(1).and_then(|t| t.split(' ').next()).and_then(|v| v.parse().ok());
                 sys.set_fps_text(match ms {

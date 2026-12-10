@@ -41,6 +41,36 @@ pub struct Status {
     pub retries: i32,
     /// D-Bus path of the SIM
     pub sim: String,
+    /// why the modem is "failed" ("sim-missing" with no SIM in)
+    pub failed: String,
+}
+
+/// Airplane mode on: the modem is never switched on by keep_up
+pub static AIRPLANE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Called every few seconds with the modem status, on the modem thread.
+/// ModemManager leaves the modem off ("disabled") after the PIN and never
+/// looks again at a modem it found without a SIM: switch it on once the SIM
+/// is ready, and look for a SIM put in while the phone is on
+pub fn keep_up(st: &Status) {
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::Mutex;
+    static LAST: Mutex<(u64, u64)> = Mutex::new((0, 0));
+    if !st.present {
+        return;
+    }
+    let now = crate::keys::mono_secs();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if st.state == "disabled" && st.lock.is_empty() && !AIRPLANE.load(Relaxed) && now.saturating_sub(last.0) >= 20 {
+        last.0 = now;
+        let _ = mmcli(&["-m", "any", "-e"]);
+    }
+    // no SIM: ModemManager probes again (a SIM slid in shows its PIN screen
+    // or joins the network within a minute), at most once a minute
+    if st.state == "failed" && st.failed == "sim-missing" && now.saturating_sub(last.1) >= 60 {
+        last.1 = now;
+        crate::system::helper(&["modem", "reprobe"]);
+    }
 }
 
 pub fn status() -> Status {
@@ -73,6 +103,7 @@ pub fn status_from(kv: &HashMap<String, String>) -> Status {
             })
             .unwrap_or(-1),
         sim: get("modem.generic.sim"),
+        failed: get("modem.generic.state-failed-reason"),
     }
 }
 
@@ -101,12 +132,82 @@ pub fn set_location(on: bool) -> bool {
     }
 }
 
-/// The last fix, if the GPS has one: (latitude, longitude)
+/// The last fix, if the GPS has one: (latitude, longitude). Through
+/// ModemManager when it runs the modem; without a SIM it gives up on the
+/// modem, and the GPS is asked directly (cheip-helper modem gps-on)
 pub fn location() -> Option<(f64, f64)> {
-    let kv = parse_kv(&mmcli(&["-m", "any", "--location-get", "-K"])?);
-    let lat: f64 = kv.get("modem.location.gps.latitude")?.parse().ok()?;
-    let lon: f64 = kv.get("modem.location.gps.longitude")?.parse().ok()?;
-    Some((lat, lon))
+    let mm = || -> Option<(f64, f64)> {
+        let kv = parse_kv(&mmcli(&["-m", "any", "--location-get", "-K"])?);
+        let lat: f64 = kv.get("modem.location.gps.latitude")?.parse().ok()?;
+        let lon: f64 = kv.get("modem.location.gps.longitude")?.parse().ok()?;
+        Some((lat, lon))
+    };
+    mm().filter(|(a, b)| *a != 0.0 || *b != 0.0).or_else(gnss)
+}
+
+/// The GPS without ModemManager: asked to run (again) at most once a
+/// minute, the last NMEA line read from what the helper writes
+fn gnss() -> Option<(f64, f64)> {
+    static ASKED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    {
+        let mut a = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        if a.is_none_or(|t| t.elapsed().as_secs() >= 60) {
+            *a = Some(std::time::Instant::now());
+            std::thread::spawn(|| {
+                crate::system::helper(&["modem", "gps-on"]);
+            });
+        }
+    }
+    let f = std::path::Path::new("/run/cheip-gnss/nmea");
+    // a fix older than half a minute is not where the phone is now
+    let fresh = std::fs::metadata(f).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e.as_secs() < 30);
+    if !fresh {
+        return None;
+    }
+    nmea_fix(&std::fs::read_to_string(f).ok()?)
+}
+
+/// latitude and longitude of a GGA (with a fix) or RMC (valid) sentence
+pub fn nmea_fix(line: &str) -> Option<(f64, f64)> {
+    let p: Vec<&str> = line.trim().split(',').collect();
+    let (lat, ns, lon, ew) = if p.first()?.ends_with("GGA") {
+        if p.get(6)?.parse::<u32>().unwrap_or(0) == 0 {
+            return None;
+        }
+        (p.get(2)?, p.get(3)?, p.get(4)?, p.get(5)?)
+    } else if p.first()?.ends_with("RMC") {
+        if *p.get(2)? != "A" {
+            return None;
+        }
+        (p.get(3)?, p.get(4)?, p.get(5)?, p.get(6)?)
+    } else {
+        return None;
+    };
+    let deg = |v: &str, d: usize| -> Option<f64> {
+        let whole: f64 = v.get(..d)?.parse().ok()?;
+        let min: f64 = v.get(d..)?.parse().ok()?;
+        Some(whole + min / 60.0)
+    };
+    let mut la = deg(lat, 2)?;
+    let mut lo = deg(lon, 3)?;
+    if *ns == "S" {
+        la = -la;
+    }
+    if *ew == "W" {
+        lo = -lo;
+    }
+    Some((la, lo))
+}
+
+#[cfg(test)]
+mod gnss_tests {
+    #[test]
+    fn reads_a_fix() {
+        let (la, lo) = super::nmea_fix("$GPGGA,123519,4543.530,N,00837.740,E,1,08,0.9,545.4,M,46.9,M,,*47").unwrap();
+        assert!((la - 45.7255).abs() < 1e-3 && (lo - 8.629).abs() < 1e-3);
+        assert!(super::nmea_fix("$GPGGA,,,,,,0,,,,,,,,*66").is_none());
+        assert!(super::nmea_fix("$GPRMC,,V,,,,,,,,,,N*53").is_none());
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

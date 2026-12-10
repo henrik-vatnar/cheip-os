@@ -1,0 +1,60 @@
+From: Cheip OS <noreply@cheipstudio.org>
+Subject: [PATCH] ASoC: qcom: q6asm-dai: close a stopped stream before preparing again
+
+prepare() only closed the previous DSP stream when it was running. After
+a stop (an underrun, or an application that drops and prepares again,
+as GStreamer's alsasink does) the stream is still open in the DSP: the
+buffers were mapped a second time ("Buffer already allocated"), the open
+failed with EALREADY and the error path freed the client with its
+session still open, so no stream on that front end played again until
+reboot. Close it whenever it was opened, as close() already does.
+
+The stream then starts again from the top of the buffer, as ALSA's own
+pointers do after prepare: reset the queued position the ack callback
+counts from, and the DSP's buffer index and position when the buffers
+are mapped. Without that, appl_ptr - queue_ptr went negative, nothing
+was queued and the stream stalled until the write timed out (-EIO).
+---
+diff --git a/sound/soc/qcom/qdsp6/q6asm-dai.c b/sound/soc/qcom/qdsp6/q6asm-dai.c
+index 9e3d176..baf5e19 100644
+--- a/sound/soc/qcom/qdsp6/q6asm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6asm-dai.c
+@@ -224,9 +224,12 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
+ 	}
+ 
+ 	prtd->pcm_count = snd_pcm_lib_period_bytes(substream);
+-	/* rate and channels are sent to audio driver */
+-	if (prtd->state == Q6ASM_STREAM_RUNNING) {
+-		/* clear the previous setup if any  */
++	/*
++	 * Clear the previous setup if any: a stream that was stopped (an
++	 * underrun, or an application that drops and prepares again) is
++	 * still open in the DSP, and opening it again fails there
++	 */
++	if (prtd->state) {
+ 		q6asm_cmd(prtd->audio_client, prtd->stream_id, CMD_CLOSE);
+ 		q6asm_unmap_memory_regions(substream->stream,
+ 					   prtd->audio_client);
+@@ -234,6 +237,8 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
+ 					 substream->stream);
+ 		prtd->state = Q6ASM_STREAM_STOPPED;
+ 	}
++	/* The stream starts from the top of the buffer again, as ALSA does */
++	prtd->queue_ptr = 0;
+ 
+ 	ret = q6asm_map_memory_regions(substream->stream, prtd->audio_client,
+ 				       prtd->phys,
+diff --git a/sound/soc/qcom/qdsp6/q6asm.c b/sound/soc/qcom/qdsp6/q6asm.c
+index de0bd8f..50ec0ed 100644
+--- a/sound/soc/qcom/qdsp6/q6asm.c
++++ b/sound/soc/qcom/qdsp6/q6asm.c
+@@ -525,6 +525,9 @@ int q6asm_map_memory_regions(unsigned int dir, struct audio_client *ac,
+ 		}
+ 	}
+ 	ac->port[dir].num_periods = periods;
++	/* Freshly mapped: the DSP starts at the first period */
++	ac->port[dir].dsp_buf = 0;
++	atomic_set(&ac->port[dir].hw_ptr, 0);
+ 
+ 	spin_unlock_irqrestore(&ac->lock, flags);
+ 

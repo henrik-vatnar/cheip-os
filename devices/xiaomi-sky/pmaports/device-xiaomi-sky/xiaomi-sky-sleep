@@ -1,0 +1,22 @@
+#!/bin/sh
+# systemd-sleep hook. dwc3 cannot stop the USB controller for deep sleep
+# while the gadget is bound (dwc3_gadget_suspend returns -EAGAIN), so
+# detach the gadget before sleeping and attach it again after. After deep
+# sleep a plugged-in controller comes back stuck ("failed to enable ep0out"),
+# so let xiaomi-sky-usb-fix rebind it; that does nothing when unplugged.
+S=/run/xiaomi-sky-udc
+case "$1" in
+pre)
+	for g in /sys/kernel/config/usb_gadget/*/UDC; do
+		[ -s "$g" ] || continue
+		echo "$g $(cat "$g")" >> "$S"
+		echo > "$g"
+	done
+	;;
+post)
+	[ -r "$S" ] || exit 0
+	while read -r g udc; do echo "$udc" > "$g"; done < "$S"
+	rm -f "$S"
+	systemctl --no-block start xiaomi-sky-usb-fix.service
+	;;
+esac

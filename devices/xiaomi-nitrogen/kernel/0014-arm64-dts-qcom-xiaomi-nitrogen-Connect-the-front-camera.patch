@@ -1,0 +1,48 @@
+Subject: [PATCH] arm64: dts: qcom: xiaomi-nitrogen: Connect the front camera
+
+Front sensor to CSIPHY2 with four lanes, and the camera subsystem's supplies.
+
+---
+diff --git a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+index 2a8c6de..fa05627 100644
+--- a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
++++ b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+@@ -164,6 +164,24 @@
+ 	};
+ };
+ 
++&camss {
++	vdda-supply = <&vreg_l1a_1p225>;
++	vdd_sec-supply = <&vreg_l1b_0p925>;
++
++	status = "okay";
++
++	ports {
++		port@2 {
++			reg = <2>;
++
++			csiphy2_in: endpoint {
++				data-lanes = <0 1 2 3>;
++				remote-endpoint = <&front_out>;
++			};
++		};
++	};
++};
++
+ &{/} {
+ 	cam_rear_avdd: regulator-cam-rear-avdd {
+ 		compatible = "regulator-fixed";
+@@ -234,6 +252,13 @@
+ 
+ 		pinctrl-names = "default";
+ 		pinctrl-0 = <&front_pins>;
++
++		port {
++			front_out: endpoint {
++				data-lanes = <1 2 3 4>;
++				remote-endpoint = <&csiphy2_in>;
++			};
++		};
+ 	};
+ 
+ 	camera@2d {

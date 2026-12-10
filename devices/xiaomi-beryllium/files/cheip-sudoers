@@ -1,0 +1,1 @@
+%wheel ALL=(root) NOPASSWD: /usr/libexec/cheip/cheip-helper, /usr/libexec/cheip/cheip-helper *

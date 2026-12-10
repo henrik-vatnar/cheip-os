@@ -1,0 +1,72 @@
+From: Pacuka
+Subject: [PATCH] ARM: dts: qcom: apq8064-samsung-jflte: add Menu/Back touchkeys
+
+The touchkeys are a Cypress chip on a bit-banged I2C bus (SDA 33, SCL 26),
+not an RMI4 F1A function of the touchscreen: drop the f1a node and describe
+the chip with the tm2-touchkey driver (tc360 variant: same protocol, fixed
+supplies, L11 is shared with the panel).
+---
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-samsung-jflte.dts	2026-12-07 22:18:00.880218133 +0100
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-samsung-jflte.dts	2026-12-07 22:18:00.894026647 +0100
+@@ -168,6 +168,33 @@
+ 		};
+ 	};
+ 
++	/*
++	 * Menu and Back: a Cypress touchkey chip on its own bit-banged bus
++	 * (downstream cypress_touchkey_236, board rev >= 9: SCL on GPIO 26,
++	 * GPIO 34 is the ICE4 clock). Same protocol as the tc360 variant.
++	 */
++	i2c-touchkey {
++		compatible = "i2c-gpio";
++		sda-gpios = <&tlmm_pinmux 33 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
++		scl-gpios = <&tlmm_pinmux 26 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
++		i2c-gpio,delay-us = <2>;
++
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		touchkey@20 {
++			compatible = "coreriver,tc360-touchkey";
++			reg = <0x20>;
++			interrupts-extended = <&pm8921_gpio 31 IRQ_TYPE_EDGE_FALLING>;
++			pinctrl-names = "default";
++			pinctrl-0 = <&touchkey_int_state>;
++			vcc-supply = <&pm8921_l11>;
++			vdd-supply = <&pm8921_l23>;
++			vddio-supply = <&pm8921_l23>;
++			linux,keycodes = <KEY_MENU KEY_BACK>;
++		};
++	};
++
+ 	i2c-led {
+ 		compatible = "i2c-gpio";
+ 		sda-gpios = <&tlmm_pinmux 6 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+@@ -816,11 +843,6 @@
+ 			touchscreen-size-x = <1080>;
+ 			touchscreen-size-y = <1920>;
+ 		};
+-
+-		rmi4-f1a@1a {
+-			reg = <0x1a>;
+-			linux,keycodes = <KEY_MENU KEY_BACK>;
+-		};
+ 	};
+ };
+ 
+@@ -905,6 +927,15 @@
+ 		output-low;
+ 	};
+ 
++	/* touchkey interrupt (downstream: input, no pull, vin_sel 2) */
++	touchkey_int_state: touchkey-int-state {
++		pins = "gpio31";
++		function = PMIC_GPIO_FUNC_NORMAL;
++		input-enable;
++		bias-disable;
++		power-source = <PM8921_GPIO_S4>;
++	};
++
+ 	gpio_keys_default: gpio-keys-default-state {
+ 		pins = "gpio30", "gpio35", "gpio37";
+ 		function = PMIC_GPIO_FUNC_NORMAL;

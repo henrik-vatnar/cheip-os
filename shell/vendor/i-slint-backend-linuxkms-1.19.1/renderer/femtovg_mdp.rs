@@ -417,7 +417,7 @@ impl crate::fullscreenwindowadapter::FullscreenRenderer for FemtoVGMdpRendererAd
                     "frames: render {:.1} ms, present {:.1} ms, worst {:.1} ms; cpu {:.1} ms, blocked {:.1} ms, swap {:.1} ms (flush {:.1}, eglswap {:.1}), gpu wait {:.1} ms, interval {:.1} ms\n",
                     v.r / n, v.p / n, v.worst, v.c / n, (v.r - v.c).max(0.0) / n, v.s / n, v.fl / n, v.eg / n, v.gw / n, v.gap / (n - 1.0)
                 );
-                let _ = std::fs::write("/run/cheip-frames.txt", &line);
+                let _ = std::fs::write(cheip_run("cheip-frames.txt"), &line);
                 v = Acc { last: v.last, ..Acc::default() };
             }
             a.set(v);
@@ -427,4 +427,11 @@ impl crate::fullscreenwindowadapter::FullscreenRenderer for FemtoVGMdpRendererAd
     fn size(&self) -> i_slint_core::api::PhysicalSize {
         self.size
     }
+}
+
+
+/// Where the frame stats go: the session's runtime folder (the shell runs as
+/// a user, /run itself is root's), /tmp when there is none
+pub(crate) fn cheip_run(name: &str) -> std::path::PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(|| std::path::PathBuf::from("/tmp")).join(name)
 }

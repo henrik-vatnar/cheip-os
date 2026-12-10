@@ -1,0 +1,37 @@
+From: Cheip OS <noreply@cheipos>
+Subject: [PATCH] Bluetooth: hci_qca: set the WCN3988 up once and keep it running
+
+On the Redmi 12 5G (SM4450) the WCN3988 is set up at boot as an
+unconfigured controller (no address). bootmac then sets the public
+address, which closes the controller (qca_power_off sends the power-off
+pulse) and opens it again, so qca_setup() runs a second time. That second
+setup often fails ("TLV response size mismatch", then 0xfc00 timeouts):
+the chip's supplies are shared with Wi-Fi and stay on, and the pulse does
+not fully reset it. The retries in qca_setup() stall for a minute or
+never recover.
+
+On WCN3988 do not mark the setup non-persistent and do not power the chip
+off on close. It is set up once, and a later open only sends the address.
+
+How tested: Redmi 12 5G (XIG03): see the device's STATUS.md.
+---
+--- a/drivers/bluetooth/hci_qca.c	2026-12-08 13:32:53.434136798 +0900
++++ b/drivers/bluetooth/hci_qca.c	2026-12-08 13:32:53.483166976 +0900
+@@ -2494,7 +2494,16 @@
+ 
+ 	hdev = qcadev->serdev_hu.hdev;
+ 
+-	if (power_ctrl_enabled) {
++	/*
++	 * shortcut: the WCN3988 on the Redmi 12 5G often fails the setup that
++	 * follows a power-off pulse (its supplies are shared with Wi-Fi and stay
++	 * on, so the pulse does not fully reset it), and the retries take a
++	 * minute or never recover. Setting the public address from userspace
++	 * closes and reopens the controller, which hit this on most boots. Set
++	 * it up once and keep it running; costs idle power while Bluetooth is
++	 * off. Find a reliable reset and drop this.
++	 */
++	if (power_ctrl_enabled && qcadev->btsoc_type != QCA_WCN3988) {
+ 		hci_set_quirk(hdev, HCI_QUIRK_NON_PERSISTENT_SETUP);
+ 		hdev->shutdown = qca_power_off;
+ 	}

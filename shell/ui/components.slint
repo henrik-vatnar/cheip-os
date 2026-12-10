@@ -784,6 +784,11 @@ export component BottomSheet inherits Rectangle {
     in property <color> fill: Theme.container-low;
     callback closed();
     property <length> h: min(root.sheet-height, root.height - 40px);
+    // The panel's real height, for what is placed inside it: there
+    // `parent` is this whole sheet (the screen), not the panel, so anything
+    // set against parent.height ended up under the edge of the screen (the
+    // Done button of Detox, Install for an APK in Files)
+    out property <length> panel-h: max(root.h, root.sheet-height);
     property <length> drag: 0px;
     property <bool> held: false;
     property <float> vy: 0;

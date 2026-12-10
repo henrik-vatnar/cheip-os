@@ -1,0 +1,5 @@
+#!/bin/sh
+rc-update add lg-mh2lm-firmware boot
+rc-update add rmtfs default
+rc-update add hexagonrpcd-sdsp default
+rc-update add iio-sensor-proxy default

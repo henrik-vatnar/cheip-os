@@ -1,0 +1,14 @@
+#!/bin/sh
+# Boot logo set at install time: otherwise cheip-bootfix sets it on the
+# first start of the shell, rebuilds the initramfs and reboots.
+C=/etc/plymouth/plymouthd.conf
+if ! grep -q "^Theme=cheip" "$C" 2>/dev/null; then
+	mkdir -p /etc/plymouth
+	printf '# Cheip OS boot logo (cheip-device-lg-hammerhead)\n[Daemon]\nTheme=cheip\n' > "$C"
+fi
+# cheip-bootfix also rewrites extlinux.conf (used only with lk2nd, not here)
+# and reboots once when it does. A warm reboot from the mainline kernel can
+# leave the Nexus 5 stuck on the Google logo: skip that first reboot.
+mkdir -p /var/lib/cheip
+touch /var/lib/cheip/bootfix-rebooted
+exit 0

@@ -1,0 +1,73 @@
+From: XerlB <XerlB@users.noreply.github.com>
+Subject: [PATCH] media: i2c: nitrogen-sensor: Search the whole bus when silent
+
+The depth camera (second rear lens) logs "no sensor answers on this bus".
+Its supplies, clock, reset line and bus in our device tree match the stock
+one, so the likely cause is the address: only six usual sensor addresses were
+tried. When none of them answers, now try the rest of the bus (leaving out
+the EEPROM range) so the chip ID log shows where the sensor is.
+
+The rear and front sensors answer at a listed address, so nothing changes
+for them. This only identifies the depth sensor; it does not make it take
+pictures.
+
+---
+diff --git a/drivers/media/i2c/nitrogen-sensor.c b/drivers/media/i2c/nitrogen-sensor.c
+--- a/drivers/media/i2c/nitrogen-sensor.c
++++ b/drivers/media/i2c/nitrogen-sensor.c
+@@ -130,26 +130,42 @@
+ 		regulator_disable(s->supplies[i].consumer);
+ }
+ 
+-/* Log every address that answers, with the two usual ID registers */
++/* Log what answers at one address, with the two usual ID registers */
++static bool nsensor_probe_addr(struct nsensor *s, u16 addr)
++{
++	u16 id0 = 0, id16 = 0;
++
++	if (nsensor_read16(s->client, addr, 0x0000, &id0))
++		return false;
++	nsensor_read16(s->client, addr, 0x0016, &id16);
++	dev_info(&s->client->dev,
++		 "%s: address 0x%02x answers, id[0x0000]=0x%04x id[0x0016]=0x%04x\n",
++		 s->name, addr, id0, id16);
++	return true;
++}
++
+ static void nsensor_identify(struct nsensor *s)
+ {
+ 	static const u16 addrs[] = { 0x10, 0x1a, 0x2d, 0x37, 0x20, 0x36 };
+-	struct device *dev = &s->client->dev;
+ 	bool found = false;
++	u16 addr;
+ 	int i;
+ 
+-	for (i = 0; i < ARRAY_SIZE(addrs); i++) {
+-		u16 id0 = 0, id16 = 0;
+-
+-		if (nsensor_read16(s->client, addrs[i], 0x0000, &id0))
+-			continue;
+-		nsensor_read16(s->client, addrs[i], 0x0016, &id16);
+-		dev_info(dev, "%s: address 0x%02x answers, id[0x0000]=0x%04x id[0x0016]=0x%04x\n",
+-			 s->name, addrs[i], id0, id16);
+-		found = true;
+-	}
++	for (i = 0; i < ARRAY_SIZE(addrs); i++)
++		found |= nsensor_probe_addr(s, addrs[i]);
++	if (found)
++		return;
++	/*
++	 * Nothing at the usual places: try the whole bus. 0x50-0x5f is left
++	 * out: calibration EEPROMs live there, and one with one-byte
++	 * addressing would take the register number as data to store.
++	 */
++	for (addr = 0x08; addr <= 0x77; addr++)
++		if (addr < 0x50 || addr > 0x5f)
++			found |= nsensor_probe_addr(s, addr);
+ 	if (!found)
+-		dev_info(dev, "%s: no sensor answers on this bus\n", s->name);
++		dev_info(&s->client->dev, "%s: no sensor answers on this bus\n",
++			 s->name);
+ }
+ 
+ static int nsensor_enable_streams(struct v4l2_subdev *sd,

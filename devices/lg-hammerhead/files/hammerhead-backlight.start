@@ -1,0 +1,4 @@
+#!/bin/sh
+# The shell's screen-on path is Lumia-specific: make sure the panel
+# backlight is on once the shell is up (same workaround as samsung-jflte).
+(sleep 25; echo 0 > /sys/class/backlight/lcd-backlight/bl_power) &

@@ -20,6 +20,16 @@ impl ApkInfo {
     pub fn runs_on_armv7(&self) -> bool {
         self.abis.is_empty() || self.abis.iter().any(|a| a == "armeabi-v7a" || a == "armeabi")
     }
+
+    /// 64-bit phones (Snapdragon 855 and the like) also run 32-bit ARM code
+    pub fn runs_on_arm64(&self) -> bool {
+        self.runs_on_armv7() || self.abis.iter().any(|a| a == "arm64-v8a")
+    }
+
+    /// The check for the processor this shell was built for
+    pub fn runs_here(&self) -> bool {
+        if cfg!(target_arch = "aarch64") { self.runs_on_arm64() } else { self.runs_on_armv7() }
+    }
 }
 
 fn u16_at(b: &[u8], o: usize) -> Option<u16> {
@@ -277,5 +287,8 @@ mod tests {
         let arm64 = ApkInfo { abis: vec!["arm64-v8a".into()], ..Default::default() };
         assert!(!arm64.runs_on_armv7());
         assert!(ApkInfo::default().runs_on_armv7());
+        assert!(arm64.runs_on_arm64());
+        let x86 = ApkInfo { abis: vec!["x86_64".into()], ..Default::default() };
+        assert!(!x86.runs_on_arm64());
     }
 }

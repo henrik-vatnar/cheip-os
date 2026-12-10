@@ -1,13 +1,15 @@
 # Maintainer: Eugenio Casale <cheipstudio@gmail.com>
 pkgname=cheip-shell
-pkgver=0.3.0
+# placeholder: the real version (the RELEASE file) is written here at build
+# time by the release and by scripts/pmaports-cheip.sh
+pkgver=0.0.0
 pkgrel=0
 pkgdesc="Shell di Cheip OS: home, controlli, app di sistema, OTA"
 url="https://cheipstudio.org"
 arch="armv7 aarch64 x86_64"
 license="GPL-3.0-or-later"
 depends="dtc python3 postmarketos-bootsplash libstdc++ umtprd cloud-utils-growpart e2fsprogs-extra lsblk findmnt doas mesa-dri-gallium mesa-egl mesa-gbm mesa-utils busybox-extras wireless-regdb libcap-setcap dropbear networkmanager-cli iw gnome-keyring util-linux-misc modemmanager rmtfs rmtfs-openrc mobile-broadband-provider-info bluez alsa-utils bluez-alsa bluez-alsa-openrc bluez-alsa-utils alsa-ucm-conf
-	gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav mupdf-tools yt-dlp nodejs"
+	gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav mupdf-tools yt-dlp nodejs espeak-ng qmi-utils"
 makedepends="linux-firmware-qcom gcc musl-dev cargo eudev-dev libinput-dev libdrm-dev mesa-dev libxkbcommon-dev fontconfig-dev libseat-dev
 	gstreamer-dev gst-plugins-base-dev"
 install="$pkgname.post-install $pkgname.post-upgrade"
@@ -61,8 +63,14 @@ package() {
 	else
 		install -Dm755 shell/target/release/cheip-shell "$pkgdir"/usr/bin/cheip-shell
 	fi
+	# Novagram's call engine (tgcalls) and the libraries it brings along
+	if [ -f prebuilt/cheip-calls-$CARCH.tar.gz ]; then
+		mkdir -p "$pkgdir"/usr/libexec
+		tar -xzf prebuilt/cheip-calls-$CARCH.tar.gz -C "$pkgdir"/usr/libexec
+	fi
 	install -Dm755 system/cheip-session "$pkgdir"/usr/libexec/cheip/cheip-session
 	install -Dm755 system/cheip-helper "$pkgdir"/usr/libexec/cheip/cheip-helper
+	install -Dm755 system/cheip-user-migrate "$pkgdir"/usr/libexec/cheip/cheip-user-migrate
 	# Cheip Web, the browser (WebKit; dependencies in postmarketos-ui-cheip)
 	install -Dm755 system/cheip-web/cheip-web "$pkgdir"/usr/bin/cheip-web
 	# Linux apps open and save files with the Cheip OS picker (portal backend)
@@ -108,9 +116,11 @@ package() {
 	# Voice calls: q6voice for the Lumia kernel (kernel/q6voice, built out of
 	# tree against 6.16.12), loaded by alias from the DT. cheip-voice holds
 	# the CS-Voice PCM open while a call runs
-	for f in kernel/prebuilt/6.16.12/*.ko; do
-		install -Dm644 "$f" "$pkgdir"/lib/modules/6.16.12/extra/cheip/"$(basename "$f")"
-	done
+	if [ "$CARCH" = armv7 ]; then
+		for f in kernel/prebuilt/6.16.12/*.ko; do
+			install -Dm644 "$f" "$pkgdir"/lib/modules/6.16.12/extra/cheip/"$(basename "$f")"
+		done
+	fi
 	install -Dm755 system/cheip-voice "$pkgdir"/usr/libexec/cheip-voice
 	# Adreno 305B microcode (the A305B uses the A330 one). In firmware/updates so
 	# it never clashes with a linux-firmware package in the image
@@ -124,6 +134,8 @@ package() {
 	done
 	install -Dm600 system/cheip.doas.conf "$pkgdir"/etc/doas.d/cheip.conf
 	install -Dm644 system/90-cheip.rules "$pkgdir"/usr/lib/udev/rules.d/90-cheip.rules
+	install -Dm644 system/cheip-sensors.rules "$pkgdir"/usr/share/polkit-1/rules.d/50-cheip-sensors.rules
+	install -Dm644 system/cheip-network.rules "$pkgdir"/usr/share/polkit-1/rules.d/50-cheip-network.rules
 }
 
 sha512sums="SKIP"

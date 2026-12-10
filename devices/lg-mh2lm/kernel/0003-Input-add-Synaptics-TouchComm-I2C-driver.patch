@@ -1,0 +1,683 @@
+From: Cheip OS <noreply@cheipstudio.org>
+Subject: [PATCH] Input: add Synaptics TouchComm I2C touchscreen driver
+
+Driver for Synaptics touch controllers that speak the TouchComm
+protocol over I2C, such as the S3618 of the LG G8X. It reads the
+controller's report layout at probe and parses touch reports with it,
+so it does not depend on one firmware's report format. Written from the
+protocol as used in LG's GPL kernel source for the G8X.
+---
+diff --git a/drivers/input/touchscreen/Kconfig b/drivers/input/touchscreen/Kconfig
+index 66f16fc..51a5c98 100644
+--- a/drivers/input/touchscreen/Kconfig
++++ b/drivers/input/touchscreen/Kconfig
+@@ -1339,6 +1339,16 @@ config TOUCHSCREEN_SX8654
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called sx8654.
+ 
++config TOUCHSCREEN_SYNAPTICS_TCM_I2C
++	tristate "Synaptics TouchComm I2C touchscreen"
++	depends on I2C
++	help
++	  Say Y here if you have a Synaptics TouchComm (TCM) touchscreen on
++	  I2C, such as the S3618 of the LG G8X ThinQ.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called synaptics_tcm_i2c.
++
+ config TOUCHSCREEN_TPS6507X
+ 	tristate "TPS6507x based touchscreens"
+ 	depends on I2C
+diff --git a/drivers/input/touchscreen/Makefile b/drivers/input/touchscreen/Makefile
+index 06467f3..95908d3 100644
+--- a/drivers/input/touchscreen/Makefile
++++ b/drivers/input/touchscreen/Makefile
+@@ -111,6 +111,7 @@ wm97xx-ts-$(CONFIG_TOUCHSCREEN_WM9712)	+= wm9712.o
+ wm97xx-ts-$(CONFIG_TOUCHSCREEN_WM9713)	+= wm9713.o
+ obj-$(CONFIG_TOUCHSCREEN_WM97XX_MAINSTONE)	+= mainstone-wm97xx.o
+ obj-$(CONFIG_TOUCHSCREEN_SX8654)	+= sx8654.o
++obj-$(CONFIG_TOUCHSCREEN_SYNAPTICS_TCM_I2C)	+= synaptics_tcm_i2c.o
+ obj-$(CONFIG_TOUCHSCREEN_TPS6507X)	+= tps6507x-ts.o
+ obj-$(CONFIG_TOUCHSCREEN_ZET6223)	+= zet6223.o
+ obj-$(CONFIG_TOUCHSCREEN_ZFORCE)	+= zforce_ts.o
+diff --git a/drivers/input/touchscreen/synaptics_tcm_i2c.c b/drivers/input/touchscreen/synaptics_tcm_i2c.c
+new file mode 100755
+index 0000000..e85fae2
+--- /dev/null
++++ b/drivers/input/touchscreen/synaptics_tcm_i2c.c
+@@ -0,0 +1,635 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Synaptics TouchComm (TCM) touchscreens over I2C, such as the S3618 of
++ * the LG G8X ThinQ.
++ *
++ * The controller runs its application firmware from flash. The driver asks
++ * it for its touch report layout (a list of fields with their bit sizes) and
++ * decodes touch reports with it, so it needs no firmware file and no
++ * knowledge of the vendor's report configuration.
++ *
++ * Message format, from the controller: 0xa5 marker, status or report code,
++ * 16-bit little endian payload length, payload, 0x5a padding byte. A
++ * payload longer than the first read is fetched with continued reads, each
++ * starting with 0xa5 0x03.
++ */
++
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/input.h>
++#include <linux/input/mt.h>
++#include <linux/input/touchscreen.h>
++#include <linux/interrupt.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/regulator/consumer.h>
++#include <linux/unaligned.h>
++
++#define TCM_MARKER			0xa5
++#define TCM_PADDING			0x5a
++
++#define TCM_STATUS_IDLE			0x00
++#define TCM_STATUS_OK			0x01
++#define TCM_STATUS_BUSY			0x02
++#define TCM_STATUS_CONTINUED_READ	0x03
++#define TCM_STATUS_INVALID		0xff
++
++#define TCM_REPORT_IDENTIFY		0x10
++#define TCM_REPORT_TOUCH		0x11
++
++#define TCM_CMD_IDENTIFY		0x02
++#define TCM_CMD_RESET			0x04
++#define TCM_CMD_ENABLE_REPORT		0x05
++#define TCM_CMD_RUN_APP_FIRMWARE	0x14
++#define TCM_CMD_GET_APP_INFO		0x20
++#define TCM_CMD_GET_REPORT_CONFIG	0x25
++#define TCM_CMD_ENTER_DEEP_SLEEP	0x2c
++#define TCM_CMD_EXIT_DEEP_SLEEP		0x2d
++
++#define TCM_MODE_APPLICATION		0x01
++
++/* Touch report layout codes */
++#define TCM_RC_END			0x00
++#define TCM_RC_FOREACH_ACTIVE_OBJECT	0x01
++#define TCM_RC_FOREACH_OBJECT		0x02
++#define TCM_RC_FOREACH_END		0x03
++#define TCM_RC_PAD_TO_NEXT_BYTE		0x04
++#define TCM_RC_OBJECT_INDEX		0x06
++#define TCM_RC_OBJECT_CLASSIFICATION	0x07
++#define TCM_RC_OBJECT_X			0x08
++#define TCM_RC_OBJECT_Y			0x09
++#define TCM_RC_OBJECT_Z			0x0a
++#define TCM_RC_OBJECT_X_WIDTH		0x0b
++#define TCM_RC_OBJECT_Y_WIDTH		0x0c
++#define TCM_RC_NUM_ACTIVE_OBJECTS	0x18
++
++/* Object classes */
++#define TCM_OBJ_NONE			0
++#define TCM_OBJ_FINGER			1
++#define TCM_OBJ_GLOVE			2
++#define TCM_OBJ_STYLUS			3
++#define TCM_OBJ_ERASER			4
++#define TCM_OBJ_SMALL			5
++#define TCM_OBJ_PALM			6
++#define TCM_OBJ_EDGE			8
++
++#define TCM_MAX_OBJECTS			10
++#define TCM_DEFAULT_CHUNK		1024
++#define TCM_BUF_SIZE			2560
++#define TCM_RESP_SIZE			256
++#define TCM_CFG_SIZE			256
++#define TCM_CMD_TIMEOUT_MS		1000
++
++struct tcm_object {
++	u32 cls, x, y, z, wx, wy;
++};
++
++struct tcm {
++	struct i2c_client *client;
++	struct input_dev *input;
++	struct touchscreen_properties prop;
++	struct regulator *vdd;
++	struct regulator *vcl;
++	struct gpio_desc *reset_gpio;
++
++	struct mutex cmd_lock;
++	struct completion resp_done;
++	struct completion identify_done;
++	u8 pending_cmd;
++	u8 resp_code;
++	u16 resp_len;
++	u8 resp[TCM_RESP_SIZE];
++
++	u8 mode;
++	u16 chunk;
++	u16 max_x, max_y, max_objects;
++	u8 cfg[TCM_CFG_SIZE];
++	u16 cfg_len;
++	bool ready;
++
++	u8 in[TCM_BUF_SIZE];
++	u8 tmp[TCM_DEFAULT_CHUNK + 2];
++};
++
++static int tcm_recv(struct tcm *ts, u8 *buf, int len)
++{
++	int ret = i2c_master_recv(ts->client, buf, len);
++
++	if (ret < 0)
++		return ret;
++	return ret == len ? 0 : -EIO;
++}
++
++static int tcm_get_bits(const u8 *buf, u32 len, u32 off, u32 bits, u32 *out)
++{
++	u32 v = 0, i;
++
++	if (!bits || bits > 32 || off + bits > len * 8)
++		return -EINVAL;
++
++	for (i = 0; i < bits; i++, off++)
++		if (buf[off / 8] & BIT(off % 8))
++			v |= BIT(i);
++
++	*out = v;
++	return 0;
++}
++
++/* Index of the code after the FOREACH_END that closes the loop at @ci */
++static u32 tcm_skip_loop(const u8 *cfg, u32 len, u32 ci)
++{
++	while (ci < len) {
++		u8 code = cfg[ci++];
++
++		if (code == TCM_RC_FOREACH_END)
++			break;
++		if (code > TCM_RC_PAD_TO_NEXT_BYTE)
++			ci++;
++	}
++	return ci;
++}
++
++static bool tcm_obj_down(u32 cls)
++{
++	switch (cls) {
++	case TCM_OBJ_FINGER:
++	case TCM_OBJ_GLOVE:
++	case TCM_OBJ_STYLUS:
++	case TCM_OBJ_SMALL:
++	case TCM_OBJ_EDGE:
++		return true;
++	default:
++		return false;
++	}
++}
++
++static void tcm_report_touch(struct tcm *ts, const u8 *data, u32 len)
++{
++	struct tcm_object objs[TCM_MAX_OBJECTS] = { };
++	const u8 *cfg = ts->cfg;
++	u32 ci = 0, off = 0, loop = 0, iter = 0, obj = 0, active = 0, val, i;
++	bool active_only = false, have_count = false;
++
++	while (ci < ts->cfg_len) {
++		u8 code = cfg[ci++];
++		u8 bits;
++
++		switch (code) {
++		case TCM_RC_END:
++			goto done;
++		case TCM_RC_FOREACH_ACTIVE_OBJECT:
++		case TCM_RC_FOREACH_OBJECT:
++			active_only = code == TCM_RC_FOREACH_ACTIVE_OBJECT;
++			loop = ci;
++			iter = 0;
++			obj = 0;
++			if (active_only && have_count && !active)
++				ci = tcm_skip_loop(cfg, ts->cfg_len, ci);
++			continue;
++		case TCM_RC_FOREACH_END:
++			iter++;
++			if (active_only) {
++				if (have_count ? iter < active : off < len * 8) {
++					ci = loop;
++					obj = min(iter, (u32)TCM_MAX_OBJECTS - 1);
++				}
++			} else if (iter < ts->max_objects) {
++				ci = loop;
++				obj = iter;
++			}
++			continue;
++		case TCM_RC_PAD_TO_NEXT_BYTE:
++			off = round_up(off, 8);
++			continue;
++		}
++
++		if (ci >= ts->cfg_len)
++			break;
++		bits = cfg[ci++];
++
++		if (bits > 32) {
++			/* Vendor gesture blobs: not ours */
++			off += bits;
++			continue;
++		}
++		if (tcm_get_bits(data, len, off, bits, &val))
++			break;
++		off += bits;
++
++		switch (code) {
++		case TCM_RC_NUM_ACTIVE_OBJECTS:
++			active = min(val, (u32)TCM_MAX_OBJECTS);
++			have_count = true;
++			break;
++		case TCM_RC_OBJECT_INDEX:
++			obj = min(val, (u32)TCM_MAX_OBJECTS - 1);
++			break;
++		case TCM_RC_OBJECT_CLASSIFICATION:
++			objs[obj].cls = val;
++			break;
++		case TCM_RC_OBJECT_X:
++			objs[obj].x = val;
++			break;
++		case TCM_RC_OBJECT_Y:
++			objs[obj].y = val;
++			break;
++		case TCM_RC_OBJECT_Z:
++			objs[obj].z = val;
++			break;
++		case TCM_RC_OBJECT_X_WIDTH:
++			objs[obj].wx = val;
++			break;
++		case TCM_RC_OBJECT_Y_WIDTH:
++			objs[obj].wy = val;
++			break;
++		}
++	}
++
++done:
++	for (i = 0; i < ts->max_objects; i++) {
++		bool down = tcm_obj_down(objs[i].cls);
++
++		input_mt_slot(ts->input, i);
++		input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, down);
++		if (!down)
++			continue;
++
++		touchscreen_report_pos(ts->input, &ts->prop,
++				       objs[i].x, objs[i].y, true);
++		input_report_abs(ts->input, ABS_MT_TOUCH_MAJOR,
++				 max(objs[i].wx, objs[i].wy));
++		input_report_abs(ts->input, ABS_MT_PRESSURE, objs[i].z);
++	}
++
++	input_mt_sync_frame(ts->input);
++	input_sync(ts->input);
++}
++
++static void tcm_dispatch(struct tcm *ts, u8 code, const u8 *payload, u16 len)
++{
++	struct device *dev = &ts->client->dev;
++
++	if (code == TCM_REPORT_IDENTIFY) {
++		/* version, mode, part number[16], build id[4], max write size */
++		if (len >= 24) {
++			u16 max_write = get_unaligned_le16(&payload[22]);
++
++			ts->mode = payload[1];
++			ts->chunk = min_t(u16, max_write ?: TCM_DEFAULT_CHUNK,
++					  TCM_DEFAULT_CHUNK);
++		}
++		dev_dbg(dev, "identify: mode 0x%02x, chunk %u\n",
++			ts->mode, ts->chunk);
++
++		if (ts->pending_cmd == TCM_CMD_RESET ||
++		    ts->pending_cmd == TCM_CMD_RUN_APP_FIRMWARE) {
++			ts->resp_code = TCM_STATUS_OK;
++			ts->resp_len = 0;
++			complete(&ts->resp_done);
++		}
++		complete(&ts->identify_done);
++		return;
++	}
++
++	if (code == TCM_REPORT_TOUCH) {
++		if (ts->ready)
++			tcm_report_touch(ts, payload, len);
++		return;
++	}
++
++	if (code >= TCM_REPORT_IDENTIFY)
++		return;
++
++	/* A response to the command in flight */
++	if (!ts->pending_cmd)
++		return;
++
++	ts->resp_code = code;
++	ts->resp_len = min_t(u16, len, TCM_RESP_SIZE);
++	memcpy(ts->resp, payload, ts->resp_len);
++	complete(&ts->resp_done);
++}
++
++static int tcm_read_message(struct tcm *ts)
++{
++	struct device *dev = &ts->client->dev;
++	u8 hdr[4];
++	u32 remaining, pos = 0, space;
++	u16 len;
++	u8 code;
++	int ret;
++
++	ret = tcm_recv(ts, hdr, sizeof(hdr));
++	if (ret)
++		return ret;
++
++	if (hdr[0] != TCM_MARKER) {
++		dev_dbg(dev, "bad marker 0x%02x\n", hdr[0]);
++		return -EIO;
++	}
++
++	code = hdr[1];
++	len = get_unaligned_le16(&hdr[2]);
++
++	switch (code) {
++	case TCM_STATUS_IDLE:
++	case TCM_STATUS_BUSY:
++	case TCM_STATUS_CONTINUED_READ:
++	case TCM_STATUS_INVALID:
++		return 0;
++	}
++
++	if (len + 1 > TCM_BUF_SIZE) {
++		dev_err(dev, "message 0x%02x too long: %u\n", code, len);
++		return -EOVERFLOW;
++	}
++
++	space = (ts->chunk ?: TCM_DEFAULT_CHUNK) - 2;
++	remaining = len + 1;
++	while (remaining) {
++		u32 xfer = min(remaining, space);
++
++		if (xfer == 1) {
++			/* Only the padding byte is left */
++			ts->in[pos] = TCM_PADDING;
++			break;
++		}
++
++		ret = tcm_recv(ts, ts->tmp, xfer + 2);
++		if (ret)
++			return ret;
++		if (ts->tmp[0] != TCM_MARKER) {
++			dev_dbg(dev, "bad continued read marker 0x%02x\n",
++				ts->tmp[0]);
++			return -EIO;
++		}
++
++		memcpy(&ts->in[pos], &ts->tmp[2], xfer);
++		pos += xfer;
++		remaining -= xfer;
++	}
++
++	if (ts->in[len] != TCM_PADDING)
++		dev_dbg(dev, "bad padding 0x%02x\n", ts->in[len]);
++
++	tcm_dispatch(ts, code, ts->in, len);
++	return 0;
++}
++
++static irqreturn_t tcm_irq(int irq, void *data)
++{
++	struct tcm *ts = data;
++
++	tcm_read_message(ts);
++	return IRQ_HANDLED;
++}
++
++static int tcm_cmd(struct tcm *ts, u8 cmd, const u8 *payload, u16 len)
++{
++	struct device *dev = &ts->client->dev;
++	u8 buf[3 + 16];
++	int ret;
++
++	if (len > sizeof(buf) - 3)
++		return -EINVAL;
++
++	mutex_lock(&ts->cmd_lock);
++
++	reinit_completion(&ts->resp_done);
++	ts->resp_code = TCM_STATUS_INVALID;
++	ts->resp_len = 0;
++	ts->pending_cmd = cmd;
++
++	buf[0] = cmd;
++	put_unaligned_le16(len, &buf[1]);
++	if (len)
++		memcpy(&buf[3], payload, len);
++
++	ret = i2c_master_send(ts->client, buf, 3 + len);
++	if (ret < 0)
++		goto out;
++
++	if (!wait_for_completion_timeout(&ts->resp_done,
++					 msecs_to_jiffies(TCM_CMD_TIMEOUT_MS))) {
++		dev_err(dev, "command 0x%02x timed out\n", cmd);
++		ret = -ETIMEDOUT;
++		goto out;
++	}
++
++	ret = ts->resp_code == TCM_STATUS_OK ? 0 : -EIO;
++	if (ret)
++		dev_err(dev, "command 0x%02x failed: status 0x%02x\n",
++			cmd, ts->resp_code);
++out:
++	ts->pending_cmd = 0;
++	mutex_unlock(&ts->cmd_lock);
++	return ret;
++}
++
++static int tcm_power_on(struct tcm *ts)
++{
++	int ret;
++
++	/* LG's order: VCL (3.3 V), then VDD (1.8 V), then out of reset */
++	ret = regulator_enable(ts->vcl);
++	if (ret)
++		return ret;
++	usleep_range(10000, 11000);
++
++	ret = regulator_enable(ts->vdd);
++	if (ret) {
++		regulator_disable(ts->vcl);
++		return ret;
++	}
++	usleep_range(10000, 11000);
++
++	gpiod_set_value_cansleep(ts->reset_gpio, 0);
++	return 0;
++}
++
++static void tcm_power_off(void *data)
++{
++	struct tcm *ts = data;
++
++	gpiod_set_value_cansleep(ts->reset_gpio, 1);
++	usleep_range(10000, 11000);
++	regulator_disable(ts->vdd);
++	usleep_range(10000, 11000);
++	regulator_disable(ts->vcl);
++}
++
++static int tcm_setup(struct tcm *ts)
++{
++	struct device *dev = &ts->client->dev;
++	int ret;
++
++	/* The controller sends an identify report when it comes out of reset */
++	if (!wait_for_completion_timeout(&ts->identify_done,
++					 msecs_to_jiffies(500))) {
++		ret = tcm_cmd(ts, TCM_CMD_IDENTIFY, NULL, 0);
++		if (ret)
++			return dev_err_probe(dev, ret, "no answer to identify\n");
++		if (ts->resp_len >= 24) {
++			ts->mode = ts->resp[1];
++			ts->chunk = min_t(u16, get_unaligned_le16(&ts->resp[22]) ?:
++					  TCM_DEFAULT_CHUNK, TCM_DEFAULT_CHUNK);
++		}
++	}
++
++	if (ts->mode != TCM_MODE_APPLICATION) {
++		dev_info(dev, "in mode 0x%02x, starting application firmware\n",
++			 ts->mode);
++		ret = tcm_cmd(ts, TCM_CMD_RUN_APP_FIRMWARE, NULL, 0);
++		if (ret || ts->mode != TCM_MODE_APPLICATION)
++			return dev_err_probe(dev, -ENODEV,
++					     "no application firmware (mode 0x%02x)\n",
++					     ts->mode);
++	}
++
++	ret = tcm_cmd(ts, TCM_CMD_GET_APP_INFO, NULL, 0);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get application info\n");
++	if (ts->resp_len < 38)
++		return dev_err_probe(dev, -EIO, "short application info\n");
++
++	ts->max_x = get_unaligned_le16(&ts->resp[32]);
++	ts->max_y = get_unaligned_le16(&ts->resp[34]);
++	ts->max_objects = clamp_t(u16, get_unaligned_le16(&ts->resp[36]),
++				  1, TCM_MAX_OBJECTS);
++
++	ret = tcm_cmd(ts, TCM_CMD_GET_REPORT_CONFIG, NULL, 0);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get touch report config\n");
++	ts->cfg_len = min_t(u16, ts->resp_len, TCM_CFG_SIZE);
++	memcpy(ts->cfg, ts->resp, ts->cfg_len);
++
++	dev_info(dev, "%ux%u, %u objects, report config %u bytes\n",
++		 ts->max_x + 1, ts->max_y + 1, ts->max_objects, ts->cfg_len);
++	return 0;
++}
++
++static int tcm_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct tcm *ts;
++	u8 report = TCM_REPORT_TOUCH;
++	int ret;
++
++	ts = devm_kzalloc(dev, sizeof(*ts), GFP_KERNEL);
++	if (!ts)
++		return -ENOMEM;
++
++	ts->client = client;
++	i2c_set_clientdata(client, ts);
++	mutex_init(&ts->cmd_lock);
++	init_completion(&ts->resp_done);
++	init_completion(&ts->identify_done);
++
++	ts->vdd = devm_regulator_get(dev, "vdd");
++	if (IS_ERR(ts->vdd))
++		return dev_err_probe(dev, PTR_ERR(ts->vdd), "failed to get vdd\n");
++
++	ts->vcl = devm_regulator_get(dev, "vcl");
++	if (IS_ERR(ts->vcl))
++		return dev_err_probe(dev, PTR_ERR(ts->vcl), "failed to get vcl\n");
++
++	/* Held in reset until the supplies are up */
++	ts->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(ts->reset_gpio))
++		return dev_err_probe(dev, PTR_ERR(ts->reset_gpio),
++				     "failed to get reset gpio\n");
++	usleep_range(10000, 11000);
++
++	ret = tcm_power_on(ts);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to power on\n");
++
++	ret = devm_add_action_or_reset(dev, tcm_power_off, ts);
++	if (ret)
++		return ret;
++
++	ret = devm_request_threaded_irq(dev, client->irq, NULL, tcm_irq,
++					IRQF_ONESHOT, dev_name(dev), ts);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to request irq\n");
++
++	ret = tcm_setup(ts);
++	if (ret)
++		return ret;
++
++	ts->input = devm_input_allocate_device(dev);
++	if (!ts->input)
++		return -ENOMEM;
++
++	ts->input->name = "Synaptics TCM touchscreen";
++	ts->input->id.bustype = BUS_I2C;
++
++	input_set_abs_params(ts->input, ABS_MT_POSITION_X, 0, ts->max_x, 0, 0);
++	input_set_abs_params(ts->input, ABS_MT_POSITION_Y, 0, ts->max_y, 0, 0);
++	input_set_abs_params(ts->input, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
++	input_set_abs_params(ts->input, ABS_MT_PRESSURE, 0, 255, 0, 0);
++	touchscreen_parse_properties(ts->input, true, &ts->prop);
++
++	ret = input_mt_init_slots(ts->input, ts->max_objects,
++				  INPUT_MT_DIRECT | INPUT_MT_DROP_UNUSED);
++	if (ret)
++		return ret;
++
++	ret = input_register_device(ts->input);
++	if (ret)
++		return ret;
++
++	ts->ready = true;
++
++	/* Usually on already in application firmware */
++	tcm_cmd(ts, TCM_CMD_ENABLE_REPORT, &report, 1);
++
++	return 0;
++}
++
++static int tcm_suspend(struct device *dev)
++{
++	struct tcm *ts = dev_get_drvdata(dev);
++
++	tcm_cmd(ts, TCM_CMD_ENTER_DEEP_SLEEP, NULL, 0);
++	disable_irq(ts->client->irq);
++	return 0;
++}
++
++static int tcm_resume(struct device *dev)
++{
++	struct tcm *ts = dev_get_drvdata(dev);
++
++	enable_irq(ts->client->irq);
++	tcm_cmd(ts, TCM_CMD_EXIT_DEEP_SLEEP, NULL, 0);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(tcm_pm_ops, tcm_suspend, tcm_resume);
++
++static const struct of_device_id tcm_of_match[] = {
++	{ .compatible = "syna,s3618" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, tcm_of_match);
++
++static const struct i2c_device_id tcm_id[] = {
++	{ "s3618" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, tcm_id);
++
++static struct i2c_driver tcm_driver = {
++	.driver = {
++		.name = "synaptics-tcm-i2c",
++		.of_match_table = tcm_of_match,
++		.pm = pm_sleep_ptr(&tcm_pm_ops),
++	},
++	.probe = tcm_probe,
++	.id_table = tcm_id,
++};
++module_i2c_driver(tcm_driver);
++
++MODULE_DESCRIPTION("Synaptics TouchComm I2C touchscreen driver");
++MODULE_LICENSE("GPL");

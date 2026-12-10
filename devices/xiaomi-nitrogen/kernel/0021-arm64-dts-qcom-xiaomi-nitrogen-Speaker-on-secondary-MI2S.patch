@@ -1,0 +1,83 @@
+Subject: [PATCH] arm64: dts: qcom: xiaomi-nitrogen: Speaker is on secondary MI2S
+
+The amplifier is wired to the secondary MI2S (gpio24-26), as the stock
+pin settings show. The primary MI2S pins belong to the touchscreen bus.
+
+---
+diff --git a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+index 87b309f..47c6e26 100644
+--- a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
++++ b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+@@ -201,7 +201,7 @@
+ 
+ &q6afedai {
+ 	dai@16 {
+-		reg = <PRIMARY_MI2S_RX>;
++		reg = <SECONDARY_MI2S_RX>;
+ 		qcom,sd-lines = <0>;
+ 	};
+ 
+@@ -232,7 +232,7 @@
+ 
+ 	pinctrl-0 = <&cdc_pdm_default>,
+ 			<&cdc_dmic_default>,
+-			<&pri_mi2s_active>;
++			<&sec_mi2s_active>;
+ 	pinctrl-names = "default";
+ 
+ 	audio-routing = "RX_BIAS", "Digital MCLK",
+@@ -248,7 +248,7 @@
+ 			"Digital LPASS_PDM_TX", "PDM_TX",
+ 			"AMIC1", "MIC BIAS External1",
+ 			"AMIC2", "MIC BIAS External2",
+-			"ASI2", "Primary MI2S Playback";
++			"ASI2", "Secondary MI2S Playback";
+ 
+ 	mm1-dai-link {
+ 		link-name = "MultiMedia1";
+@@ -284,10 +284,10 @@
+ 	};
+ 
+ 	pri-mi2s-dai-link {
+-		link-name = "Primary MI2S Playback";
++		link-name = "Secondary MI2S Playback";
+ 
+ 		cpu {
+-			sound-dai = <&q6afedai PRIMARY_MI2S_RX>;
++			sound-dai = <&q6afedai SECONDARY_MI2S_RX>;
+ 		};
+ 
+ 		platform {
+@@ -318,27 +318,11 @@
+ };
+ 
+ &tlmm {
+-	pri_mi2s_active: pri-mi2s-active-state {
+-		sck-pins {
+-			pins = "gpio12";
+-			function = "pri_mi2s";
+-			drive-strength = <8>;
+-			bias-disable;
+-		};
+-
+-		ws-pins {
+-			pins = "gpio13";
+-			function = "pri_mi2s_ws";
+-			drive-strength = <8>;
+-			bias-disable;
+-		};
+-
+-		data-pins {
+-			pins = "gpio14", "gpio15";
+-			function = "pri_mi2s";
+-			drive-strength = <8>;
+-			bias-disable;
+-		};
++	sec_mi2s_active: sec-mi2s-active-state {
++		pins = "gpio24", "gpio25", "gpio26";
++		function = "sec_mi2s";
++		drive-strength = <8>;
++		bias-disable;
+ 	};
+ };
+ 

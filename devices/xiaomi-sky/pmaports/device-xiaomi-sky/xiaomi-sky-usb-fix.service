@@ -1,0 +1,6 @@
+[Unit]
+Description=Reattach USB after the ADSP's charger detection
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/xiaomi-sky-usb-fix

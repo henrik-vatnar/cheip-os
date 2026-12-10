@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+description="Mi MAX 3 cameras: sensor settings and drivers"
+
+depend() {
+	need localmount
+	after modules
+}
+
+start() {
+	ebegin "Starting the cameras"
+	/usr/libexec/cheip/nitrogen-camera-setup
+	eend $?
+}

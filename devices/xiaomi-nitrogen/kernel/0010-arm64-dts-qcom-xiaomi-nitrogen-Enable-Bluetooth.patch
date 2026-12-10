@@ -1,0 +1,30 @@
+Subject: [PATCH] arm64: dts: qcom: xiaomi-nitrogen: Enable Bluetooth
+
+WCN3990 on BLSP2 UART1, with the same supplies as the other SDM636 Xiaomi
+phones.
+
+---
+diff --git a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+index 0055408..3d23033 100644
+--- a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
++++ b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+@@ -164,6 +164,19 @@
+ 	};
+ };
+ 
++&blsp2_uart1 {
++	status = "okay";
++
++	bluetooth {
++		compatible = "qcom,wcn3990-bt";
++		vddxo-supply = <&vreg_l9a_1p8>;
++		vddrf-supply = <&vreg_l6a_1p3>;
++		vddch0-supply = <&vreg_l19a_3p3>;
++		vddio-supply = <&vreg_l13a_1p8>;
++		max-speed = <3200000>;
++	};
++};
++
+ &{/soc@0} {
+ 	watchdog@17817000 {
+ 		compatible = "qcom,apss-wdt-sdm630", "qcom,kpss-wdt";

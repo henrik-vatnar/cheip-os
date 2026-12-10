@@ -1,0 +1,38 @@
+From: Cheip OS <noreply@cheipos>
+Subject: [PATCH] Bluetooth: qca: hide LL privacy on the WCN3988
+
+The WCN3988 firmware (ROM 1.3, Redmi 12 5G) advertises LL privacy but
+never answers LE Set Address Resolution Enable (0x202d). The kernel sends
+it before every scan, it times out and the controller is crashed for a
+dump. Clear the feature bit after init.
+---
+diff -ruN a/drivers/bluetooth/hci_qca.c b/drivers/bluetooth/hci_qca.c
+--- a/drivers/bluetooth/hci_qca.c	2026-12-07 15:44:41.859205712 +0900
++++ b/drivers/bluetooth/hci_qca.c	2026-12-07 15:44:41.924456376 +0900
+@@ -1868,6 +1868,16 @@
+ 	return 0;
+ }
+ 
++/* The WCN3988 firmware advertises LL privacy but never answers LE Set
++ * Address Resolution Enable (0x202d); the timeout crashes the controller on
++ * every scan. Hide the feature once init has read it.
++ */
++static int qca_wcn3988_post_init(struct hci_dev *hdev)
++{
++	hdev->le_features[0] &= ~HCI_LE_LL_PRIVACY;
++	return 0;
++}
++
+ static int qca_setup(struct hci_uart *hu)
+ {
+ 	struct hci_dev *hdev = hu->hdev;
+@@ -2036,6 +2046,9 @@
+ 	if (soc_type == QCA_QCA2066)
+ 		qca_configure_hfp_offload(hdev);
+ 
++	if (soc_type == QCA_WCN3988)
++		hu->hdev->post_init = qca_wcn3988_post_init;
++
+ 	qca->fw_version = le16_to_cpu(ver.patch_ver);
+ 	qca->controller_id = le16_to_cpu(ver.rom_ver);
+ 	hci_devcd_register(hdev, hci_coredump_qca, qca_dmp_hdr, NULL);

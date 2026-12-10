@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Sys, Shell, Cal, Notes, Cam, EventItem, NoteItem, CheckRow } from "data.slint";
+import { Sys, Shell, Cal, Notes, Cam, HelperCam, EventItem, NoteItem, CheckRow, ShareG } from "data.slint";
 import { Icon, Icons, StatusBar, Badge, RoundButton, PillButton, Card, Field, Fab, EmptyState, AppGear, Segmented, CheipLoader, BottomSheet } from "components.slint";
 import { TimePicker } from "clock.slint";
 
@@ -74,14 +74,14 @@ export component CalendarApp inherits Rectangle {
     if !Cal.on-today: Rectangle {
         x: root.width - 200px; y: 44px; width: 64px; height: 32px; border-radius: 16px;
         background: tdy.pressed ? Theme.container-highest : Theme.secondary-container;
-        Text { text: "Today"; color: Theme.on-secondary-container; font-family: Theme.body; font-size: 13px; font-weight: 600; }
+        Text { text: @tr("Today"); color: Theme.on-secondary-container; font-family: Theme.body; font-size: 13px; font-weight: 600; }
         tdy := TouchArea { clicked => { Cal.today(); } }
     }
     RoundButton { x: root.width - 136px; y: 38px; icon: Icons.back; clicked => { Cal.prev-month(); } }
     RoundButton { x: root.width - 96px; y: 38px; icon: Icons.fwd; clicked => { Cal.next-month(); } }
     AppGear { x: root.width - 54px; y: 38px; app: "calendar"; }
 
-    for d[i] in ["M", "T", "W", "T", "F", "S", "S"]: Text {
+    for d[i] in [@tr("Monday" => "M"), @tr("Tuesday" => "T"), @tr("Wednesday" => "W"), @tr("Thursday" => "T"), @tr("Friday" => "F"), @tr("Saturday" => "S"), @tr("Sunday" => "S")]: Text {
         x: 12px + i * root.cell-w; y: root.grid-y - 26px; width: root.cell-w;
         text: d; color: i >= 5 ? Theme.primary : Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; font-weight: 600;
         horizontal-alignment: center;
@@ -128,7 +128,7 @@ export component CalendarApp inherits Rectangle {
         background: Theme.container-low;
         Text {
             x: 22px; y: 18px; width: parent.width - 44px;
-            text: Cal.selected-label + (Cal.events.length > 0 ? "  ·  " + Cal.events.length + (Cal.events.length == 1 ? " event" : " events") : "");
+            text: Cal.selected-label + (Cal.events.length > 0 ? "  ·  " + Cal.events.length + (Cal.events.length == 1 ? @tr(" event") : @tr(" events")) : "");
             color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600; overflow: elide;
         }
         Flickable {
@@ -138,11 +138,11 @@ export component CalendarApp inherits Rectangle {
                 padding-left: 12px; padding-right: 12px; spacing: 8px; alignment: start;
                 for e in Cal.events: EventCard { e: e; open => { root.edit(e); } }
                 if Cal.events.length == 0: Text {
-                    height: 44px; x: 10px; text: "Nothing planned. Tap + to add an event"; color: Theme.on-surface-variant;
+                    height: 44px; x: 10px; text: @tr("Nothing planned. Tap + to add an event"); color: Theme.on-surface-variant;
                     font-family: Theme.body; font-size: 14px; vertical-alignment: center;
                 }
                 if Cal.events.length == 0 && Cal.upcoming.length > 0: Text {
-                    height: 36px; text: "Coming up"; color: Theme.primary; font-family: Theme.body; font-size: 13px; font-weight: 700; vertical-alignment: bottom;
+                    height: 36px; text: @tr("Coming up"); color: Theme.primary; font-family: Theme.body; font-size: 13px; font-weight: 700; vertical-alignment: bottom;
                 }
                 if Cal.events.length == 0: VerticalLayout {
                     spacing: 8px;
@@ -165,18 +165,18 @@ export component CalendarApp inherits Rectangle {
         open: root.editing > -2;
         sheet-height: 396px;
         closed => { root.editing = -2; }
-        Text { x: 24px; y: 26px; text: root.editing == -1 ? "New event" : "Edit event"; color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; }
+        Text { x: 24px; y: 26px; text: root.editing == -1 ? @tr("New event") : @tr("Edit event"); color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; }
         Text { x: 24px; y: 58px; text: root.ev-day != "" ? root.ev-day : Cal.selected-label; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; }
         if root.editing >= 0: RoundButton {
             x: parent.width - 60px; y: 24px; icon: Icons.trash; tint: Theme.error;
             clicked => { Cal.delete-event(root.editing); root.editing = -2; }
         }
-        title := Field { x: 16px; y: 88px; width: parent.width - 32px; placeholder: "Title"; }
+        title := Field { x: 16px; y: 88px; width: parent.width - 32px; placeholder: @tr("Title"); }
         Rectangle {
             x: 16px; y: 150px; width: parent.width - 32px; height: 60px; border-radius: 20px;
             background: tt.pressed ? Theme.container-highest : Theme.container-high;
             Icon { x: 18px; d: Icons.clock; size: 22px; tint: Theme.primary; }
-            Text { x: 54px; height: parent.height; vertical-alignment: center; text: "Time"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; }
+            Text { x: 54px; height: parent.height; vertical-alignment: center; text: @tr("Time"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; }
             Text {
                 x: parent.width - self.width - 20px; height: parent.height; vertical-alignment: center;
                 text: (root.ev-hour < 10 ? "0" : "") + root.ev-hour + ":" + (root.ev-minute < 10 ? "0" : "") + root.ev-minute;
@@ -187,7 +187,7 @@ export component CalendarApp inherits Rectangle {
         HorizontalLayout {
             x: 20px; y: 224px; width: parent.width - 40px; height: 22px; spacing: 6px; alignment: start;
             Icon { d: Icons.bell; size: 18px; tint: Theme.primary; }
-            Text { text: "Reminder"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; vertical-alignment: center; }
+            Text { text: @tr("Reminder"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; vertical-alignment: center; }
         }
         Segmented {
             x: 16px; y: 252px; width: parent.width - 32px;
@@ -197,9 +197,9 @@ export component CalendarApp inherits Rectangle {
         }
         HorizontalLayout {
             y: 320px; height: 52px; padding-left: 16px; padding-right: 16px; spacing: 12px; alignment: end;
-            PillButton { label: "Cancel"; active: true; clicked => { root.editing = -2; } }
+            PillButton { label: @tr("Cancel"); active: true; clicked => { root.editing = -2; } }
             PillButton {
-                label: "Save"; solid: true;
+                label: @tr("Save"); solid: true;
                 clicked => {
                     Cal.save-event(root.editing, (root.ev-hour < 10 ? "0" : "") + root.ev-hour + ":" + (root.ev-minute < 10 ? "0" : "") + root.ev-minute, title.text, root.ev-remind);
                     if (title.text != "") { root.editing = -2; }
@@ -316,7 +316,7 @@ export component NotesApp inherits Rectangle {
     StatusBar { y: 0; width: parent.width; }
     Text {
         x: 24px; y: 40px; width: root.width - 90px;
-        text: "Notes"; overflow: elide;
+        text: @tr("Notes"); overflow: elide;
         color: Theme.on-surface; font-family: Theme.display; font-size: 30px; font-weight: 500;
     }
     AppGear { x: root.width - 60px; y: 38px; app: "notes"; }
@@ -324,8 +324,8 @@ export component NotesApp inherits Rectangle {
     HorizontalLayout {
         x: 16px; y: 92px; height: 36px;
         spacing: 8px; alignment: start;
-        PillButton { label: "All"; active: Notes.filter == 0; clicked => { Notes.set-filter(0); } }
-        PillButton { label: "Pinned"; active: Notes.filter == 1; clicked => { Notes.set-filter(1); } }
+        PillButton { label: @tr("All"); active: Notes.filter == 0; clicked => { Notes.set-filter(0); } }
+        PillButton { label: @tr("Pinned"); active: Notes.filter == 1; clicked => { Notes.set-filter(1); } }
     }
 
     Flickable {
@@ -358,8 +358,8 @@ export component NotesApp inherits Rectangle {
                             font-family: Theme.body; font-size: 13px;
                         }
                     }
-                    if n.more > 0: Text { text: "+" + n.more + " more"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; overflow: elide; }
-                    if n.preview.length == 0: Text { text: "Empty list"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; }
+                    if n.more > 0: Text { text: "+" + n.more + @tr(" more"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; overflow: elide; }
+                    if n.preview.length == 0: Text { text: @tr("Empty list"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; }
                 }
             }
             nta := TouchArea { clicked => { root.open-note(n); } }
@@ -367,15 +367,15 @@ export component NotesApp inherits Rectangle {
     }
     if Notes.notes.length == 0: EmptyState {
         y: 140px; height: root.height - 140px - 96px;
-        icon: Icons.notes; title: "No notes yet"; hint: "Tap New to write a note or a checklist";
+        icon: Icons.notes; title: @tr("No notes yet"); hint: @tr("Tap New to write a note or a checklist");
     }
 
     // the create menu: a text note or a checklist
     if root.menu: Rectangle {
-        background: Theme.scrim.with-alpha(0.32);
+        background: Theme.scrim.with-alpha(0.45);
         TouchArea { clicked => { root.menu = false; } }
     }
-    for opt[i] in [{ label: "Checklist", icon: Icons.check }, { label: "Text", icon: Icons.notes }]: Rectangle {
+    for opt[i] in [{ label: @tr("Checklist"), icon: Icons.check }, { label: @tr("Text"), icon: Icons.notes }]: Rectangle {
         x: root.width - self.width - 20px;
         y: root.menu ? root.height - 24px - 56px - 12px - (i + 1) * 56px : root.height;
         width: ol.preferred-width + 72px; height: 48px; border-radius: 24px;
@@ -402,7 +402,7 @@ export component NotesApp inherits Rectangle {
     }
     Fab {
         x: root.width - self.width - 20px; y: root.height - self.height - 24px;
-        icon: root.menu ? Icons.close : Icons.edit; label: root.menu ? "" : "New";
+        icon: root.menu ? Icons.close : Icons.edit; label: root.menu ? "" : @tr("New");
         clicked => { root.menu = !root.menu; }
     }
 
@@ -414,6 +414,7 @@ export component NotesApp inherits Rectangle {
         animate y { duration: Theme.slow; easing: Theme.ease; }
         StatusBar { y: 0; width: parent.width; }
         RoundButton { x: 16px; y: 32px; icon: Icons.back; clicked => { root.close-editor(); } }
+        if root.editing >= 0 && !root.list-open: RoundButton { x: root.width - 172px; y: 32px; icon: Icons.share; clicked => { ShareG.share(t.text, t.text == "" ? b.text : t.text + "\n\n" + b.text); } }
         if root.editing >= 0: RoundButton { x: root.width - 116px; y: 32px; icon: Icons.pin; clicked => { Notes.toggle-pin(root.editing); } }
         if root.editing >= 0: RoundButton { x: root.width - 60px; y: 32px; icon: Icons.trash; clicked => { Notes.remove(root.editing); root.edit-idx = -1; root.editing = -2; } }
 
@@ -425,7 +426,7 @@ export component NotesApp inherits Rectangle {
             single-line: true;
         }
         if !root.list-open && t.text == "": Text {
-            x: 20px; y: 92px; height: 40px; vertical-alignment: center; text: "Title";
+            x: 20px; y: 92px; height: 40px; vertical-alignment: center; text: @tr("Title");
             color: Theme.on-surface-variant; font-family: Theme.display; font-size: 28px;
         }
         b := TextInput {
@@ -435,7 +436,7 @@ export component NotesApp inherits Rectangle {
             single-line: false; wrap: word-wrap;
         }
         if !root.list-open && b.text == "": Text {
-            x: 20px; y: 140px; text: "Note"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px;
+            x: 20px; y: 140px; text: @tr("Note"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px;
         }
 
         // checklist
@@ -447,7 +448,7 @@ export component NotesApp inherits Rectangle {
             accepted => { Notes.set-title(root.editing, self.text); add.focus(); }
         }
         if root.list-open && lt.text == "": Text {
-            x: 20px; y: 92px; height: 40px; vertical-alignment: center; text: "Title";
+            x: 20px; y: 92px; height: 40px; vertical-alignment: center; text: @tr("Title");
             color: Theme.on-surface-variant; font-family: Theme.display; font-size: 28px;
         }
         Flickable {
@@ -469,7 +470,7 @@ export component NotesApp inherits Rectangle {
                     Icon { x: 13px; d: Icons.plus; size: 22px; tint: Theme.on-surface-variant; }
                     if add.text == "": Text {
                         x: 52px; height: parent.height; vertical-alignment: center;
-                        text: "Add item"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px;
+                        text: @tr("Add item"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px;
                     }
                     add := TextInput {
                         x: 52px; width: parent.width - 100px; height: parent.height;
@@ -487,7 +488,7 @@ export component NotesApp inherits Rectangle {
                     Rectangle { x: 12px; y: 8px; width: parent.width - 24px; height: 1px; background: Theme.outline-variant; }
                     Text {
                         x: 16px; y: 18px; width: parent.width - 32px; overflow: elide;
-                        text: Notes.cur-done.length == 1 ? "1 ticked item" : Notes.cur-done.length + " ticked items";
+                        text: Notes.cur-done.length == 1 ? @tr("1 ticked item") : Notes.cur-done.length + @tr(" ticked items");
                         color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; font-weight: 600;
                     }
                 }
@@ -504,7 +505,25 @@ export component NotesApp inherits Rectangle {
 }
 
 // ---------- Fotocamera ----------
-export component CameraApp inherits Rectangle {
+// A round chip of the camera's top bar: an icon or a short label, lit in
+// the theme colour when its setting is on
+component CamChip inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> lit: false;
+    callback clicked();
+    width: 44px; height: 44px; border-radius: 22px;
+    background: ct.pressed ? #ffffff30 : #00000080;
+    animate background { duration: 120ms; }
+    if root.label == "": Icon { d: root.icon; size: 22px; tint: root.lit ? Theme.primary : #fff; }
+    if root.label != "": Text { text: root.label; color: root.lit ? Theme.primary : #fff; font-family: Theme.body; font-size: 13px; font-weight: 600; }
+    ct := TouchArea { clicked => { root.clicked(); } }
+}
+
+// The camera, laid out as Camera Lite: a row of chips on top (flash, timer,
+// format, grid, options), the picture with its lens pills, the modes, then
+// the last photo, the shutter and the switch between front and back
+export component HelperCameraApp inherits Rectangle {
     background: Theme.bg;
     // landscape (a turned phone, a tablet on its side): the picture on the
     // left, the controls in a column on the right, like a real camera
@@ -512,19 +531,19 @@ export component CameraApp inherits Rectangle {
     // portrait: controls under the picture, anchored to the bottom
     property <length> ctl-h: 150px;
 
-    Timer { interval: 100ms; running: Cam.available && Shell.app-open && !Shell.screen-off; triggered => { Cam.refresh(); } }
+    Timer { interval: 100ms; running: HelperCam.available && Shell.app-open && !Shell.screen-off; triggered => { HelperCam.refresh(); } }
     AppGear { x: root.land ? root.width - 56px - 112px : root.width - 56px; y: 30px; app: "camera"; }
-    Text { y: 30px; height: 44px; width: root.land ? parent.width - 112px : parent.width; text: Cam.front ? "Front camera" : "Rear camera"; color: Theme.muted; font-family: Theme.body; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+    Text { y: 30px; height: 44px; width: root.land ? parent.width - 112px : parent.width; text: HelperCam.front ? "Front camera" : "Rear camera"; color: Theme.muted; font-family: Theme.body; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
 
     Rectangle {
         x: 8px; y: root.land ? 78px : 80px;
         width: root.land ? parent.width - 16px - 112px : parent.width - 16px;
         height: root.land ? parent.height - 78px - 16px : parent.height - 80px - root.ctl-h - 12px;
         border-radius: 12px; background: #161616; clip: true;
-        if Cam.ready: Image { source: Cam.preview; width: parent.width; height: parent.height; image-fit: contain; }
-        if Cam.message != "": Text {
+        if HelperCam.ready: Image { source: HelperCam.preview; width: parent.width; height: parent.height; image-fit: contain; }
+        if HelperCam.message != "": Text {
             y: parent.height - 40px; width: parent.width; height: 40px;
-            text: Cam.message; color: white; stroke: black; stroke-width: 1px; font-family: Theme.body; font-size: 13px;
+            text: HelperCam.message; color: white; stroke: black; stroke-width: 1px; font-family: Theme.body; font-size: 13px;
             horizontal-alignment: center;
         }
     }
@@ -540,17 +559,199 @@ export component CameraApp inherits Rectangle {
             width: sh.pressed ? 50px : 58px;
             height: self.width;
             border-radius: self.width / 2;
-            background: Cam.ready && !Cam.saving ? Theme.text : Theme.muted;
+            background: HelperCam.ready && !HelperCam.saving ? Theme.text : Theme.muted;
             animate width, border-radius { duration: 220ms; easing: Theme.ease; }
         }
-        sh := TouchArea { enabled: Cam.ready && !Cam.saving; clicked => { Cam.capture(); } }
+        sh := TouchArea { enabled: HelperCam.ready && !HelperCam.saving; clicked => { HelperCam.capture(); } }
     }
     RoundButton {
         x: root.land ? root.cx - 22px : root.width - 76px;
         y: root.land ? root.height - 16px - 44px : root.cy - 22px;
         icon: Icons.flip;
-        visible: Cam.available;
-        clicked => { Cam.front = !Cam.front; }
+        visible: HelperCam.available;
+        clicked => { HelperCam.front = !HelperCam.front; }
+    }
+}
+
+export component CameraApp inherits Rectangle {
+    background: #000;
+    // landscape (a turned phone, a tablet on its side): the picture on the
+    // left, the controls in a column on the right, like a real camera
+    property <bool> land: root.width > root.height;
+    // portrait: modes and the three buttons under the picture
+    property <length> ctl-h: 156px;
+    property <bool> video: Cam.mode == 1;
+    property <length> side: root.land ? 112px : 0px;
+
+    // the chips: a row on top, or a column on the left when the phone is on
+    // its side (the picture then takes the whole height)
+    property <int> f: Cam.has-flash ? 1 : 0;
+    property <length> step: 50px;
+    if !Cam.recording && Cam.has-flash: CamChip {
+        x: 10px; y: 32px;
+        icon: Cam.flash == 0 ? Icons.flash-off : Cam.flash == 1 ? Icons.flash : Icons.torch-f;
+        lit: Cam.flash != 0;
+        clicked => { Cam.flash-mode(); }
+    }
+    if !Cam.recording: CamChip {
+        x: root.land ? 10px : 10px + root.f * root.step; y: root.land ? 32px + root.f * root.step : 32px;
+        icon: Icons.timer; label: Cam.timer > 0 ? Cam.timer + "s" : "";
+        lit: Cam.timer > 0;
+        clicked => { Cam.timer-next(); }
+    }
+    if !Cam.recording: CamChip {
+        x: root.land ? 10px : 10px + (root.f + 1) * root.step; y: root.land ? 32px + (root.f + 1) * root.step : 32px;
+        label: Cam.aspect == 1 ? "16:9" : "4:3";
+        clicked => { Cam.aspect-next(); }
+    }
+    if !Cam.recording: CamChip {
+        x: root.land ? 10px : 10px + (root.f + 2) * root.step; y: root.land ? 32px + (root.f + 2) * root.step : 32px;
+        icon: Icons.apps; lit: Cam.grid;
+        clicked => { Cam.grid-toggle(); }
+    }
+    AppGear { x: root.land ? root.cx - 22px : root.width - 54px; y: 32px; app: "camera"; tint: #fff; }
+
+    // room for the picture
+    property <length> ax: root.land ? 62px : 8px;
+    property <length> ay: root.land ? 34px : 84px;
+    property <length> aw: root.land ? root.width - 62px - 8px - root.side : root.width - 16px;
+    property <length> ah: root.land ? root.height - 34px - 14px : root.height - 84px - root.ctl-h - 8px;
+    // its shape: 3:4 or 9:16 upright, the other way round on the side
+    property <float> ratio: root.land ? (Cam.aspect == 1 ? 16 / 9 : 4 / 3) : (Cam.aspect == 1 ? 9 / 16 : 3 / 4);
+    property <length> pw: min(root.aw, root.ah * root.ratio);
+    property <length> ph: root.pw / root.ratio;
+
+    pic := Rectangle {
+        x: root.ax + (root.aw - root.pw) / 2; y: root.ay + (root.ah - root.ph) / 2;
+        width: root.pw; height: root.ph;
+        border-radius: 4px; background: #101010; clip: true;
+        animate width, height, x, y { duration: 260ms; easing: Theme.ease; }
+        if Cam.live: Image {
+            width: parent.width; height: parent.height;
+            source: Cam.frame; image-fit: cover;
+        }
+        // rule of thirds
+        if Cam.grid: Rectangle {
+            Rectangle { x: parent.width / 3; width: 1px; background: #ffffff60; }
+            Rectangle { x: parent.width * 2 / 3; width: 1px; background: #ffffff60; }
+            Rectangle { y: parent.height / 3; height: 1px; background: #ffffff60; }
+            Rectangle { y: parent.height * 2 / 3; height: 1px; background: #ffffff60; }
+        }
+        if !Cam.available || Cam.message != "" || !Cam.live: Text {
+            x: 16px; width: parent.width - 32px;
+            text: !Cam.available || Cam.message != "" ? Cam.message : @tr("Starting camera…");
+            color: #999; font-family: Theme.body; font-size: 13px; wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+        // the level: a line that stays with the horizon, lit when the
+        // phone is straight
+        if Cam.level && Cam.roll-ok && !Cam.recording: Rectangle {
+            property <bool> flat: abs(Cam.roll) < 1.2;
+            x: parent.width * 0.3; y: parent.height / 2 - 1px; width: parent.width * 0.4; height: 2px; border-radius: 1px;
+            background: self.flat ? Theme.primary : #ffffffc0;
+            transform-rotation: -Cam.roll * 1deg;
+            animate transform-rotation { duration: 220ms; }
+        }
+        if Cam.level && Cam.roll-ok && !Cam.recording: Rectangle {
+            x: parent.width * 0.3 - 22px; y: parent.height / 2 - 1px; width: 14px; height: 2px; border-radius: 1px; background: #ffffff80;
+        }
+        if Cam.level && Cam.roll-ok && !Cam.recording: Rectangle {
+            x: parent.width * 0.7 + 8px; y: parent.height / 2 - 1px; width: 14px; height: 2px; border-radius: 1px; background: #ffffff80;
+        }
+        // self-timer
+        if Cam.counting > 0: Text {
+            text: Cam.counting; color: Theme.primary;
+            font-family: Theme.display; font-size: 96px; font-weight: 500;
+        }
+        if Cam.recording: Rectangle {
+            x: 12px; y: 12px; width: 92px; height: 28px; border-radius: 14px; background: #ea4335;
+            Text { text: "●  " + Cam.rec-time; color: #fff; font-family: Theme.body; font-size: 13px; font-weight: 600; }
+        }
+        // the shutter's flash while the photo is taken
+        Rectangle {
+            background: #fff;
+            opacity: Cam.busy ? 0.7 : 0;
+            animate opacity { duration: 140ms; }
+        }
+        // lens pills: every lens on this side, the one in use lit
+        if Cam.lenses.length > 1 && !Cam.recording: Rectangle {
+            x: (parent.width - self.width) / 2; y: parent.height - 16px - 44px;
+            width: Cam.lenses.length * 46px + 6px; height: 44px; border-radius: 22px;
+            background: #00000080;
+            for l[i] in Cam.lenses: Rectangle {
+                x: 5px + i * 46px; y: 5px; width: 34px + (i == Cam.lens-cur ? 6px : 0px); height: 34px; border-radius: 17px;
+                background: i == Cam.lens-cur ? #000000c0 : transparent;
+                Text { text: l; color: i == Cam.lens-cur ? Theme.primary : #fff; font-family: Theme.body; font-size: i == Cam.lens-cur ? 13px : 12px; font-weight: 600; }
+                TouchArea { clicked => { Cam.pick-lens(i); } }
+            }
+        }
+    }
+
+    // the controls: under the picture, or a column on the right
+    property <length> cx: root.land ? root.width - 56px : root.width / 2;
+    property <length> cy: root.land ? root.height / 2 + 14px : root.height - 62px;
+
+    // modes
+    if !Cam.recording: HorizontalLayout {
+        x: root.land ? root.width - 112px : 0px;
+        width: root.land ? 112px : root.width;
+        y: root.land ? 86px : root.height - root.ctl-h + 6px;
+        height: 34px;
+        alignment: center; spacing: root.land ? 2px : 10px;
+        for m[i] in ["Photo", "Video"]: Rectangle {
+            width: root.land ? 52px : 78px; border-radius: 17px;
+            background: Cam.mode == i ? #ffffff1f : transparent;
+            animate background { duration: 160ms; }
+            Text {
+                text: m; color: Cam.mode == i ? Theme.primary : #b8b8b8;
+                font-family: Theme.body; font-size: 14px; font-weight: Cam.mode == i ? 700 : 500;
+            }
+            TouchArea { clicked => { Cam.set-mode(i); } }
+        }
+    }
+
+    // last photo or video
+    Rectangle {
+        x: root.land ? root.cx - 26px : 36px;
+        y: root.land ? 136px : root.cy - 26px;
+        width: 52px; height: 52px; border-radius: 26px; clip: true;
+        background: #1f1f1f; border-width: 2px; border-color: #ffffff50;
+        visible: !Cam.recording;
+        if Cam.has-last: Image { width: parent.width; height: parent.height; source: Cam.last; image-fit: cover; }
+        TouchArea { enabled: Cam.has-last; clicked => { Cam.open-last(); } }
+    }
+    shutter := Rectangle {
+        x: root.cx - 38px; y: root.land ? max(200px, (root.height - 76px) / 2 + 20px) : root.cy - 38px; width: 76px; height: 76px;
+        border-radius: 38px; border-width: 4px; border-color: #fff;
+        opacity: Cam.live || Cam.recording ? 1 : 0.4;
+        core := Rectangle {
+            width: Cam.recording ? 28px : (sh.pressed ? 52px : 60px);
+            height: self.width;
+            border-radius: Cam.recording ? 7px : self.width / 2;
+            background: root.video ? #ea4335 : #fff;
+            animate width, border-radius { duration: 220ms; easing: Theme.ease; }
+        }
+        sh := TouchArea { enabled: Cam.live || Cam.recording; clicked => { Shell.haptic(); Cam.shutter(); } }
+    }
+    if Cam.can-flip && !Cam.recording: Rectangle {
+        x: root.land ? root.cx - 26px : root.width - 36px - 52px;
+        y: root.land ? root.height - 16px - 52px : root.cy - 26px;
+        width: 52px; height: 52px; border-radius: 26px;
+        background: fl.pressed ? #ffffff40 : #ffffff1f;
+        Icon { d: Icons.flip; size: 24px; tint: #fff; }
+        fl := TouchArea { clicked => { Cam.flip(); } }
+    }
+
+    // the last photo or video, full screen: a tap closes it
+    if Cam.review: Rectangle {
+        background: #000;
+        Image { y: 30px; width: parent.width; height: parent.height - 30px - 56px; source: Cam.review-image; image-fit: contain; }
+        Text {
+            y: parent.height - 48px; height: 32px; width: parent.width;
+            text: Cam.review-title; color: #ccc; font-family: Theme.body; font-size: 12px;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+        TouchArea { clicked => { Cam.close-review(); } }
     }
 }
 
@@ -560,7 +761,12 @@ export component CameraApp inherits Rectangle {
 // status bar; touch goes back to the app
 export component WlView inherits Rectangle {
     background: Theme.surface;
-    property <length> top: 28px;
+    // room kept over the app, under the status bar (the tablet browser's
+    // tabs and toolbar)
+    in property <length> top-extra: 0px;
+    // the whole screen (a video in full screen): no status bar either
+    in property <bool> full: false;
+    property <length> top: root.full ? 0px : 28px + root.top-extra;
     // room kept under the app (the browser's own bar)
     in property <length> bottom: 0px;
     // the app area in points, told to the compositor so the app fits it

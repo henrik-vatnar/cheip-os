@@ -1,0 +1,50 @@
+From c60c374761befb9f397e88ab0d8f5c7a05f0f3ca Mon Sep 17 00:00:00 2001
+From: Cheip-OS <noreply@cheipstudio.org>
+Date: Mon, 7 Dec 2026 17:56:10 -0500
+Subject: [PATCH] hexagonfs: an empty path opens nothing
+
+The SLPI of the LG G8X ThinQ (SM8150) asks to open the directory "" first
+thing. hexagonfs_openat() walked no segment and gave the directory it
+started from, the root, a second file number. Closing that number freed
+the root, and the next path looked up from it crashed hexagonrpcd.
+
+Answer an empty path with ENOENT, as open(2) does. A path that comes back
+to where it started ("/", ".") now gets EBUSY instead of a second number
+for a directory that already has one.
+---
+ hexagonrpcd/hexagonfs.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/hexagonrpcd/hexagonfs.c b/hexagonrpcd/hexagonfs.c
+index bd9f353..6537c56 100644
+--- a/hexagonrpcd/hexagonfs.c
++++ b/hexagonrpcd/hexagonfs.c
+@@ -148,6 +148,10 @@ int hexagonfs_openat(struct hexagonfs_fd **fds, int rootfd, int dirfd, const cha
+ 	int selected = dirfd;
+ 	int ret = 0;
+ 
++	/* Like open(2), an empty path names nothing */
++	if (*curr == '\0')
++		return -ENOENT;
++
+ 	if (*curr == '/') {
+ 		selected = rootfd;
+ 
+@@ -179,6 +183,14 @@ int hexagonfs_openat(struct hexagonfs_fd **fds, int rootfd, int dirfd, const cha
+ 	if (ret)
+ 		goto err;
+ 
++	/*
++	 * A path that ends where it started ("/", ".") gives back a directory
++	 * that already has a number. A second number would let the caller
++	 * close it, which frees it under the first one.
++	 */
++	if (fd->is_assigned)
++		return -EBUSY;
++
+ 	ret = allocate_file_number(fds, fd);
+ 	if (ret)
+ 		goto err;
+-- 
+2.43.0
+

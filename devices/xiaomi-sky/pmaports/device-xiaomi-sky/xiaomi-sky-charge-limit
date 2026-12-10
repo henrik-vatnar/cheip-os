@@ -1,0 +1,19 @@
+#!/bin/sh
+# Hold the battery between CHARGE_START and CHARGE_STOP percent: the ADSP
+# ignores the firmware charge limit, but takes charging on/off through
+# charge_behaviour (kernel patch 0007). Set the limits in /etc/charge-limit.conf.
+CHARGE_STOP=80
+CHARGE_START=75
+[ -r /etc/charge-limit.conf ] && . /etc/charge-limit.conf
+
+B=/sys/class/power_supply/qcom-battmgr-bat
+while :; do
+	if [ -w "$B/charge_behaviour" ] && cap=$(cat "$B/capacity" 2>/dev/null); then
+		if [ "$cap" -ge "$CHARGE_STOP" ]; then
+			echo inhibit-charge > "$B/charge_behaviour"
+		elif [ "$cap" -le "$CHARGE_START" ]; then
+			echo auto > "$B/charge_behaviour"
+		fi
+	fi
+	sleep 60
+done

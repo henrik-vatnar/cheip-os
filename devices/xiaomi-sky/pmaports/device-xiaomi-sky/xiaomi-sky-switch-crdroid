@@ -1,0 +1,7 @@
+#!/bin/sh
+# Make slot b (crDroid) active and reboot into it.
+set -e
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+/usr/libexec/xiaomi-sky-set-slot b
+echo "Rebooting into crDroid..."
+systemctl reboot

@@ -1,0 +1,398 @@
+Subject: [PATCH] drm/panel: Add Tianma FHD ILI7807D panel driver
+
+Video mode 1080x2160 panel with an Ilitek ILI7807D controller, used in the
+Xiaomi Mi MAX 3 (nitrogen). The timings, the reset sequence and the command
+lists are the ones the stock kernel uses; there is no public datasheet.
+
+The bootloader leaves the panel on: it is power cycled once before the first
+init, otherwise the screen stays black.
+
+---
+diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
+index 81a4015..600a0c1 100644
+--- a/drivers/gpu/drm/panel/Kconfig
++++ b/drivers/gpu/drm/panel/Kconfig
+@@ -1421,4 +1421,14 @@ config DRM_PANEL_XINPENG_XPP055C272
+ 	  Say Y here if you want to enable support for the Xinpeng
+ 	  XPP055C272 controller for 720x1280 LCD panels with MIPI/RGB/SPI
+ 	  system interfaces.
++
++config DRM_PANEL_TIANMA_ILI7807D
++	tristate "Tianma FHD ILI7807D panel driver"
++	depends on OF
++	depends on DRM_MIPI_DSI
++	depends on BACKLIGHT_CLASS_DEVICE
++	help
++	  Say Y here if you want to enable support for the Tianma 1080x2160
++	  video mode panel with an Ilitek ILI7807D controller, found in the
++	  Xiaomi Mi MAX 3.
+ endmenu
+diff --git a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
+index 962f1da..6de8373 100644
+--- a/drivers/gpu/drm/panel/Makefile
++++ b/drivers/gpu/drm/panel/Makefile
+@@ -127,6 +127,7 @@ obj-$(CONFIG_DRM_PANEL_SONY_TD4353_JDI) += panel-sony-td4353-jdi.o
+ obj-$(CONFIG_DRM_PANEL_SONY_TULIP_TRULY_NT35521) += panel-sony-tulip-truly-nt35521.o
+ obj-$(CONFIG_DRM_PANEL_STARTEK_KD070FHFID015) += panel-startek-kd070fhfid015.o
+ obj-$(CONFIG_DRM_PANEL_TDO_TL070WSH30) += panel-tdo-tl070wsh30.o
++obj-$(CONFIG_DRM_PANEL_TIANMA_ILI7807D) += panel-tianma-ili7807d.o
+ obj-$(CONFIG_DRM_PANEL_TPO_TD028TTEC1) += panel-tpo-td028ttec1.o
+ obj-$(CONFIG_DRM_PANEL_TPO_TD043MTEA1) += panel-tpo-td043mtea1.o
+ obj-$(CONFIG_DRM_PANEL_TPO_TPG110) += panel-tpo-tpg110.o
+diff --git a/drivers/gpu/drm/panel/panel-tianma-ili7807d.c b/drivers/gpu/drm/panel/panel-tianma-ili7807d.c
+new file mode 100644
+index 0000000..f8e65af
+--- /dev/null
++++ b/drivers/gpu/drm/panel/panel-tianma-ili7807d.c
+@@ -0,0 +1,351 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Tianma FHD (1080x2160) video mode panel with an Ilitek ILI7807D controller,
++ * as used in the Xiaomi Mi MAX 3 (nitrogen).
++ *
++ * There is no public datasheet: the timings, the reset sequence and the
++ * command lists below are the ones the stock Android kernel sends
++ * ("tianma fhd ili7807d video" panel node of the stock device tree).
++ */
++
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regulator/consumer.h>
++
++#include <drm/drm_mipi_dsi.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_panel.h>
++
++/* One stock command: DSI data type, wait after it (ms), payload */
++struct ili7807d_cmd {
++	u8 type;
++	u8 wait_ms;
++	u8 len;
++	const u8 *data;
++};
++
++static const struct ili7807d_cmd ili7807d_on_cmds[] = {
++	{ 0x29, 0, 4, (const u8[]){ 0xff, 0x78, 0x07, 0x00 } },
++	{ 0x29, 0, 3, (const u8[]){ 0x51, 0x0b, 0x84 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x53, 0x24 } },
++	{ 0x29, 0, 3, (const u8[]){ 0x68, 0x05, 0x00 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x35, 0x00 } },
++	{ 0x05, 75, 1, (const u8[]){ 0x11 } },
++	{ 0x05, 20, 1, (const u8[]){ 0x29 } },
++	{ 0x29, 0, 4, (const u8[]){ 0xff, 0x78, 0x07, 0x01 } },
++	{ 0x29, 0, 2, (const u8[]){ 0x35, 0x22 } },
++	{ 0x29, 0, 2, (const u8[]){ 0x44, 0x94 } },
++	{ 0x29, 0, 2, (const u8[]){ 0xb4, 0x60 } },
++	{ 0x29, 0, 2, (const u8[]){ 0x63, 0x0b } },
++	{ 0x29, 0, 4, (const u8[]){ 0xff, 0x78, 0x07, 0x06 } },
++	{ 0x29, 0, 2, (const u8[]){ 0x0b, 0x01 } },
++	{ 0x29, 0, 2, (const u8[]){ 0x0e, 0x62 } },
++	{ 0x29, 0, 2, (const u8[]){ 0x0f, 0x62 } },
++	{ 0x29, 0, 2, (const u8[]){ 0xa0, 0x06 } },
++	{ 0x29, 0, 2, (const u8[]){ 0xa2, 0x0b } },
++	{ 0x29, 0, 2, (const u8[]){ 0xa6, 0x11 } },
++	{ 0x29, 0, 2, (const u8[]){ 0xa7, 0x03 } },
++	{ 0x29, 0, 2, (const u8[]){ 0xae, 0x14 } },
++	{ 0x29, 0, 2, (const u8[]){ 0xb2, 0x33 } },
++	{ 0x29, 0, 2, (const u8[]){ 0xb3, 0x00 } },
++	{ 0x29, 0, 4, (const u8[]){ 0xff, 0x78, 0x07, 0x05 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x00, 0x13 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x01, 0x14 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x02, 0x16 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x03, 0x40 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x04, 0x00 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x07, 0x90 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x08, 0x08 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x28, 0x16 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x29, 0x15 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x2a, 0x14 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x2b, 0x0d } },
++	{ 0x15, 0, 2, (const u8[]){ 0x30, 0x06 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x31, 0x00 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x38, 0x07 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x39, 0x09 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x3a, 0x0c } },
++	{ 0x15, 0, 2, (const u8[]){ 0x40, 0x00 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x41, 0x00 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x42, 0x00 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x43, 0x01 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x44, 0x01 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x45, 0x01 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x46, 0x01 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x47, 0x01 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x48, 0x01 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x49, 0x01 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x4a, 0x01 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x4b, 0x01 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x4c, 0x01 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x4d, 0x01 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x4e, 0x01 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x4f, 0x01 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x50, 0x01 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x51, 0x01 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x52, 0x01 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x53, 0x01 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x54, 0x01 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x55, 0x00 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x56, 0x00 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x57, 0x00 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x33, 0x00 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x80, 0x13 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x81, 0x50 } },
++	{ 0x29, 0, 4, (const u8[]){ 0xff, 0x78, 0x07, 0x07 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x77, 0x50 } },
++	{ 0x15, 0, 2, (const u8[]){ 0x44, 0x07 } },
++	{ 0x29, 0, 4, (const u8[]){ 0xff, 0x78, 0x07, 0x00 } },
++};
++
++static const struct ili7807d_cmd ili7807d_off_cmds[] = {
++	{ 0x05, 20, 1, (const u8[]){ 0x28 } },
++	{ 0x05, 75, 1, (const u8[]){ 0x10 } },
++};
++
++/*
++ * The panel needs the picture stream soon after its init commands: with a
++ * 120 ms wait it went back to sleep by itself. Kept as a tuning knob.
++ */
++
++/*
++ * The stock bootloader leaves the panel powered and running. The first
++ * start after boot stayed black unless the panel went through a full power
++ * cycle first, like the unprepare + prepare that a screen off/on does.
++ */
++
++static const char * const ili7807d_supply_names[] = { "vddio", "vddpos", "vddneg" };
++
++struct ili7807d {
++	struct drm_panel panel;
++	struct mipi_dsi_device *dsi;
++	struct regulator_bulk_data supplies[ARRAY_SIZE(ili7807d_supply_names)];
++	struct gpio_desc *reset_gpio;
++	bool powered_once;
++};
++
++static inline struct ili7807d *to_ili7807d(struct drm_panel *panel)
++{
++	return container_of(panel, struct ili7807d, panel);
++}
++
++static int ili7807d_send(struct ili7807d *ctx, const struct ili7807d_cmd *cmds,
++			 size_t n)
++{
++	struct mipi_dsi_device *dsi = ctx->dsi;
++	struct device *dev = &dsi->dev;
++	ssize_t ret;
++	size_t i;
++
++	for (i = 0; i < n; i++) {
++		const struct ili7807d_cmd *c = &cmds[i];
++
++		switch (c->type) {
++		case 0x29:	/* generic long write */
++			ret = mipi_dsi_generic_write(dsi, c->data, c->len);
++			break;
++		case 0x05:	/* DCS short write, no parameter */
++		case 0x15:	/* DCS short write, one parameter */
++		case 0x39:	/* DCS long write */
++			ret = mipi_dsi_dcs_write_buffer(dsi, c->data, c->len);
++			break;
++		default:
++			dev_err(dev, "unknown command type 0x%02x\n", c->type);
++			return -EINVAL;
++		}
++		if (ret < 0) {
++			dev_err(dev, "command %zu (0x%02x 0x%02x) failed: %zd\n",
++				i, c->type, c->data[0], ret);
++			return ret;
++		}
++		if (c->wait_ms)
++			msleep(c->wait_ms);
++	}
++
++	return 0;
++}
++
++static void ili7807d_reset(struct ili7807d *ctx)
++{
++	/* stock sequence: high 1 ms, low 1 ms, high 10 ms (reset is active low) */
++	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++	usleep_range(1000, 2000);
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	usleep_range(1000, 2000);
++	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++	msleep(10);
++}
++
++static int ili7807d_prepare(struct drm_panel *panel)
++{
++	struct ili7807d *ctx = to_ili7807d(panel);
++	struct device *dev = &ctx->dsi->dev;
++	int ret;
++
++	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
++	if (ret < 0) {
++		dev_err(dev, "failed to enable regulators: %d\n", ret);
++		return ret;
++	}
++	msleep(5);
++
++	/*
++	 * The bootloader leaves the panel running, and without a full power
++	 * cycle before the first init the screen stays black.
++	 */
++	if (!ctx->powered_once) {
++		ctx->powered_once = true;
++		ili7807d_send(ctx, ili7807d_off_cmds, ARRAY_SIZE(ili7807d_off_cmds));
++		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++		regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
++		msleep(200);
++		ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
++		if (ret < 0) {
++			dev_err(dev, "failed to enable regulators: %d\n", ret);
++			return ret;
++		}
++		msleep(5);
++	}
++
++	ili7807d_reset(ctx);
++
++	ret = ili7807d_send(ctx, ili7807d_on_cmds, ARRAY_SIZE(ili7807d_on_cmds));
++	if (ret < 0) {
++		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++		regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
++		return ret;
++	}
++
++	return 0;
++}
++
++static int ili7807d_unprepare(struct drm_panel *panel)
++{
++	struct ili7807d *ctx = to_ili7807d(panel);
++
++	ili7807d_send(ctx, ili7807d_off_cmds, ARRAY_SIZE(ili7807d_off_cmds));
++
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
++
++	return 0;
++}
++
++/* 1388 x 2218 total at 60 Hz */
++static const struct drm_display_mode ili7807d_mode = {
++	.clock = (1080 + 140 + 20 + 148) * (2160 + 20 + 2 + 36) * 60 / 1000,
++	.hdisplay = 1080,
++	.hsync_start = 1080 + 140,
++	.hsync_end = 1080 + 140 + 20,
++	.htotal = 1080 + 140 + 20 + 148,
++	.vdisplay = 2160,
++	.vsync_start = 2160 + 20,
++	.vsync_end = 2160 + 20 + 2,
++	.vtotal = 2160 + 20 + 2 + 36,
++	.width_mm = 78,
++	.height_mm = 156,
++	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
++};
++
++static int ili7807d_get_modes(struct drm_panel *panel,
++			      struct drm_connector *connector)
++{
++	struct drm_display_mode *mode;
++
++	mode = drm_mode_duplicate(connector->dev, &ili7807d_mode);
++	if (!mode)
++		return -ENOMEM;
++
++	connector->display_info.width_mm = ili7807d_mode.width_mm;
++	connector->display_info.height_mm = ili7807d_mode.height_mm;
++
++	drm_mode_set_name(mode);
++	drm_mode_probed_add(connector, mode);
++
++	return 1;
++}
++
++static const struct drm_panel_funcs ili7807d_funcs = {
++	.prepare = ili7807d_prepare,
++	.unprepare = ili7807d_unprepare,
++	.get_modes = ili7807d_get_modes,
++};
++
++static int ili7807d_probe(struct mipi_dsi_device *dsi)
++{
++	struct device *dev = &dsi->dev;
++	struct ili7807d *ctx;
++	int i, ret;
++
++	ctx = devm_drm_panel_alloc(dev, struct ili7807d, panel, &ili7807d_funcs,
++				   DRM_MODE_CONNECTOR_DSI);
++	if (IS_ERR(ctx))
++		return PTR_ERR(ctx);
++
++	for (i = 0; i < ARRAY_SIZE(ctx->supplies); i++)
++		ctx->supplies[i].supply = ili7807d_supply_names[i];
++	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ctx->supplies), ctx->supplies);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "failed to get regulators\n");
++
++	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
++	if (IS_ERR(ctx->reset_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
++				     "failed to get reset gpio\n");
++
++	ctx->dsi = dsi;
++	mipi_dsi_set_drvdata(dsi, ctx);
++
++	dsi->lanes = 4;
++	dsi->format = MIPI_DSI_FMT_RGB888;
++	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
++			  MIPI_DSI_CLOCK_NON_CONTINUOUS | MIPI_DSI_MODE_LPM;
++
++	ret = drm_panel_of_backlight(&ctx->panel);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get backlight\n");
++
++	ctx->panel.prepare_prev_first = true;
++	drm_panel_add(&ctx->panel);
++
++	ret = mipi_dsi_attach(dsi);
++	if (ret < 0) {
++		drm_panel_remove(&ctx->panel);
++		return dev_err_probe(dev, ret, "failed to attach to DSI host\n");
++	}
++
++	return 0;
++}
++
++static void ili7807d_remove(struct mipi_dsi_device *dsi)
++{
++	struct ili7807d *ctx = mipi_dsi_get_drvdata(dsi);
++	int ret;
++
++	ret = mipi_dsi_detach(dsi);
++	if (ret < 0)
++		dev_err(&dsi->dev, "failed to detach from DSI host: %d\n", ret);
++
++	drm_panel_remove(&ctx->panel);
++}
++
++static const struct of_device_id ili7807d_of_match[] = {
++	{ .compatible = "tianma,fhd-ili7807d" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, ili7807d_of_match);
++
++static struct mipi_dsi_driver ili7807d_driver = {
++	.probe = ili7807d_probe,
++	.remove = ili7807d_remove,
++	.driver = {
++		.name = "panel-tianma-ili7807d",
++		.of_match_table = ili7807d_of_match,
++	},
++};
++module_mipi_dsi_driver(ili7807d_driver);
++
++MODULE_DESCRIPTION("Tianma FHD ILI7807D MIPI-DSI video mode panel driver");
++MODULE_LICENSE("GPL");

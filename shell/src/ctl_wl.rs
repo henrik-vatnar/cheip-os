@@ -10,13 +10,39 @@ use std::sync::atomic::Ordering;
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::wl::{self, LayerContent, ToUi, ToWl};
+use std::sync::Mutex;
 use crate::{AppWindow, Shell, WlLayer};
 
 /// App id in the shell -> program and the Wayland app_id it shows up with
 const APPS: &[(&str, &[&str], &str)] = &[
     // Cheip Web (WebKit, light)
     ("browser", &["/usr/bin/cheip-web"], "org.cheipos.web"),
+    // Cheip apps that are packages of their own (a program each, updated
+    // one by one from the Store). Used only where they are switched on
+    // (packaged_on) and until one fails to open: then the copy inside the
+    // shell takes over
+    ("calculator", &["/usr/bin/cheip-calc"], "org.cheipos.calc"),
 ];
+
+/// Cheip apps as their own programs: on where /var/lib/cheip/packaged-apps
+/// is (phones that test it), off everywhere else for now
+fn packaged_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::path::Path::new("/var/lib/cheip/packaged-apps").exists())
+}
+
+/// Packaged apps that did not open in this session: their built-in copy is used
+static FAILED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Where an outside app's errors go: the user's runtime folder (the shell
+/// is a normal user now and cannot write in /run)
+fn app_log(app: &str) -> String {
+    format!("{}/cheip-app-{app}.log", std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run".into()))
+}
+
+fn packaged(app: &str) -> bool {
+    app != "browser" && APPS.iter().any(|(a, _, _)| *a == app)
+}
 
 #[derive(Default)]
 struct Wl {
@@ -76,6 +102,9 @@ fn presented() {
 }
 
 fn program(app: &str) -> Option<&'static str> {
+    if packaged(app) && (!packaged_on() || FAILED.lock().map(|f| f.iter().any(|x| x == app)).unwrap_or(true)) {
+        return None;
+    }
     APPS.iter().find(|(a, _, _)| *a == app).and_then(|(_, p, _)| p.iter().copied().find(|p| std::path::Path::new(p).exists()))
 }
 
@@ -229,7 +258,7 @@ fn android_launch(socket: String, pkg: String) {
         }
         if !booted {
             WAITING.set(None);
-            status("Android did not start. Try again, or restart the phone");
+            status(crate::system::dev_str("Android did not start. Try again, or restart the phone"));
             crate::controller::toast_any("Android did not start");
             return;
         }
@@ -952,8 +981,146 @@ fn trim_background_apps() {
 
 /// Start an outside app on the shell's Wayland socket; its stderr goes to
 /// /run/cheip-app-<app>.log, its processes are remembered for closing
+/// Folders of Cheip OS' own apps that an app from the Store has no business
+/// reading: preferences and the vault, mail, the Telegram session, the
+/// browser's cookies and history
+fn private_dirs() -> Vec<std::path::PathBuf> {
+    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else { return Vec::new() };
+    [".local/share/cheip", ".config/cheip", ".local/share/cheip-mail", ".cache/cheip-mail", ".local/share/cheip-novagram", ".local/share/cheip-web", ".cache/cheip-web"]
+        .iter()
+        .map(|d| home.join(d))
+        .filter(|d| d.is_dir())
+        .collect()
+}
+
+/// Linux apps from the Store start inside bubblewrap with those folders
+/// covered by empty ones: the rest of the system is as they expect it.
+/// The browser too, keeping its own folders (`keep`): a page that broke
+/// out of the engine would not find the mail or the Telegram session.
+/// Tried once; where it cannot run (no bubblewrap, no user namespaces in
+/// the kernel) apps start as before
+fn sandbox_args(keep: &str) -> Option<Vec<String>> {
+    // (plain apps work, an app with a sandbox of its own inside works)
+    static OK: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+    let mut a: Vec<String> = vec!["--die-with-parent".into(), "--dev-bind".into(), "/".into(), "/".into()];
+    for d in private_dirs() {
+        if !keep.is_empty() && d.to_string_lossy().contains(keep) {
+            continue;
+        }
+        a.push("--tmpfs".into());
+        a.push(d.to_string_lossy().to_string());
+    }
+    let (plain, nested) = *OK.get_or_init(|| {
+        let run = |inner: &[&str]| {
+            std::process::Command::new("bwrap")
+                .args(&a)
+                .args(inner)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        };
+        let plain = run(&["true"]);
+        // the browser's engine starts its own sandbox for every page, with
+        // its own namespaces and /proc: that has to work inside ours
+        let nested = plain && run(&["bwrap", "--unshare-all", "--dev-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "true"]);
+        eprintln!(
+            "wayland: Cheip OS' own data is {} Store apps, {} the browser",
+            if plain { "hidden from" } else { "open to (no bubblewrap here)" },
+            if nested { "hidden from" } else { "open to" }
+        );
+        (plain, nested)
+    });
+    if keep.is_empty() { plain.then_some(a) } else { nested.then_some(a) }
+}
+
+/// A home of its own for a Store app, as on Android: the app's files
+/// (settings, logins, caches) live in ~/.local/share/cheip-apps/<app> and
+/// that folder is its whole home. It does not see the files of any other
+/// app. The user's own folders (Documents, Downloads, Pictures, Music,
+/// Videos) are shared by all, and the look of the system (GTK settings,
+/// fonts) is readable
+fn own_home(app: &str) -> Vec<String> {
+    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else { return Vec::new() };
+    let name: String = app.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' }).collect();
+    let own = home.join(".local/share/cheip-apps").join(name);
+    if std::fs::create_dir_all(&own).is_err() {
+        return Vec::new();
+    }
+    let p = |x: &std::path::Path| x.to_string_lossy().to_string();
+    let mut a = vec!["--bind".to_string(), p(&own), p(&home)];
+    for d in ["Documents", "Downloads", "Pictures", "Music", "Videos", "Movies"] {
+        if home.join(d).is_dir() {
+            a.extend(["--bind".to_string(), p(&home.join(d)), p(&home.join(d))]);
+        }
+    }
+    for d in [".config/gtk-3.0", ".config/gtk-4.0", ".config/fontconfig", ".local/share/fonts", ".icons", ".themes"] {
+        if home.join(d).exists() {
+            a.extend(["--ro-bind".to_string(), p(&home.join(d)), p(&home.join(d))]);
+        }
+    }
+    a
+}
+
+/// bubblewrap arguments that put /dev/null in the place of the camera
+/// (video and media devices) or of the sound card's recording devices, for
+/// an app that was not given them. Only the devices themselves: where a
+/// sound server records for the apps (PipeWire, PulseAudio) the microphone
+/// is not closed by this
+fn denied_devices(cam: bool, mic: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut deny = |p: std::path::PathBuf| {
+        out.extend(["--dev-bind".to_string(), "/dev/null".to_string(), p.to_string_lossy().to_string()]);
+    };
+    if cam {
+        for e in std::fs::read_dir("/dev").into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with("video") || n.starts_with("media") || n.starts_with("v4l-subdev") {
+                deny(e.path());
+            }
+        }
+    }
+    if mic {
+        for e in std::fs::read_dir("/dev/snd").into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with("pcm") && n.ends_with('c') {
+                deny(e.path());
+            }
+        }
+    }
+    out
+}
+
 fn spawn_app(app: &str, prog: &str, args: &[String], socket: &str) {
-    let mut c = std::process::Command::new(prog);
+    let boxed = if app.starts_with("linux.") {
+        // camera and microphone only for the apps allowed in their Store page
+        sandbox_args("").map(|mut a| {
+            a.extend(own_home(app));
+            a.extend(denied_devices(!crate::perms::allowed(app, "cam"), !crate::perms::allowed(app, "mic")));
+            if !crate::perms::allowed(app, "net") {
+                a.push("--unshare-net".into());
+            }
+            a
+        })
+    } else if app == "browser" {
+        sandbox_args("cheip-web").map(|mut a| {
+            if !crate::perms::allowed("browser", "net") {
+                a.push("--unshare-net".into());
+            }
+            a
+        })
+    } else {
+        None
+    };
+    let mut c = match &boxed {
+        Some(b) => {
+            let mut c = std::process::Command::new("bwrap");
+            c.args(b).arg("--").arg(prog);
+            c
+        }
+        None => std::process::Command::new(prog),
+    };
     c.args(args);
     c.env("WAYLAND_DISPLAY", &socket)
         .env("XDG_SESSION_TYPE", "wayland")
@@ -979,6 +1146,8 @@ fn spawn_app(app: &str, prog: &str, args: &[String], socket: &str) {
     // read-back of every page tile
     if app == "browser" {
         c.env("CHEIP_WL_GPU", if GPU_IMPORT.load(Ordering::Relaxed) { "1" } else { "0" });
+        // a tablet: the pages sites make for computers (the shell draws tabs on top)
+        c.env("CHEIP_WEB_DESK", if crate::system::TABLET.load(Ordering::Relaxed) { "1" } else { "0" });
         if BROWSER_STANDBY.swap(false, Ordering::Relaxed) {
             c.env("CHEIP_WEB_STANDBY", "1");
         }
@@ -990,13 +1159,19 @@ fn spawn_app(app: &str, prog: &str, args: &[String], socket: &str) {
     } else {
         c.env("GSK_RENDERER", "cairo").env("GDK_DISABLE", "gl,vulkan");
     }
+    // A Cheip app of its own draws through the compositor: the shell's own
+    // screen settings (SLINT_BACKEND=linuxkms...) made it quit at once, which
+    // is why the Calculator package never opened on the phone
+    if packaged(app) {
+        c.env_remove("SLINT_BACKEND").env_remove("SLINT_SCALE_FACTOR").env_remove("SLINT_KMS_ROTATION").env_remove("CHEIP_RENDERER");
+    }
     // open and save with the Cheip OS picker (system/portal), not GTK's own
     // desktop dialog; only when the portal is there, else GTK's dialog stays
     if app != "browser" && std::path::Path::new("/usr/share/xdg-desktop-portal/portals/cheip.portal").exists() && std::path::Path::new("/usr/libexec/xdg-desktop-portal").exists() {
         c.env("GDK_DEBUG", "portals").env("XDG_CURRENT_DESKTOP", "cheip");
     }
     // stderr in /run, to see why an app closed
-    match std::fs::File::create(format!("/run/cheip-app-{app}.log")) {
+    match std::fs::File::create(app_log(app)) {
         Ok(f) => { c.stderr(f); }
         Err(_) => { c.stderr(std::process::Stdio::null()); }
     }
@@ -1020,6 +1195,21 @@ fn spawn_app(app: &str, prog: &str, args: &[String], socket: &str) {
                         let Some(ui) = crate::controller::ui_handle() else { return };
                         let g = ui.global::<Shell>();
                         let no_window = WL.with(|w| !w.borrow().windows.contains_key(&app_s));
+                        if no_window && packaged(&app_s) {
+                            // a Cheip app of its own that did not open: say
+                            // why (the last line it wrote) and use the copy
+                            // inside the shell from now on
+                            let why = std::fs::read_to_string(app_log(&app_s)).ok().and_then(|t| t.lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.chars().take(110).collect::<String>())).unwrap_or_default();
+                            eprintln!("wayland: packaged {app_s} failed: {why}");
+                            if let Ok(mut f) = FAILED.lock() {
+                                f.push(app_s.clone());
+                            }
+                            if g.get_app_open() && g.get_app_id().as_str() == app_s {
+                                g.set_wl_app(false);
+                                crate::controller::toast(&ui, &format!("Opened the built-in copy. {why}"));
+                            }
+                            return;
+                        }
                         if no_window && g.get_app_open() && g.get_app_id().as_str() == app_s {
                             g.invoke_close_app();
                         }

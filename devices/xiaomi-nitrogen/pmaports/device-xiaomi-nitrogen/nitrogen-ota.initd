@@ -1,0 +1,12 @@
+#!/sbin/openrc-run
+# See /usr/libexec/cheip/nitrogen-ota-guard.
+
+description="Only this phone's own update repository"
+
+depend() {
+	before cheip-shell
+}
+
+start() {
+	/usr/libexec/cheip/nitrogen-ota-guard
+}

@@ -1,0 +1,32 @@
+{
+  "name": "Redmi 12 5G",
+  "codename": "xiaomi-sky",
+  "arch": "aarch64",
+  "soc": "Snapdragon 4 Gen 2 (SM4450)",
+  "ram": "4 GB or more",
+  "pmos_device": "xiaomi-sky",
+  "status": "port",
+  "maintainer": "manjuu08",
+  "works": [
+    "storage",
+    "usb",
+    "wifi",
+    "charging",
+    "touch",
+    "vibration",
+    "backlight",
+    "flashlight",
+    "infrared",
+    "buttons"
+  ],
+  "missing": [
+    "display",
+    "gpu",
+    "audio",
+    "modem",
+    "camera",
+    "suspend",
+    "bluetooth"
+  ],
+  "install": "fastboot"
+}

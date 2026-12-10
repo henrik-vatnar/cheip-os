@@ -1,0 +1,2 @@
+# charger plugged in: the ADSP's charger detection drops the USB gadget
+ACTION=="change", SUBSYSTEM=="power_supply", KERNEL=="qcom-battmgr-usb", ATTR{online}=="1", RUN+="/usr/bin/systemctl --no-block start xiaomi-sky-usb-fix.service"

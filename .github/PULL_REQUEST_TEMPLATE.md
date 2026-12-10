@@ -14,5 +14,5 @@ What you saw:
 ### Device port only
 
 - [ ] Only files inside `devices/<codename>/`
-- [ ] `device.json` with me as `maintainer`, `build.sh`, `install.json`, `README.md` with an Install section ([how](../blob/main/docs/OFFICIAL-PORTS.md))
+- [ ] `device.json` with me as `maintainer`, `build.sh`, `install.json`, `README.md` with an Install section ([how](https://github.com/cheipstudio-cmyk/cheip-os/blob/main/docs/OFFICIAL-PORTS.md))
 - [ ] It boots on my device and I can test new builds

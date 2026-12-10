@@ -1,0 +1,83 @@
+#!/bin/sh
+# Suspend-to-idle of the Mi MAX 3, for the Cheip OS automatic sleep.
+#
+#   cheip-sleep SECONDS      sleep at most SECONDS (0: no limit), if nothing
+#                            below needs the phone awake. Run as root
+#
+# Wakes: power button, cable plugged or pulled, the alarm clock chip (RTC).
+# Not volume keys, not touch, and NOT the modem (no calls on this port yet).
+#
+# /var/lib/cheip/no-sleep       never sleep
+# /var/lib/cheip/sleep-plugged  sleep even with a cable in (testing)
+LOG=/var/log/cheip-sleep.log
+RTC=/sys/class/rtc/rtc0
+secs=${1:-}
+case "$secs" in ""|*[!0-9]*) echo "usage: cheip-sleep SECONDS" >&2; exit 2 ;; esac
+
+note() {
+	[ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -lt 200000 ] || : > "$LOG"
+	echo "$(date '+%F %T') $*" >> "$LOG"
+}
+# refused: said once, not every half minute
+no() {
+	echo "$*"
+	[ "$(cat /run/cheip-sleep-why 2>/dev/null)" = "$*" ] || { echo "$*" > /run/cheip-sleep-why; note "awake: $*"; }
+	exit 3
+}
+
+[ ! -e /var/lib/cheip/no-sleep ] || no "switched off (/var/lib/cheip/no-sleep)"
+
+# A wake-up event from here on makes the write further down fail
+count=$(timeout 5 cat /sys/power/wakeup_count) || no "a wake-up event is being handled"
+
+# Screen on again since the shell asked (power button just pressed)
+for f in /sys/class/backlight/*/bl_power; do
+	[ ! -e "$f" ] || [ "$(cat "$f")" != 0 ] || no "the screen is on"
+done
+
+# On a cable (charger or computer): nothing to save, and USB stays usable for
+# development. No charger driver means we cannot know, so stay awake
+if [ ! -e /var/lib/cheip/sleep-plugged ]; then
+	charger=
+	for p in /sys/class/power_supply/*; do
+		[ "$(cat "$p/type" 2>/dev/null)" != Battery ] || continue
+		[ -r "$p/online" ] || continue
+		charger=1
+		[ "$(cat "$p/online" 2>/dev/null)" = 0 ] || no "plugged in"
+	done
+	[ -n "$charger" ] || no "no charger driver, cannot tell if plugged in"
+fi
+
+# Anything playing or recording
+! grep -qs RUNNING /proc/asound/card*/pcm*/sub*/status || no "sound is playing or recording"
+
+# Flashlight on
+for f in /sys/class/leds/*flash*/brightness /sys/class/leds/*torch*/brightness; do
+	[ ! -e "$f" ] || [ "$(cat "$f")" = 0 ] || no "the flashlight is on"
+done
+
+# Installing or updating
+! pidof apk >/dev/null || no "packages are being installed"
+
+# A working modem cannot wake the phone yet: calls and messages would be lost
+if command -v mmcli >/dev/null && timeout 5 mmcli -L 2>/dev/null | grep -q /Modem/; then
+	no "a modem is in use, it could not wake the phone"
+fi
+
+# The alarm counts on the RTC itself, so its wrong date does not matter
+echo 0 > "$RTC/wakealarm" 2>/dev/null
+if [ "$secs" -gt 0 ]; then
+	echo "+$secs" > "$RTC/wakealarm" || no "cannot set the wake-up alarm"
+fi
+
+echo "$count" > /sys/power/wakeup_count 2>/dev/null || { echo 0 > "$RTC/wakealarm"; no "a wake-up event just came"; }
+rm -f /run/cheip-sleep-why
+before=$(cat "$RTC/since_epoch")
+note "sleeping (at most ${secs} s)"
+sync
+echo freeze > /sys/power/state
+status=$?
+slept=$(($(cat "$RTC/since_epoch") - before))
+echo 0 > "$RTC/wakealarm" 2>/dev/null
+note "awake after ${slept} s (status $status), battery $(cat /sys/class/power_supply/*/capacity 2>/dev/null | head -n 1)%"
+exit $status

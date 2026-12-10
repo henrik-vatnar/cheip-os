@@ -1,0 +1,16 @@
+#!/sbin/openrc-run
+
+description="Load firmware from the phone's own partitions"
+command="/usr/libexec/lg-mh2lm-firmware"
+
+depend() {
+	need localmount udev
+	after udev-settle
+	before rmtfs tqftpserv networkmanager bluetooth hexagonrpcd-sdsp
+}
+
+start() {
+	ebegin "Loading firmware from the phone's partitions"
+	"$command" start
+	eend $?
+}

@@ -1,0 +1,130 @@
+Subject: [PATCH] arm64: dts: qcom: xiaomi-nitrogen: Enable display and backlight
+
+Turns on the display chain (MDSS, DSI0 and its PHY, SMMU), adds the Tianma
+ILI7807D panel and the PM660L WLED backlight with the values of the stock
+device tree. The simple framebuffer stays: the stock bootloader stops the
+display before Linux starts, so it shows nothing on this phone.
+
+---
+diff --git a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+index 2346305..1fe0ddf 100644
+--- a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
++++ b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+@@ -118,6 +118,23 @@
+ 		regulator-always-on;
+ 		regulator-boot-on;
+ 	};
++
++	/*
++	 * This is here until we have a driver for QPNP LCDB regulator.
++	 * It can emulate both positive LDO and negative NCP supplies for panel.
++	 */
++	lcdb_fixed: lcdb-regulator {
++		compatible = "regulator-fixed";
++		regulator-name = "lcdb";
++		/*
++		 * Actual range for LCDB is 4.0 - 6.0V, but
++		 * stock bootloader sets voltage to 5.4 V
++		 */
++		regulator-min-microvolt = <5400000>;
++		regulator-max-microvolt = <5400000>;
++		regulator-always-on;
++		regulator-boot-on;
++	};
+ };
+ 
+ &blsp1_uart2 {
+@@ -134,6 +151,67 @@
+ 	};
+ };
+ 
++&mdss {
++	status = "okay";
++};
++
++&mdss_dsi0 {
++	status = "okay";
++
++	#address-cells = <1>;
++	#size-cells = <0>;
++
++	vdd-supply = <&vreg_l1b_0p925>;
++	vdda-supply = <&vreg_l1a_1p225>;
++
++	panel: panel@0 {
++		/* Tianma ILI7807D, panel name read from the stock bootloader command line */
++		compatible = "tianma,fhd-ili7807d";
++		reg = <0>;
++
++		reset-gpios = <&tlmm 53 GPIO_ACTIVE_LOW>;
++
++		vddio-supply = <&vreg_l11a_1p8>;
++		vddneg-supply = <&lcdb_fixed>;
++		vddpos-supply = <&lcdb_fixed>;
++
++		backlight = <&pm660l_wled>;
++
++		pinctrl-names = "default";
++		pinctrl-0 = <&mdss_dsi_active &mdss_te_active>;
++
++		port {
++			panel_in: endpoint {
++				remote-endpoint = <&mdss_dsi0_out>;
++			};
++		};
++	};
++};
++
++&mdss_dsi0_out {
++	data-lanes = <0 1 2 3>;
++	remote-endpoint = <&panel_in>;
++};
++
++&mdss_dsi0_phy {
++	vcca-supply = <&vreg_l1b_0p925>;
++
++	status = "okay";
++};
++
++&mmss_smmu {
++	status = "okay";
++};
++
++&pm660l_wled {
++	/* from the stock device tree: 800 kHz, 25 mA, two strings */
++	qcom,switching-freq = <800>;
++	qcom,current-limit-microamp = <25000>;
++	qcom,num-strings = <2>;
++
++	status = "okay";
++};
++
+ &pon_pwrkey {
+ 	status = "okay";
+ };
+@@ -453,6 +531,20 @@
+ 
+ &tlmm {
+ 	gpio-reserved-ranges = <8 4>;
++
++	mdss_dsi_active: mdss-dsi-active-state {
++		function = "gpio";
++		pins = "gpio53";
++		drive-strength = <8>;
++		bias-disable;
++	};
++
++	mdss_te_active: mdss-te-active-state {
++		pins = "gpio59";
++		function = "mdp_vsync";
++		drive-strength = <2>;
++		bias-pull-down;
++	};
+ };
+ 
+ &usb3 {
+@@ -467,4 +559,3 @@
+ 	phy-names = "usb2-phy";
+ 	dr_mode = "peripheral";
+ };
+-

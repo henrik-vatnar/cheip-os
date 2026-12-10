@@ -2,3 +2,6 @@
 # Device folders are reviewed by the owner too until the device has a maintainer.
 *           @cheipstudio-cmyk
 /devices/   @cheipstudio-cmyk
+# Apps: anyone can propose changes, the owner approves every one
+/apps/      @cheipstudio-cmyk
+/translations/ @cheipstudio-cmyk

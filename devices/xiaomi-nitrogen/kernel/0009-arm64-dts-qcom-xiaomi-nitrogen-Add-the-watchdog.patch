@@ -1,0 +1,25 @@
+Subject: [PATCH] arm64: dts: qcom: xiaomi-nitrogen: Add the APSS watchdog
+
+Hardware watchdog at the address the stock kernel uses, so a frozen kernel
+restarts the phone instead of needing the buttons.
+
+---
+diff --git a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+index fff9273..0055408 100644
+--- a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
++++ b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+@@ -164,6 +164,14 @@
+ 	};
+ };
+ 
++&{/soc@0} {
++	watchdog@17817000 {
++		compatible = "qcom,apss-wdt-sdm630", "qcom,kpss-wdt";
++		reg = <0x17817000 0x1000>;
++		clocks = <&sleep_clk>;
++	};
++};
++
+ &blsp1_uart2 {
+ 	status = "okay";
+ };

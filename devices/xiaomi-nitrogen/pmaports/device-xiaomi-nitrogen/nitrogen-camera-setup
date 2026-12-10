@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Creates the camera sensor settings (/lib/firmware/qcom/nitrogen/*.regs) and
+loads the camera drivers.
+
+Front (S5K4H7): the settings below, taken from MediaTek's GPL-2.0 sensor driver
+(s5k4h7yxmipiraw_Sensor.c).
+Rear (S5K2L7): the open settings are for another revision of the sensor, so
+they are read from this phone's own camera library on its vendor partition.
+Nothing from the vendor is shipped with Cheip OS.
+"""
+import glob, os, struct, subprocess, sys
+
+FW = "/lib/firmware/qcom/nitrogen"
+SGRBG10 = 0x300a
+
+FRONT = bytes.fromhex("""
+050b0100010074300600010075302f0001008a30200001008b30080001008c300b0001008130070001007b30850001007a300a00010079300a000100
+6e30710001006f30280001001f30200001006b309a00010091301f000100c430060001000032090001006a3079000100b030ff0001006d3008000100
+80300000010029393f00010084301600010070300f000100453b01000100c23005000100693087000100360118000100370100000100050306000100
+06030000010007038c0001000d03060001000e03000001000f03af0001001f3c00000100173c000001001c3c050001001d3c15000100010304000100
+2008020001002108bc00010022080000010023080000010012010a00010013010a000100140103000100063900000100440300000100450308000100
+46030000010047030800010048030c0001004903c70001004a03090001004b03970001004c03060001004d03600001004e03040001004f03c8000100
+0009010001000109220001008103010001008303010001008503010001008703030001000101000001004003090001004103e200010042030e000100
+43036800010000020d0001000102d8000100020202000100030208000100
+""")
+
+def save(name, width, height, link_freq, entries):
+    head = b"NCAM" + struct.pack("<6I", width, height, SGRBG10, link_freq,
+                                 link_freq * 2 * 4 // 10, len(entries) // 6)
+    with open(f"{FW}/{name}.tmp", "wb") as f:
+        f.write(head + entries)
+    os.replace(f"{FW}/{name}.tmp", f"{FW}/{name}.regs")
+
+def vendor_partition():
+    for u in glob.glob("/sys/class/block/*/uevent"):
+        info = dict(l.split("=", 1) for l in open(u).read().split())
+        if info.get("PARTNAME") == "vendor":
+            return "/dev/" + info["DEVNAME"]
+
+def rear_table(data):
+    """The 2016x1512 mode: a run of {u16 register, u16 value, u32 delay_ms}
+    records that starts with the sensor reset sequence."""
+    size = data.find(struct.pack("<HHIHHI", 0x034c, 2016, 0, 0x034e, 1512, 0))
+    if size < 0:
+        return None
+    def valid(at):
+        reg, _, delay = struct.unpack_from("<HHI", data, at)
+        return reg >= 0x100 and delay <= 1000
+    start = end = size
+    while start >= 8 and valid(start - 8):
+        start -= 8
+    while end + 8 <= len(data) and valid(end):
+        end += 8
+    recs = [struct.unpack_from("<HHI", data, at) for at in range(start, end, 8)]
+    # init and mode together; a build with the init elsewhere is not usable
+    if len(recs) < 300 or recs[0][:2] != (0x6028, 0x2000):
+        return None
+    return b"".join(struct.pack("<HHBB", r, v, 2, min(d, 255)) for r, v, d in recs if r != 0x0100)
+
+def make_rear():
+    dev = vendor_partition()
+    if not dev:
+        raise RuntimeError("no vendor partition")
+    mnt = "/run/nitrogen-vendor"
+    os.makedirs(mnt, exist_ok=True)
+    subprocess.run(["mount", "-t", "ext4", "-o", "ro,noload", dev, mnt], check=True)
+    try:
+        for kind in ("qtech", "ak7374_ofilm", "ofilm"):
+            path = f"{mnt}/lib/libmmcamera_nitrogen_s5k2l7_{kind}.so"
+            if os.path.exists(path):
+                entries = rear_table(open(path, "rb").read())
+                if entries:
+                    save("rear", 2016, 1512, 702000000, entries)
+                    return
+        raise RuntimeError("rear camera settings not found on the vendor partition")
+    finally:
+        subprocess.run(["umount", mnt])
+
+os.makedirs(FW, exist_ok=True)
+if not os.path.exists(f"{FW}/front.regs"):
+    save("front", 1632, 1224, 350000000, FRONT)
+if not os.path.exists(f"{FW}/rear.regs"):
+    try:
+        make_rear()
+    except Exception as e:
+        print(f"nitrogen-camera-setup: {e}", file=sys.stderr)
+subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "nitrogen_focus.py"), "setup"])
+for module in ("i2c-dev", "i2c-qcom-cci", "qcom-camss", "nitrogen-sensor"):
+    subprocess.run(["modprobe", module])

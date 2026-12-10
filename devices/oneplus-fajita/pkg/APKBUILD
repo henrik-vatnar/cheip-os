@@ -1,0 +1,24 @@
+# Maintainer: adewaleafolabi <adewaleafolabi@users.noreply.github.com>
+pkgname=cheip-device-oneplus-fajita
+pkgver=0.1.0
+pkgrel=5
+pkgdesc="Cheip OS on the OnePlus 6T: screen backend, speaker, sleep"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends="cheip-shell postmarketos-ui-cheip alsa-ucm-conf alsa-utils util-linux-misc"
+install="$pkgname.post-install $pkgname.post-upgrade"
+source="shell.env 50-fajita.conf fajita-audio.start cheip-shell.confd 91-cheip-fajita.rules fajita-sleepd fajita-sleepd.initd"
+options="!check"
+
+package() {
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+	install -Dm644 "$srcdir"/50-fajita.conf "$pkgdir"/etc/alsa/conf.d/50-fajita.conf
+	install -Dm755 "$srcdir"/fajita-audio.start "$pkgdir"/etc/local.d/fajita-audio.start
+	install -Dm644 "$srcdir"/cheip-shell.confd "$pkgdir"/etc/conf.d/cheip-shell
+	install -Dm644 "$srcdir"/91-cheip-fajita.rules "$pkgdir"/usr/lib/udev/rules.d/91-cheip-fajita.rules
+	install -Dm755 "$srcdir"/fajita-sleepd "$pkgdir"/usr/libexec/cheip/fajita-sleepd
+	install -Dm755 "$srcdir"/fajita-sleepd.initd "$pkgdir"/etc/init.d/fajita-sleepd
+}
+
+sha512sums="SKIP"

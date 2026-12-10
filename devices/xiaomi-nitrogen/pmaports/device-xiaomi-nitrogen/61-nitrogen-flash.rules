@@ -1,0 +1,2 @@
+# The camera helper runs as the shell's user (group video): let it fire the flash
+ACTION=="add", SUBSYSTEM=="leds", KERNEL=="white:flash", RUN+="/bin/chgrp video /sys%p/flash_strobe /sys%p/flash_brightness /sys%p/flash_timeout", RUN+="/bin/chmod g+w /sys%p/flash_strobe /sys%p/flash_brightness /sys%p/flash_timeout"

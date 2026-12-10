@@ -1,0 +1,12 @@
+[Unit]
+Description=Waydroid Container
+After=network.target
+
+[Service]
+Type=dbus
+BusName=id.waydro.Container
+ExecStart=/usr/bin/waydroid -w container start
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

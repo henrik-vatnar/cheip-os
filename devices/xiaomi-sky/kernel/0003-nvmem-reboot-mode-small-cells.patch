@@ -1,0 +1,58 @@
+From: Cheip OS <noreply@cheipos>
+Subject: [PATCH] power: reset: nvmem-reboot-mode: write cells smaller than the magic
+
+The magic was always written as 4 bytes, so nvmem_cell_write() rejected
+a cell of one byte (update reboot mode bits failed) and reboot bootloader
+never stored its reason. Write the size of the cell instead.
+---
+--- a/drivers/power/reset/nvmem-reboot-mode.c	2026-12-07 12:43:44.969612027 +0900
++++ b/drivers/power/reset/nvmem-reboot-mode.c	2026-12-07 12:43:44.971503109 +0900
+@@ -10,10 +10,12 @@
+ #include <linux/nvmem-consumer.h>
+ #include <linux/platform_device.h>
+ #include <linux/reboot-mode.h>
++#include <linux/slab.h>
+ 
+ struct nvmem_reboot_mode {
+ 	struct reboot_mode_driver reboot;
+ 	struct nvmem_cell *cell;
++	size_t len;
+ };
+ 
+ static int nvmem_reboot_mode_write(struct reboot_mode_driver *reboot,
+@@ -24,7 +26,7 @@
+ 
+ 	nvmem_rbm = container_of(reboot, struct nvmem_reboot_mode, reboot);
+ 
+-	ret = nvmem_cell_write(nvmem_rbm->cell, &magic, sizeof(magic));
++	ret = nvmem_cell_write(nvmem_rbm->cell, &magic, nvmem_rbm->len);
+ 	if (ret < 0)
+ 		dev_err(reboot->dev, "update reboot mode bits failed\n");
+ 
+@@ -35,6 +37,8 @@
+ {
+ 	int ret;
+ 	struct nvmem_reboot_mode *nvmem_rbm;
++	size_t len;
++	void *buf;
+ 
+ 	nvmem_rbm = devm_kzalloc(&pdev->dev, sizeof(*nvmem_rbm), GFP_KERNEL);
+ 	if (!nvmem_rbm)
+@@ -49,6 +53,17 @@
+ 				     "failed to get the nvmem cell reboot-mode\n");
+ 	}
+ 
++	/*
++	 * nvmem_cell_write() wants exactly the cell's size, which can be
++	 * smaller than the magic (e.g. 7 bits in one PMIC SDAM byte).
++	 */
++	buf = nvmem_cell_read(nvmem_rbm->cell, &len);
++	if (IS_ERR(buf))
++		return dev_err_probe(&pdev->dev, PTR_ERR(buf),
++				     "failed to read the nvmem cell reboot-mode\n");
++	kfree(buf);
++	nvmem_rbm->len = min(len, sizeof(unsigned int));
++
+ 	ret = devm_reboot_mode_register(&pdev->dev, &nvmem_rbm->reboot);
+ 	if (ret)
+ 		dev_err(&pdev->dev, "can't register reboot mode\n");

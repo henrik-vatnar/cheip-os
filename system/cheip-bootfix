@@ -36,7 +36,9 @@ if [ -s "$B/$DTB" ] && patched "$B/$DTB" && grep -q "kionix,kx022-1020" "$B/$DTB
 	rm -f /tmp/cheip-dtb.acc
 fi
 E="$B/extlinux/extlinux.conf"
-if [ -f "$E" ] && grep -q "fdtdir" "$E"; then
+# only with the Lumia device tree at hand: another phone's extlinux.conf
+# must not be pointed at a file it does not have
+if [ -f "$E" ] && grep -q "fdtdir" "$E" && { [ -s "$B/$DTB" ] || [ -s "$SAVE" ]; }; then
 	sed -i -e "s|^\(\s*\)fdtdir .*|\1fdt /$DTB|" "$E"
 	echo "cheip-bootfix: extlinux.conf put back"
 fi

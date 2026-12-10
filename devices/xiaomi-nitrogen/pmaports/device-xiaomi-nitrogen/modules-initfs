@@ -1,0 +1,8 @@
+# loaded in the initramfs so the screen works early
+msm
+panel-tianma-ili7807d
+goodix_ts
+# battery, fuel gauge and charger
+qcom-spmi-rradc
+qcom_smbx
+pmi8998_fg

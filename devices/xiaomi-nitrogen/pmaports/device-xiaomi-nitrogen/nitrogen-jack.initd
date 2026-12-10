@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+description="Mi MAX 3 headphone jack: switch between speaker and headphones"
+
+command=/usr/libexec/cheip/nitrogen-jack
+command_background=true
+pidfile=/run/nitrogen-jack.pid
+output_log=/var/log/nitrogen-jack.log
+error_log=/var/log/nitrogen-jack.log
+
+depend() {
+	need localmount
+	after nitrogen-audio
+}

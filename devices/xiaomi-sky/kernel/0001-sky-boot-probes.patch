@@ -1,0 +1,119 @@
+From: Cheip OS <noreply@cheipos>
+Subject: [PATCH] init: sky_probe=N bring-up checkpoints (xiaomi-sky)
+
+Not for upstream. The Redmi 12 5G has no reachable serial port and the
+kernel stops before the screen or the RAM log work. sky_probe=N on the
+command line powers the phone off through PSCI (SYSTEM_OFF) at checkpoint
+N. Something restarts the phone a few seconds into the boot, so powering
+off, not a reset, tells how far the boot got:
+
+ 1 device tree read (setup_arch)   5 after time_init
+ 2 after paging_init               6 after console_init
+ 3 after setup_arch                8 all initcalls done
+ 4 after mm_core_init
+
+---
+--- a/arch/arm64/kernel/setup.c
++++ b/arch/arm64/kernel/setup.c
+@@ -278,6 +278,8 @@
+ 	return __cpu_logical_map[cpu];
+ }
+ 
++void sky_probe(int stage);
++
+ void __init __no_sanitize_address setup_arch(char **cmdline_p)
+ {
+ 	setup_initial_init_mm(_text, _etext, _edata, _end);
+@@ -290,6 +292,7 @@
+ 	early_ioremap_init();
+ 
+ 	setup_machine_fdt(__fdt_pointer);
++	sky_probe(1);
+ 
+ 	/*
+ 	 * Initialise the static keys early as they may be enabled by the
+@@ -332,6 +335,7 @@
+ 	arm64_memblock_init();
+ 
+ 	paging_init();
++	sky_probe(2);
+ 
+ 	acpi_table_upgrade();
+ 
+--- a/init/main.c
++++ b/init/main.c
+@@ -117,6 +117,7 @@
+ #include <kunit/test.h>
+ 
+ static int kernel_init(void *);
++void __init sky_probe(int stage);
+ 
+ /*
+  * Debug helper: via this flag we know that we are in 'early bootup code'
+@@ -906,6 +907,26 @@
+ #endif
+ }
+ 
++/*
++ * Bring-up probe for phones with no serial port and no screen yet: when the
++ * command line has sky_probe=N, checkpoint N powers the phone off through PSCI (SYSTEM_OFF).
++ * Powering off means the kernel got that far: a reset or watchdog restart lands back in fastboot instead.
++ */
++void __init sky_probe(int stage)
++{
++	char key[] = "sky_probe=0";
++	const char *p;
++
++	key[sizeof(key) - 2] = '0' + stage;
++	p = strstr(boot_command_line, key);
++	if (!p || (p[sizeof(key) - 1] != ' ' && p[sizeof(key) - 1] != '\0'))
++		return;
++	asm volatile("mov x0, %0\n\tsmc #0\n\tmov x0, %0\n\thvc #0"
++		     : : "r"(0x84000008UL) : "x0", "x1", "x2", "x3", "memory");
++	for (;;)
++		;
++}
++
+ asmlinkage __visible __init __no_sanitize_address __noreturn __no_stack_protector
+ void start_kernel(void)
+ {
+@@ -930,6 +951,7 @@
+ 	page_address_init();
+ 	pr_notice("%s", linux_banner);
+ 	setup_arch(&command_line);
++	sky_probe(3);
+ 	/* Static keys and static calls are needed by LSMs */
+ 	jump_label_init();
+ 	static_call_init();
+@@ -969,6 +991,7 @@
+ 	sort_main_extable();
+ 	trap_init();
+ 	mm_core_init();
++	sky_probe(4);
+ 	maple_tree_init();
+ 	poking_init();
+ 	ftrace_init();
+@@ -1022,6 +1045,7 @@
+ 	softirq_init();
+ 	timekeeping_init();
+ 	time_init();
++	sky_probe(5);
+ 
+ 	/* This must be after timekeeping is initialized */
+ 	random_init();
+@@ -1046,6 +1070,7 @@
+ 	 * this. But we do want output early, in case something goes wrong.
+ 	 */
+ 	console_init();
++	sky_probe(6);
+ 	if (panic_later)
+ 		panic("Too many boot %s vars at `%s'", panic_later,
+ 		      panic_param);
+@@ -1591,6 +1616,7 @@
+ 	page_alloc_init_late();
+ 
+ 	do_basic_setup();
++	sky_probe(8);
+ 
+ 	kunit_run_all_tests();
+ 

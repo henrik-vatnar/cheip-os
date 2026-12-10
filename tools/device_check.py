@@ -40,6 +40,32 @@ def check(path):
         for n in files:
             if n.endswith((".rsa", ".pem", ".key")) and not n.endswith(".pub"):
                 errs.append(f"{os.path.join(root, n)}: private keys never go in the repository")
+    # the device's own package has one name; nothing else may start with cheip-
+    want = "cheip-device-" + codename
+    for root, _, files in os.walk(path):
+        if "APKBUILD" in files:
+            text = open(os.path.join(root, "APKBUILD"), errors="replace").read()
+            m = re.search(r'^pkgname=["\']?([^"\'\s]*)', text, re.M)
+            name = m.group(1) if m else ""
+            rel = os.path.relpath(os.path.join(root, "APKBUILD"), path)
+            if name.startswith("cheip-") and name != want:
+                errs.append(f"{rel}: a package starting with cheip- must be named {want}")
+            if name == want and re.search(r'^(provides|replaces|subpackages)=["\']?[^"\'\s]', text, re.M):
+                errs.append(f"{rel}: {want} has no provides=, replaces= or subpackages=")
+    # install steps: the form the installer shows
+    inst = os.path.join(path, "install.json")
+    if os.path.isfile(inst) and os.path.getsize(inst):
+        try:
+            j = json.load(open(inst))
+            ms = j.get("methods")
+            if isinstance(ms, dict):
+                for k, m in ms.items():
+                    if not (isinstance(m, dict) and isinstance(m.get("steps"), list) and m["steps"]):
+                        errs.append(f"install.json: method '{k}' needs a list of steps (title, body)")
+            elif not (isinstance(j.get("before"), list) or isinstance(j.get("after"), list)):
+                errs.append("install.json: needs 'methods' (see docs/OFFICIAL-PORTS.md)")
+        except Exception as e:
+            errs.append(f"install.json: {e}")
     kdir = os.path.join(path, "kernel")
     if os.path.isdir(kdir):
         for n in sorted(os.listdir(kdir)):

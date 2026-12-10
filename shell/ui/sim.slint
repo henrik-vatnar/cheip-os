@@ -21,15 +21,15 @@ export component SimPinScreen inherits Rectangle {
     }
     Text {
         x: 24px; width: root.hw - 48px; y: root.land ? root.height / 2 - 66px : 144px;
-        text: root.step == 0 ? "Enter SIM PIN" : root.step == 1 ? "Enter the PUK" : "Choose a new SIM PIN";
+        text: root.step == 0 ? @tr("Enter SIM PIN") : root.step == 1 ? @tr("Enter the PUK") : @tr("Choose a new SIM PIN");
         color: Theme.on-surface; font-family: Theme.display; font-size: 24px; font-weight: 500; horizontal-alignment: center;
     }
     Text {
         x: 24px; width: root.hw - 48px; y: root.land ? root.height / 2 - 32px : 180px;
-        text: SimG.busy ? "Checking..."
-            : SimG.wrong ? (SimG.retries >= 0 ? "Wrong code, " + SimG.retries + (SimG.retries == 1 ? " try left" : " tries left") : "Wrong code")
-            : SimG.retries >= 0 ? SimG.retries + (SimG.retries == 1 ? " try left" : " tries left")
-            : root.step == 1 ? "The SIM is locked. The PUK is on the card it came in" : "";
+        text: SimG.busy ? @tr("Checking...")
+            : SimG.wrong ? (SimG.retries >= 0 ? @tr("Wrong code, ") + SimG.retries + (SimG.retries == 1 ? @tr(" try left") : @tr(" tries left")) : @tr("Wrong code"))
+            : SimG.retries >= 0 ? SimG.retries + (SimG.retries == 1 ? @tr(" try left") : @tr(" tries left"))
+            : root.step == 1 ? @tr("The SIM is locked. The PUK is on the card it came in") : "";
         color: SimG.wrong ? Theme.error : Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; horizontal-alignment: center; wrap: word-wrap;
     }
     HorizontalLayout {
@@ -72,7 +72,7 @@ export component SimPinScreen inherits Rectangle {
     Rectangle {
         x: (root.hw - 140px) / 2; y: root.land ? root.height / 2 + 40px : root.height - 72px; width: 140px; height: 48px; border-radius: 24px;
         background: sk.pressed ? Theme.state-pressed : transparent;
-        Text { text: "Skip"; color: Theme.primary; font-family: Theme.body; font-size: 16px; font-weight: 600; }
+        Text { text: @tr("Skip"); color: Theme.primary; font-family: Theme.body; font-size: 16px; font-weight: 600; }
         sk := TouchArea { clicked => { SimG.skip(); } }
     }
 }

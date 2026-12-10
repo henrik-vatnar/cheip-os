@@ -69,6 +69,9 @@ fn mmss(s: u64) -> String {
 
 #[cfg(feature = "native")]
 fn get_json(url: &str) -> Option<Value> {
+    if !crate::perms::allowed("radio", "net") {
+        return None;
+    }
     ureq::get(url).set("User-Agent", "CheipOS/0.5 (radio)").timeout(std::time::Duration::from_secs(20)).call().ok()?.into_json().ok()
 }
 #[cfg(not(feature = "native"))]
@@ -391,7 +394,7 @@ fn load_stations(query: Option<String>) {
             let g = ui.global::<Radio>();
             g.set_loading(false);
             if !ok {
-                g.set_error("No stations found. Check the connection".into());
+                g.set_error(crate::i18n::tr("No stations found. Check the connection").into());
             }
             STATIONS.with(|s| *s.borrow_mut() = shown.iter().map(|x| Station { icon: String::new(), ..x.clone() }).collect());
             push_lists(&ui);
@@ -456,7 +459,7 @@ fn load_pods(query: Option<String>) {
             let g = ui.global::<Radio>();
             g.set_loading(false);
             if !ok {
-                g.set_error("No podcasts found. Check the connection".into());
+                g.set_error(crate::i18n::tr("No podcasts found. Check the connection").into());
             }
             PODS.with(|s| *s.borrow_mut() = list);
             push_lists(&ui);
@@ -501,7 +504,7 @@ fn open_pod(i: usize) {
             let g = ui.global::<Radio>();
             g.set_loading(false);
             if eps.is_empty() {
-                g.set_error("This podcast has no episodes to play".into());
+                g.set_error(crate::i18n::tr("This podcast has no episodes to play").into());
             }
             EPISODES.with(|e| *e.borrow_mut() = eps);
             push_lists(&ui);

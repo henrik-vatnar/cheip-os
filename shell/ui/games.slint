@@ -118,15 +118,15 @@ export component TwentyApp inherits Rectangle {
         background: ng.pressed ? Theme.container-highest : Theme.container-high;
         HorizontalLayout { alignment: center; spacing: 8px;
             Icon { d: Icons.refresh; size: 20px; tint: Theme.on-surface; y: 16px; }
-            Text { text: "New game"; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600; vertical-alignment: center; }
+            Text { text: @tr("New game"); color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600; vertical-alignment: center; }
         }
         ng := TouchArea { clicked => { Games.tw-new(); } }
     }
     if Games.tw-won && !Games.tw-over: Rectangle {
         x: root.land ? root.rx : (root.width - 200px) / 2; y: root.land ? 200px : board.y - 44px; width: 200px; height: 36px; border-radius: 18px; background: Theme.primary;
-        Text { text: "2048! Keep going"; color: Theme.on-primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
+        Text { text: @tr("2048! Keep going"); color: Theme.on-primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
     }
-    if Games.tw-over: WinCard { title: "No moves left"; sub: "Score " + Games.tw-score + (Games.tw-score >= Games.tw-best && Games.tw-score > 0 ? ", your best!" : ""); again => { Games.tw-new(); } }
+    if Games.tw-over: WinCard { title: @tr("No moves left"); sub: @tr("Score ") + Games.tw-score + (Games.tw-score >= Games.tw-best && Games.tw-score > 0 ? @tr(", your best!") : ""); again => { Games.tw-new(); } }
 }
 
 // One block of the tower: its face, a darker side underneath, a light edge
@@ -184,18 +184,18 @@ export component TowerApp inherits Rectangle {
     }
     if Games.tower-started && Games.tower-combo >= 2: Text {
         y: 158px; width: root.width; horizontal-alignment: center;
-        text: "Perfect x" + Games.tower-combo; color: #ffffffcc; font-family: Theme.body; font-size: 16px; font-weight: 700;
+        text: @tr("Perfect x") + Games.tower-combo; color: #ffffffcc; font-family: Theme.body; font-size: 16px; font-weight: 700;
     }
     if !Games.tower-started: VerticalLayout {
         y: 90px; width: root.width; spacing: 8px; alignment: start;
-        Text { text: "Tower"; color: #ffffff; font-family: Theme.display; font-size: 56px; font-weight: 700; horizontal-alignment: center; }
-        Text { text: "Best " + Games.tower-best; color: #ffffffb0; font-family: Theme.body; font-size: 16px; horizontal-alignment: center; }
+        Text { text: @tr("Tower"); color: #ffffff; font-family: Theme.display; font-size: 56px; font-weight: 700; horizontal-alignment: center; }
+        Text { text: @tr("Best ") + Games.tower-best; color: #ffffffb0; font-family: Theme.body; font-size: 16px; horizontal-alignment: center; }
         Rectangle { height: 26px; }
-        Text { text: "Tap to drop the block"; color: #ffffff; font-family: Theme.body; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
+        Text { text: @tr("Tap to drop the block"); color: #ffffff; font-family: Theme.body; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
     }
     if Games.tower-over: WinCard {
-        title: Games.tower-score >= Games.tower-best && Games.tower-score > 0 ? "New best!" : "The tower fell";
-        sub: "Height " + Games.tower-score + "  ·  Best " + Games.tower-best;
+        title: Games.tower-score >= Games.tower-best && Games.tower-score > 0 ? @tr("New best!") : @tr("The tower fell");
+        sub: @tr("Height ") + Games.tower-score + @tr("  ·  Best ") + Games.tower-best;
         button: "Play again";
         again => { Games.tower-new(); }
     }

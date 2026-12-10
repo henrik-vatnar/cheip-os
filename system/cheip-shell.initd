@@ -4,7 +4,12 @@
 name="Cheip OS shell"
 description="Interfaccia di sistema di Cheip OS"
 
+# The phone's normal user (the first one in wheel that is not root: with root
+# listed first, the interface and every app ran as root until 0.6.34)
+: ${cheip_user:=$(getent group wheel | cut -d: -f4 | tr ',' '\n' | grep -v '^root$' | head -n 1)}
 : ${cheip_user:=$(getent group wheel | cut -d: -f4 | cut -d, -f1)}
+# its memory stays in RAM (mlockall), which a normal user may not ask for
+rc_ulimit="-l unlimited"
 
 supervisor=supervise-daemon
 command="/usr/libexec/cheip/cheip-session"
@@ -18,6 +23,10 @@ depend() {
 	need localmount
 	after udev networkmanager
 }
+
+# Lumia 735 (msm8226/msm8926): its GPU, display pipe and charger need the
+# steps marked below; other phones skip them
+lumia() { grep -qaE 'qcom,msm8(2|9)26' /proc/device-tree/compatible 2>/dev/null; }
 
 start_pre() {
 	sysctl -q -p /etc/sysctl.d/90-cheip.conf 2>/dev/null || true
@@ -33,12 +42,26 @@ start_pre() {
 		fi
 		rm -f /var/lib/cheip/bootfix-rebooted
 	fi
+	if [ -n "$cheip_user" ] && [ "$cheip_user" != root ]; then
+		# what the interface kept in /root goes to the user's home, once
+		/usr/libexec/cheip/cheip-user-migrate "$cheip_user" >/dev/null 2>&1
+		uid=$(id -u "$cheip_user")
+		install -d -o "$cheip_user" -m 700 "/run/user/$uid"
+		chmod 666 /dev/tty1 2>/dev/null
+	fi
 	if [ -z "$cheip_user" ]; then
 		eerror "Nessun utente nel gruppo wheel: imposta cheip_user in /etc/conf.d/cheip-shell"
 		return 1
 	fi
 	# Schermo, tocco e tasti: la shell disegna direttamente su DRM e legge evdev
 	for g in video input audio tty; do addgroup "$cheip_user" "$g" >/dev/null 2>&1; done
+	# Brightness, screen power, the torch and the key lights are files only
+	# root may write: the interface is a normal user now and sets them itself
+	# (without this the brightness slider and the torch did nothing on phones
+	# whose kernel drives the screen)
+	for f in /sys/class/backlight/*/brightness /sys/class/backlight/*/bl_power /sys/class/leds/*/brightness; do
+		[ -e "$f" ] && chown "$cheip_user" "$f" 2>/dev/null
+	done
 	chmod 666 /dev/dri/card* /dev/input/event* /dev/tty0 /dev/tty1 2>/dev/null
 	# Il login testuale su tty1 non deve contendere lo schermo alla shell
 	if grep -q '^tty1::' /etc/inittab 2>/dev/null; then
@@ -56,6 +79,10 @@ start_pre() {
 	# phone uses. Allow 1 A from USB/wall and 1 A into the 2220 mAh battery (0.45 C)
 	# The PMIC goes back to its low default limit every time the cable is plugged
 	# in, so the limits are applied again every 10 s, not only at boot
+	# (these two loops once per boot: a restart of the service started a new
+	# copy of each every time, 09/12: three of each after two restarts)
+	if [ ! -e /run/cheip-loops-started ]; then
+	touch /run/cheip-loops-started
 	( sleep 8
 	  while :; do
 		for p in smbb-usbin smbb-dcin; do
@@ -89,8 +116,11 @@ start_pre() {
 			ip route 2>/dev/null | grep -q "^default" && timeout 20 busybox ntpd -n -q -p pool.ntp.org && date +%s > "$f"
 		fi
 		[ $((n % 30)) -eq 0 ] && [ "$(date +%Y)" -ge 2026 ] && date +%s > "$f"
-		n=$((n + 1)); sleep 10
+		# screen off: once a minute (the saved time is then up to half an
+		# hour old, fine for a phone that is asleep)
+		n=$((n + 1)); if [ -e /run/cheip-screen-off ]; then sleep 60; else sleep 10; fi
 	  done ) >/dev/null 2>&1 &
+	fi
 	# Fastest CPU clock available: the UI renders on the CPU. cpufreq-dt may load
 	# late, so try again in the background for a minute
 	( for i in 1 2 3 4 5 6; do
@@ -98,6 +128,10 @@ start_pre() {
 			# schedutil: full speed while drawing or loading, low clock when idle,
 			# so the charger is not eaten by four cores pinned at maximum
 			[ -w "$f" ] && { echo schedutil > "$f" 2>/dev/null || echo ondemand > "$f"; }
+		done
+		# lights and backlights of drivers that load late
+		for f in /sys/class/backlight/*/brightness /sys/class/backlight/*/bl_power /sys/class/leds/*/brightness; do
+			[ -e "$f" ] && chown "$cheip_user" "$f" 2>/dev/null
 		done
 		# Top speed from Settings > System > Performance, Battery Saver
 		# (cores and caps), screen-on floor: all in one place
@@ -127,7 +161,7 @@ start_pre() {
 	fi
 	# GPU (render only, the screen stays on simpledrm): once per boot, after the
 	# shell has had time to start
-	if [ ! -e /run/cheip-gpu-started ]; then
+	if lumia && [ ! -e /run/cheip-gpu-started ]; then
 		touch /run/cheip-gpu-started
 		( sleep 15; /usr/libexec/cheip/cheip-gpu ) >/dev/null 2>&1 &
 	fi
@@ -168,7 +202,11 @@ start_pre() {
 		  for d in $(awk '/zram/ {print $1}' /proc/swaps); do [ "$d" = /dev/zram0 ] || swapoff "$d"; done
 		  modprobe zram num_devices=1
 		  # zram0 set up by someone else at another size: ours instead
-		  ZW=$(cat /var/lib/cheip/zram 2>/dev/null); ZW=${ZW:-1024}
+		  # never chosen in Settings: half of this device's memory, 1 GB at
+		  # least and 4 GB at most (1 GB on the Lumia, 3 GB on a 6 GB phone)
+		  ZDEF=$(awk '/MemTotal/ {m = int(($2 / 1024 + 1023) / 1024) * 512; if (m < 1024) m = 1024; if (m > 4096) m = 4096; print m}' /proc/meminfo 2>/dev/null)
+		  ZDEF=${ZDEF:-1024}
+		  ZW=$(cat /var/lib/cheip/zram 2>/dev/null); ZW=${ZW:-$ZDEF}
 		  if grep -q zram0 /proc/swaps && [ "$(cat /sys/block/zram0/disksize 2>/dev/null)" != "$((ZW * 1048576))" ]; then
 			swapoff /dev/zram0 && echo 1 > /sys/block/zram0/reset
 		  fi
@@ -177,7 +215,7 @@ start_pre() {
 			# with zstd while Android started)
 			for a in lz4 lzo-rle zstd lzo; do echo $a > /sys/block/zram0/comp_algorithm 2>/dev/null && break; done
 			# size chosen in Settings > System > RAM swap (MB, 0 = off)
-			ZMB=$(cat /var/lib/cheip/zram 2>/dev/null); ZMB=${ZMB:-1024}
+			ZMB=$(cat /var/lib/cheip/zram 2>/dev/null); ZMB=${ZMB:-$ZDEF}
 			[ "$ZMB" -gt 0 ] 2>/dev/null || ZMB=0
 			[ "$ZMB" -gt 0 ] && echo "${ZMB}M" > /sys/block/zram0/disksize
 			[ "$ZMB" -gt 0 ] && mkswap /dev/zram0 && swapon -p 100 /dev/zram0
@@ -222,7 +260,10 @@ start_pre() {
 	fi
 	# GPU interface (after the GPU-to-screen test passed once): driver loaded
 	# before the shell, and the shell may write the display pipe registers
-	if [ ! -e /var/lib/cheip/gpu-ui-off ]; then
+	if ! lumia; then
+		# the kernel drives the panel: render node for the shell, no /dev/mem
+		chmod 666 /dev/dri/renderD* 2>/dev/null
+	elif [ ! -e /var/lib/cheip/gpu-ui-off ]; then
 		modprobe msm 2>/dev/null
 		for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
 			[ -e /dev/dri/renderD128 ] && break

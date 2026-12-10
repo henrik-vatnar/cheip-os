@@ -1,0 +1,13 @@
+[Unit]
+Description=Load firmware from the phone's own partitions
+DefaultDependencies=no
+After=systemd-udev-settle.service local-fs.target
+Before=rmtfs.service tqftpserv.service NetworkManager.service bluetooth.service sysinit.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/lg-mh2lm-firmware start
+
+[Install]
+WantedBy=sysinit.target

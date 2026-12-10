@@ -1,0 +1,162 @@
+#!/bin/sh
+# Poco F1 wrapper for cheip-helper: prevents Lumia /boot/DTB touches,
+# avoids capping SDM845 CPUs to Lumia clocks, and uses systemd power management.
+set -eu
+
+case "${1:-}" in
+	power)
+		case "${2:-}" in
+			off) exec systemctl poweroff ;;
+			reboot) exec systemctl reboot ;;
+			*) echo "usage: power off|reboot" >&2; exit 2 ;;
+		esac
+		;;
+	update)
+		echo "Use postmarketOS apk upgrade on xiaomi-beryllium (Lumia OTA skipped)"
+		exit 0
+		;;
+	deepsleep|gpu-overclock|windows|zram|browser|saver|i2cscan)
+		echo "Handled natively on xiaomi-beryllium: $1"
+		exit 0
+		;;
+	cpu-apply)
+		mkdir -p /var/lib/cheip
+		exit 0
+		;;
+	ui)
+		case "${2:-}" in
+			on) rm -f /run/cheip-screen-off ;;
+			off) touch /run/cheip-screen-off ;;
+			*) echo "usage: ui on|off" >&2; exit 2 ;;
+		esac
+		exit 0
+		;;
+	modem-enable)
+		nmcli radio wwan on >/dev/null 2>&1 || true
+		mmcli -m any -e >/dev/null 2>&1 || true
+		exit 0
+		;;
+	wifi-connect)
+		IFS= read -r SSID || exit 2
+		IFS= read -r UUID || exit 2
+		IFS= read -r BYTES || exit 2
+		IFS= read -r PSK || exit 2
+		[ -n "$SSID" ] && [ -n "$UUID" ] && [ -n "$BYTES" ] || exit 2
+		nmcli connection delete id "$SSID" >/dev/null 2>&1 || true
+		FILE="/etc/NetworkManager/system-connections/cheip-${UUID}.nmconnection"
+		umask 0177
+		{
+			printf '[connection]\nid=%s\nuuid=%s\ntype=wifi\nautoconnect=true\n\n' "$(printf '%s' "$SSID" | tr '\r\n' '  ')" "$UUID"
+			printf '[wifi]\nmode=infrastructure\nssid=%s\n\n' "$BYTES"
+			printf '[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n' "$PSK"
+			printf '[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n'
+		} > "$FILE"
+		chmod 600 "$FILE"
+		nmcli connection load "$FILE" >/dev/null 2>&1 || true
+		if ERR=$(nmcli --wait 40 connection up uuid "$UUID" 2>&1); then
+			exit 0
+		fi
+		nmcli connection delete uuid "$UUID" >/dev/null 2>&1 || true
+		rm -f "$FILE"
+		printf '%s\n' "$ERR" >&2
+		exit 1
+		;;
+	switch-sim)
+		case "${2:-}" in
+			1|2)
+				nmcli radio wwan on >/dev/null 2>&1 || true
+				if [ -x /usr/local/bin/switch-sim ]; then
+					/usr/local/bin/switch-sim "${2}" || true
+				else
+					systemctl stop ModemManager >/dev/null 2>&1 || true
+					qmicli --silent -pd qrtr://0 --uim-switch-slot="${2}" >/dev/null 2>&1 || true
+					qmicli --silent -pd qrtr://0 --uim-sim-power-on=1 >/dev/null 2>&1 || true
+					sleep 2
+					mkdir -p /etc/default
+					echo "ACTIVE_SLOT=${2}" > /etc/default/sim-slot
+					systemctl start ModemManager >/dev/null 2>&1 || true
+				fi
+				mmcli -m any -e >/dev/null 2>&1 || true
+				sleep 2
+				if [ "${2}" = "1" ]; then
+					nmcli connection up Teletalk >/dev/null 2>&1 || nmcli connection up "Mobile data" >/dev/null 2>&1 || true
+				else
+					nmcli connection up Grameenphone >/dev/null 2>&1 || nmcli connection up "Mobile data" >/dev/null 2>&1 || true
+				fi
+				exit 0
+				;;
+			*) echo "usage: switch-sim 1|2" >&2; exit 2 ;;
+		esac
+		;;
+	android)
+		case "${2:-}" in
+			start)
+				C=/var/lib/waydroid/waydroid.cfg
+				if [ -f "$C" ] && ! grep -q '^persist.waydroid.multi_windows' "$C"; then
+					grep -q '^\[properties\]' "$C" || printf '\n[properties]\n' >> "$C"
+					sed -i '/^\[properties\]/a persist.waydroid.multi_windows = true' "$C"
+					waydroid upgrade --offline >/dev/null 2>&1 || true
+				fi
+				exec systemctl start waydroid-container.service
+				;;
+			stop)
+				exec systemctl stop waydroid-container.service
+				;;
+			setup)
+				P=/run/cheip-android-setup
+				if [ -s "$P.pid" ] && kill -0 "$(cat "$P.pid")" 2>/dev/null; then exit 0; fi
+				(
+					: > "$P.log"
+					I=/var/lib/waydroid/images; C=/var/lib/waydroid/cache_http
+					mkdir -p "$I" "$C"
+					rc=0
+					for kind in system vendor; do
+						case "$kind" in
+							system) J=https://ota.waydro.id/system/lineage/waydroid_arm64/VANILLA.json ;;
+							vendor) J=https://ota.waydro.id/vendor/waydroid_arm64/MAINLINE.json ;;
+						esac
+						[ -s "$I/$kind.img" ] && [ -e "$C/$kind.done" ] && continue
+						set -- $(wget -qO- "$J" | python3 -c 'import json,sys; r=json.load(sys.stdin)["response"][-1]; print(r["url"], r["id"])' 2>/dev/null)
+						U=${1:-}; H=${2:-}; F=$C/$kind.zip
+						[ -n "$U" ] || { echo "no OTA info for $kind" >> "$P.log"; rc=1; break; }
+						T=$(wget --spider -S "$U" 2>&1 | sed -n 's/.*Content-Length: *\([0-9]*\).*/\1/p' | tail -n 1)
+						ok=0
+						for t in 1 2 3 4 5 6 7 8 9 10; do
+							wget -q -c -T 30 -O "$F" "$U" &
+							w=$!
+							while kill -0 "$w" 2>/dev/null; do
+								n=$(stat -c %s "$F" 2>/dev/null || echo 0)
+								echo "[Downloading] $kind $((n / 1048576)) MB/$(( ${T:-0} / 1048576 )) MB" >> "$P.log"
+								sleep 3
+							done
+							[ "$(sha256sum "$F" | cut -d' ' -f1)" = "$H" ] && { ok=1; break; }
+							sleep 5
+						done
+						[ "$ok" = 1 ] || { echo "$kind download failed" >> "$P.log"; rc=1; break; }
+						echo "Unpacking $kind" >> "$P.log"
+						( cd "$I" && unzip -o "$F" >> "$P.log" 2>&1 ) && rm -f "$F" && touch "$C/$kind.done" || { rc=1; break; }
+					done
+					if [ "$rc" = 0 ]; then
+						waydroid init -f -i "$I" >> "$P.log" 2>&1 || rc=$?
+					fi
+					if [ "$rc" = 0 ]; then
+						CFG=/var/lib/waydroid/waydroid.cfg
+						grep -q '^\[properties\]' "$CFG" || printf '\n[properties]\n' >> "$CFG"
+						grep -q multi_windows "$CFG" || sed -i '/^\[properties\]/a persist.waydroid.multi_windows = true' "$CFG"
+						grep -q '^ro.hardware.egl' "$CFG" || sed -i '/^\[properties\]/a ro.hardware.gralloc = gbm\nro.hardware.egl = mesa' "$CFG"
+						waydroid upgrade --offline >> "$P.log" 2>&1 || true
+					fi
+					echo "cheip-exit $rc" >> "$P.log"
+				) >/dev/null 2>&1 &
+				echo $! > "$P.pid"
+				exit 0
+				;;
+			*)
+				exec /usr/libexec/cheip/cheip-helper-core "$@"
+				;;
+		esac
+		;;
+	*)
+		exec /usr/libexec/cheip/cheip-helper-core "$@"
+		;;
+esac

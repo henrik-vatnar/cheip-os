@@ -1,0 +1,3 @@
+# Address of this build's own update channel, ending in /cheip-os/ota.
+# Empty: no over-the-air updates. A build that publishes its own signed
+# channel (docs/OTA.md, "Unofficial builds") adds the https:// line here.

@@ -1,0 +1,12 @@
+[Unit]
+Description=Stop charging at the battery limit (/etc/charge-limit.conf)
+After=xiaomi-sky-adsp.service
+
+[Service]
+ExecStart=/usr/libexec/xiaomi-sky-charge-limit
+# never leave charging switched off when the limiter is not running
+ExecStopPost=-/bin/sh -c 'echo auto > /sys/class/power_supply/qcom-battmgr-bat/charge_behaviour'
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

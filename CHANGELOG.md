@@ -2,6 +2,48 @@
 
 Short notes for people, shown on the phone before an update. Technical details live in the git history.
 
+## 0.6.35
+- Maps, the official map of Cheip OS: the map of OpenStreetMap drawn on the phone, places and addresses, kinds of places one tap away, the way by car, on foot or by bike, guidance turn by turn with a voice, sideways too. In the Store, to add, updated on its own
+- Novagram calls: call the person of a chat, calls coming in ring over everything, end-to-end encrypted with Telegram's own call engine
+- GPS also without a SIM, and the position from the Wi-Fi around when the GPS has no fix yet (Maps, Weather)
+- Lock screen: the PIN opens at its last digit, no OK key
+- Show frame rate (Developer options) shows the frames per second again
+- Novagram and Maps laid out for a turned phone and tablets
+- Lumia 735: the modem starts. Its firmware, locked by Windows Phone, is unlocked on the phone itself and the modem comes up with its IMEI. Calls, texts and mobile data still to be tried with a SIM
+- A SIM put in while the phone is on is found within a minute (its PIN screen comes up), and after the PIN the phone joins the network by itself
+- Detox: Phone and Messages always on its screen, no longer in the list to choose from; all its apps the same size
+- Lock screen: the PIN pad and the pattern in the middle of the screen
+- Browser: a video in full screen hides the address bar and the status bar; YouTube videos start sooner
+- Every ported device gets this update, each with its own packages: the shell and the apps are the same for all, the kernel and the fixes of a device come from its own folder. 64-bit phones get their own build
+- Novagram, a Telegram client made for Cheip OS: sign in, chats, groups and channels, messages, photos, sending, notifications, the system's colours and fonts. In the Store, to add. First version
+- Novagram: voice messages, recorded holding the microphone (slide left to throw away, up to keep recording hands free) and played with their waveform; photos and files sent from the phone's folders; a long press chooses messages to reply to, copy, forward or delete; bots' buttons and keyboards; a new chat with your Telegram contacts or anyone's @name; files saved to Downloads; pictures on the whole screen; Share from other apps asks which chat. In the phone's language. Telegram calls are announced, answering them in Novagram comes later
+- Mail 1.1: search in a folder, stars, move to a folder, Cc and Bcc, a draft is kept when you close, a notification for new mail if you turn it on in the app's settings, clearer words when something goes wrong
+- App updates on their own: a new version of one app shows in the Store with its own Update button and progress
+- Tablets: Settings says tablet where it said phone, Wallpaper & home shows the real sideways home, and Home grid has its own choice of columns
+- Display size in Settings, Display & touch: small, default or large
+- Gestures with the screen turned sideways work from the bar: a finger on the very edge of the glass was not felt at all
+- Sheets show all of their content: the app list of Detox scrolls to its end with Done in reach, Install is there for an APK opened in Files, the file and widget pickers keep their buttons
+- Browser: a tap on a file the page cannot show (an APK, a zip) downloads it, with its progress in the notification shade
+- Browser on tablets: tabs on top, a toolbar with back, forward, reload and the address, and the pages sites make for computers
+- Browser, YouTube: one helper per video at low priority (two used to start and take a third of the memory)
+- Files: an APK of an app you already have says Update
+- About: the device name can be changed; Bluetooth and the network show it
+- Folders open smoothly with Android apps inside
+- Camera, the look of Camera Lite: flash, self-timer (3 or 10 seconds), 4:3 or 16:9 and a grid on top, every lens as a pill over the picture, Photo and Video under it, a round thumbnail of the last shot. On phones whose camera Linux can drive
+- Settings, Notifications: a switch for every app under Do Not Disturb (Store, Browser, Files, System and updates and the rest)
+- Camera on its side: the chips in a column on the left, the picture over the whole height; a level line as an option
+- RAM swap follows the device: the slider goes up to its own memory (6 GB on a 6 GB phone, 1 GB on the Lumia), and a new install starts at half of it
+- Sound on the Lumia 735: videos in the browser play (the sound card refused the player's format, so they never started), and two sounds can play at once
+- Saved passwords are encrypted: the mail password lives in a vault whose key only your PIN or pattern opens, at the first unlock after a restart. The PIN itself is no longer kept as a quick hash. With no screen lock they are encrypted too, but without a secret of yours behind them: Settings, Security says which of the two you have
+- Linux apps from the Store cannot read the data of Cheip OS' own apps (preferences, mail, the Telegram session, the browser's cookies), and no program can read the interface's memory
+- The Telegram session of Novagram is sealed with the same key as the passwords
+- The browser is kept out of the mail, the Telegram session and the preferences too
+- Every Linux app from the Store has a home of its own: its settings, logins and caches are its alone, no other app sees them. Documents, Downloads, Pictures, Music and Videos stay shared. Apps installed before start fresh (sign in again)
+- Permissions for every app, in Settings > Apps > the app: camera, microphone, network and notifications with a switch each. Cheip OS' own apps obey them, Linux apps from the Store are held to them by their sandbox (camera and microphone start off), Android apps show what they ask for and are switched in Android itself
+- Running as the phone's normal user, completed: joining and forgetting Wi-Fi networks, auto-rotate and automatic brightness on phones that use the sensor service, Ready at start for Android
+- Settings on every phone: the overclock line shows that phone's own top speed, deep sleep shows what the processor really does
+- New options in the gear of Mail, Clock (snooze length), Notes (sort by) and Calendar (reminder for new events)
+
 ## 0.6.34
 - New Mail app: inbox and folders, reading with attachments, reply, reply all, forward, write. Gmail (with an app password), iCloud, Yahoo, Libero, Virgilio, Aruba, Tiscali and any IMAP mailbox. It talks only to your mail server and only while it is open
 - Browser, YouTube: home and search are a light page of their own (results in about 2 seconds), and videos start in under a second. YouTube had started refusing most videos to the player Cheip OS used, so the browser waited for the slow fallback and stayed on "Opening the video". If a video really cannot play, a page says so with a Try again button

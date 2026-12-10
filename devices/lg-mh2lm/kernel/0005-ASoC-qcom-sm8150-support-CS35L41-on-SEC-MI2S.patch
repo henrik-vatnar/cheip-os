@@ -1,0 +1,97 @@
+From: Cheip OS <noreply@cheipstudio.org>
+Subject: [PATCH] ASoC: qcom: sm8150: support CS35L41 amplifiers on SEC MI2S
+
+The LG G8X has two CS35L41 amplifiers on the secondary MI2S port, with
+the SoC as bit and frame clock provider. Set the port's bit clock and
+I2S format, run the amplifiers' PLL from the bit clock and put the first
+on the left slot and the second on the right.
+---
+diff --git a/sound/soc/qcom/sm8150.c b/sound/soc/qcom/sm8150.c
+index 3f1ca7c..883d9d8 100644
+--- a/sound/soc/qcom/sm8150.c
++++ b/sound/soc/qcom/sm8150.c
+@@ -44,6 +44,40 @@ static const struct {
+ 	{.rx = {7}}, /* TL */
+ };
+ 
++/* I2S slot of each CS35L41 on SEC MI2S: left speaker, right earpiece */
++static const unsigned int cs35l41_i2s_rx_slot[] = { 0, 1 };
++#define SEC_MI2S_BCLK_RATE	3072000	/* 48 kHz, 2 x 32-bit slots */
++
++static int sm8150_sec_mi2s_hw_params(struct snd_pcm_substream *substream,
++				     struct snd_pcm_hw_params *params)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct snd_soc_dai *codec_dai;
++	unsigned int slot;
++	int ret, j;
++
++	for_each_rtd_codec_dais(rtd, j, codec_dai) {
++		ret = snd_soc_dai_set_sysclk(codec_dai, 0, SEC_MI2S_BCLK_RATE,
++					     SND_SOC_CLOCK_IN);
++		if (ret < 0)
++			return ret;
++
++		/* the amps run their PLL from the bit clock */
++		ret = snd_soc_component_set_sysclk(codec_dai->component, 0, 0,
++						   SEC_MI2S_BCLK_RATE,
++						   SND_SOC_CLOCK_IN);
++		if (ret < 0)
++			return ret;
++
++		slot = cs35l41_i2s_rx_slot[j % ARRAY_SIZE(cs35l41_i2s_rx_slot)];
++		ret = snd_soc_dai_set_channel_map(codec_dai, 0, NULL, 1, &slot);
++		if (ret < 0 && ret != -ENOTSUPP)
++			return ret;
++	}
++
++	return 0;
++}
++
+ static int sm8150_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
+ 				     struct snd_pcm_hw_params *params)
+ {
+@@ -202,6 +236,9 @@ static int sm8150_snd_hw_params(struct snd_pcm_substream *substream,
+ 	switch (cpu_dai->id) {
+ 	case QUATERNARY_MI2S_RX:
+ 		break;
++	case SECONDARY_MI2S_RX:
++		ret = sm8150_sec_mi2s_hw_params(substream, params);
++		break;
+ 	case QUATERNARY_TDM_RX_0:
+ 	case QUATERNARY_TDM_TX_0:
+ 		ret = sm8150_tdm_snd_hw_params(substream, params);
+@@ -321,6 +358,21 @@ static int sm8150_snd_startup(struct snd_pcm_substream *substream)
+ 		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
+ 		break;
+ 
++	case SECONDARY_MI2S_RX: {
++		struct snd_soc_dai *dai;
++		int i;
++
++		snd_soc_dai_set_sysclk(cpu_dai,
++			Q6AFE_LPASS_CLK_ID_SEC_MI2S_IBIT,
++			SEC_MI2S_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
++		snd_soc_dai_set_fmt(cpu_dai, SND_SOC_DAIFMT_BP_FP);
++		for_each_rtd_codec_dais(rtd, i, dai)
++			snd_soc_dai_set_fmt(dai, SND_SOC_DAIFMT_BC_FC |
++					    SND_SOC_DAIFMT_NB_NF |
++					    SND_SOC_DAIFMT_I2S);
++		break;
++	}
++
+ 	case QUATERNARY_TDM_RX_0:
+ 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_DSP_A;
+ 		if (++(data->quat_tdm_clk_count) == 1) {
+@@ -356,6 +408,11 @@ static void sm8150_snd_shutdown(struct snd_pcm_substream *substream)
+ 				0, SNDRV_PCM_STREAM_PLAYBACK);
+ 		}
+ 		break;
++	case SECONDARY_MI2S_RX:
++		snd_soc_dai_set_sysclk(cpu_dai,
++			Q6AFE_LPASS_CLK_ID_SEC_MI2S_IBIT,
++			0, SNDRV_PCM_STREAM_PLAYBACK);
++		break;
+ 	case SLIMBUS_0_RX...SLIMBUS_6_TX:
+ 	case QUATERNARY_MI2S_RX:
+ 		break;

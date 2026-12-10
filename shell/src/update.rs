@@ -18,6 +18,11 @@ pub struct Manifest {
     /// Versions and notes of the Cheip apps in this release (apps.json)
     #[serde(default)]
     pub apps: serde_json::Value,
+    /// "apps": this release only brings new versions of Cheip apps. The
+    /// phone shows them one by one in the Store (no "System update"), and
+    /// after installing only the interface starts again, not the phone
+    #[serde(default)]
+    pub kind: String,
 }
 
 #[derive(Deserialize)]

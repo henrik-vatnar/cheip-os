@@ -9,6 +9,13 @@ pub enum Key {
     PowerLong,
     /// Power and volume down together: a screenshot
     Screenshot,
+    /// Hardware Home key (KEY_HOME): back to the home screen
+    Home,
+    /// Hardware Back key (KEY_BACK): one step back, as the back gesture
+    Back,
+    /// Hardware Menu / recent apps key (KEY_MENU, KEY_APPSELECT): the app
+    /// switcher, as the recents button
+    Recents,
 }
 
 /// Power held right now (the keys sit on two input devices: the combo for a
@@ -41,10 +48,10 @@ pub fn touch_activity() {
 
 #[cfg(feature = "native")]
 pub fn listen<F: Fn(Key) + Send + Sync + Clone + 'static>(on_key: F) {
-    use crate::evdev_lite::{enumerate, EV_KEY, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP};
+    use crate::evdev_lite::{enumerate, EV_KEY, KEY_APPSELECT, KEY_BACK, KEY_HOME, KEY_MENU, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP};
     touch_activity();
     for mut dev in enumerate() {
-        if !(dev.has_key(KEY_VOLUMEUP) || dev.has_key(KEY_VOLUMEDOWN) || dev.has_key(KEY_POWER)) {
+        if !(dev.has_key(KEY_VOLUMEUP) || dev.has_key(KEY_VOLUMEDOWN) || dev.has_key(KEY_POWER) || dev.has_key(KEY_HOME) || dev.has_key(KEY_BACK) || dev.has_key(KEY_MENU) || dev.has_key(KEY_APPSELECT)) {
             // Touchscreen and the rest: only note that the user is there
             let _ = std::thread::Builder::new().name("touch-watch".into()).spawn(move || loop {
                 if dev.read_events().is_err() {
@@ -116,6 +123,9 @@ pub fn listen<F: Fn(Key) + Send + Sync + Clone + 'static>(on_key: F) {
                 match ev.code {
                     KEY_VOLUMEUP => on_key(Key::VolumeUp),
                     KEY_VOLUMEDOWN => on_key(Key::VolumeDown),
+                    KEY_HOME if ev.value == 1 => on_key(Key::Home),
+                    KEY_BACK if ev.value == 1 => on_key(Key::Back),
+                    KEY_MENU | KEY_APPSELECT if ev.value == 1 => on_key(Key::Recents),
                     _ => {}
                 }
             }

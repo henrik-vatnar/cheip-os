@@ -1,0 +1,6 @@
+# ModemManager refuses a QMI modem without a network port, and Linux has no
+# data driver for this chip (IPA 2.6L). The nitrogen-modem service makes an
+# empty "dummy" interface; these tags make ModemManager count it as the
+# modem's port, next to the QMI one it finds over QRTR (uid "qcom-soc").
+# It carries no data: mobile data does not work.
+ACTION!="remove", SUBSYSTEM=="net", KERNEL=="mmstub0", ENV{ID_MM_QCOM_SOC}="1", ENV{ID_MM_PHYSDEV_UID}="qcom-soc", ENV{ID_MM_CANDIDATE}="1", ENV{NM_UNMANAGED}="1"

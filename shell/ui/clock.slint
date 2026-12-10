@@ -27,7 +27,7 @@ component AlarmCard inherits Rectangle {
     TouchArea { clicked => { root.open = !root.open; } }
     Text {
         x: 22px; y: 12px;
-        text: root.alarm.label != "" ? root.alarm.label : "Alarm";
+        text: root.alarm.label != "" ? root.alarm.label : @tr("Alarm");
         color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px;
     }
     Text {
@@ -49,7 +49,7 @@ component AlarmCard inherits Rectangle {
     // Giorni e cancella
     HorizontalLayout {
         x: 14px; y: 136px; width: parent.width - 28px; height: 40px; spacing: 4px;
-        for d[i] in ["M", "T", "W", "T", "F", "S", "S"]: Rectangle {
+        for d[i] in [@tr("Monday" => "M"), @tr("Tuesday" => "T"), @tr("Wednesday" => "W"), @tr("Thursday" => "T"), @tr("Friday" => "F"), @tr("Saturday" => "S"), @tr("Sunday" => "S")]: Rectangle {
             property <bool> sel: mod(floor(root.alarm.mask / pow(2, i)), 2) == 1;
             width: 34px; height: 34px; border-radius: 17px;
             background: sel ? Theme.primary : Theme.container-highest;
@@ -78,7 +78,7 @@ export component TimePicker inherits Rectangle {
     property <length> dial: root.land ? min(root.height - 32px, 260px, root.width - 260px) : min(root.width - 48px, 260px);
     property <length> left-w: root.land ? root.width - root.dial - 32px : root.width;
     Text {
-        x: 24px; y: 20px; text: "Select time"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; font-weight: 600;
+        x: 24px; y: 20px; text: @tr("Select time"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; font-weight: 600;
     }
     HorizontalLayout {
         x: 0; width: root.left-w;
@@ -162,8 +162,8 @@ export component TimePicker inherits Rectangle {
     if root.show-buttons: HorizontalLayout {
         x: 0; width: root.left-w;
         y: root.height - 60px; height: 40px; padding-right: 16px; spacing: 8px; alignment: end;
-        PillButton { label: "Cancel"; clicked => { root.cancel(); } }
-        PillButton { label: "OK"; solid: true; clicked => { root.done(); } }
+        PillButton { label: @tr("Cancel"); clicked => { root.cancel(); } }
+        PillButton { label: @tr("OK"); solid: true; clicked => { root.done(); } }
     }
 }
 
@@ -176,7 +176,7 @@ component AlarmsTab inherits Rectangle {
             // landscape: the add button has its own column on the right
             padding-left: 12px; padding-right: root.width > root.height ? 112px : 12px; spacing: 8px; alignment: start;
             if Clock.alarms.length == 0: Text {
-                height: 200px; text: "No alarms"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px;
+                height: 200px; text: @tr("No alarms"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px;
                 horizontal-alignment: center; vertical-alignment: center;
             }
             for a in Clock.alarms: AlarmCard { alarm: a; }
@@ -292,7 +292,7 @@ component ClockTab inherits Rectangle {
                 HorizontalLayout {
                     alignment: center; spacing: 8px;
                     Icon { d: Icons.plus; size: 22px; tint: Theme.primary; y: 17px; }
-                    Text { text: "Add a city"; color: Theme.primary; font-family: Theme.body; font-size: 16px; font-weight: 600; vertical-alignment: center; }
+                    Text { text: @tr("Add a city"); color: Theme.primary; font-family: Theme.body; font-size: 16px; font-weight: 600; vertical-alignment: center; }
                 }
                 ad := TouchArea { clicked => { Clock.city-add(); } }
             }
@@ -445,12 +445,12 @@ export component CityPicker inherits Rectangle {
     RoundButton { x: 12px; y: 36px; icon: Icons.back; clicked => { Clock.city-picking = false; } }
     Text {
         x: 68px; y: 36px; height: 48px; vertical-alignment: center;
-        text: Clock.city-mode >= 1 ? "Time zone" : "Add a city";
+        text: Clock.city-mode >= 1 ? @tr("Time zone") : @tr("Add a city");
         color: Theme.on-surface; font-family: Theme.display; font-size: 24px; font-weight: 500;
     }
     q := Field {
         x: 16px; y: 96px; width: parent.width - 32px;
-        placeholder: Clock.city-mode >= 1 ? "Search a city or a zone" : "Search cities";
+        placeholder: Clock.city-mode >= 1 ? @tr("Search a city or a zone") : @tr("Search cities");
         changed text => { Clock.city-search(self.text); }
     }
     Flickable {
@@ -472,7 +472,7 @@ export component CityPicker inherits Rectangle {
                 ca := TouchArea { clicked => { Clock.city-choose(c.city); } }
             }
             if Clock.city-options.length == 0: Text {
-                height: 120px; text: "No city with that name"; color: Theme.on-surface-variant;
+                height: 120px; text: @tr("No city with that name"); color: Theme.on-surface-variant;
                 font-family: Theme.body; font-size: 15px; horizontal-alignment: center; vertical-alignment: center;
             }
         }
@@ -488,7 +488,7 @@ export component ClockApp inherits Rectangle {
     StatusBar { y: 0; width: parent.width; }
     Text {
         x: 24px + root.cx; y: root.land ? 30px : 40px;
-        text: Clock.tab == 0 ? "Alarm" : Clock.tab == 1 ? "Clock" : Clock.tab == 2 ? "Timer" : "Stopwatch";
+        text: Clock.tab == 0 ? @tr("Alarm") : Clock.tab == 1 ? @tr("Clock") : Clock.tab == 2 ? @tr("Timer") : @tr("Stopwatch");
         color: Theme.on-surface; font-family: Theme.display; font-size: root.land ? 24px : 30px; font-weight: 500;
     }
     AppGear { x: parent.width - 60px; y: root.land ? 26px : 38px; app: "clock"; }
@@ -512,10 +512,10 @@ export component ClockApp inherits Rectangle {
         width: root.land ? 88px : parent.width;
         selected <=> Clock.tab;
         items: [
-            { label: "Alarm", icon: Icons.alarm, icon-f: Icons.alarm-f },
-            { label: "Clock", icon: Icons.clock, icon-f: Icons.clock-f },
-            { label: "Timer", icon: Icons.hourglass, icon-f: Icons.hourglass-f },
-            { label: "Stopwatch", icon: Icons.timer, icon-f: Icons.timer-f },
+            { label: @tr("Alarm"), icon: Icons.alarm, icon-f: Icons.alarm-f },
+            { label: @tr("Clock"), icon: Icons.clock, icon-f: Icons.clock-f },
+            { label: @tr("Timer"), icon: Icons.hourglass, icon-f: Icons.hourglass-f },
+            { label: @tr("Stopwatch"), icon: Icons.timer, icon-f: Icons.timer-f },
         ];
     }
 }
@@ -549,12 +549,12 @@ export component AlarmOverlay inherits Rectangle {
         x: root.rx + (root.rw - root.stop-d) / 2; y: root.stop-cy - root.stop-d / 2; width: root.stop-d; height: root.stop-d;
         border-radius: st.pressed ? 44px : root.stop-d / 2; background: Theme.primary;
         animate border-radius { duration: 320ms; easing: spring(0.3); }
-        Text { text: "Stop"; color: Theme.on-primary; font-family: Theme.display; font-size: 30px; font-weight: 500; }
+        Text { text: @tr("Stop"); color: Theme.on-primary; font-family: Theme.display; font-size: 30px; font-weight: 500; }
         st := TouchArea { clicked => { Clock.ring-stop(); } }
     }
     PillButton {
         x: root.rx + (root.rw - self.width) / 2; y: root.land ? root.height - 82px : root.height - 110px; height: 56px; pad: 32px;
-        label: Clock.ring-kind == "timer" ? "+1:00" : "Snooze"; icon: Clock.ring-kind == "timer" ? Icons.plus : Icons.snooze; active: true;
+        label: Clock.ring-kind == "timer" ? "+1:00" : @tr("Snooze"); icon: Clock.ring-kind == "timer" ? Icons.plus : Icons.snooze; active: true;
         clicked => { Clock.ring-snooze(); }
     }
 }

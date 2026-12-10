@@ -1,0 +1,9 @@
+[Unit]
+Description=Hold Volume Up 3 s to reboot into crDroid
+
+[Service]
+ExecStart=/usr/libexec/xiaomi-sky-hotkey
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

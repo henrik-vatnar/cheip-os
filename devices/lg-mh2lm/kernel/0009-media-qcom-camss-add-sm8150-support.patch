@@ -1,0 +1,419 @@
+From: Cheip OS <noreply@cheipstudio.org>
+Subject: [PATCH] media: qcom: camss: add sm8150 support
+
+SM8150 has the Titan 175 camera subsystem: four CSIPHYs (3-phase v1.1),
+CSID and VFE pairs 0 and 1 with their own power domains, and two lite
+pairs in the top domain. The blocks are the SDM845 generation (CSID
+gen2, VFE 170), so the SDM845 code paths serve it, with SM8150's clocks
+(core_ahb in place of soc_ahb) and rates from the vendor device tree.
+
+The CSIPHY is v1.1, whose lane settings are the SC8280XP ones.
+
+The camera NoC clock gets a rate too: left at XO it caps what the write
+masters can put out, and a 12 MP stream on four lanes overflows the RDI
+input and stalls its write master for good.
+---
+diff --git a/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c b/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c
+index 415483274..0da97ea14 100644
+--- a/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c
++++ b/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c
+@@ -1012,6 +1012,7 @@ static bool csiphy_is_gen2(u32 version)
+ 	case CAMSS_2290:
+ 	case CAMSS_6150:
+ 	case CAMSS_7280:
++	case CAMSS_8150:
+ 	case CAMSS_8250:
+ 	case CAMSS_8280XP:
+ 	case CAMSS_8300:
+@@ -1110,6 +1111,7 @@ static int csiphy_init(struct csiphy_device *csiphy)
+ 		regs->lane_regs = &lane_regs_sm8250[0];
+ 		regs->lane_array_size = ARRAY_SIZE(lane_regs_sm8250);
+ 		break;
++	case CAMSS_8150:
+ 	case CAMSS_8280XP:
+ 		regs->lane_regs = &lane_regs_sc8280xp[0];
+ 		regs->lane_array_size = ARRAY_SIZE(lane_regs_sc8280xp);
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe.c b/drivers/media/platform/qcom/camss/camss-vfe.c
+index 5baf0e3d4..6ac881e1e 100644
+--- a/drivers/media/platform/qcom/camss/camss-vfe.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe.c
+@@ -345,6 +345,7 @@ static u32 vfe_src_pad_code(struct vfe_line *line, u32 sink_code,
+ 	case CAMSS_6150:
+ 	case CAMSS_7280:
+ 	case CAMSS_8x96:
++	case CAMSS_8150:
+ 	case CAMSS_8250:
+ 	case CAMSS_8280XP:
+ 	case CAMSS_8300:
+@@ -2004,6 +2005,7 @@ static int vfe_bpl_align(struct vfe_device *vfe)
+ 	switch (vfe->camss->res->version) {
+ 	case CAMSS_6150:
+ 	case CAMSS_7280:
++	case CAMSS_8150:
+ 	case CAMSS_8250:
+ 	case CAMSS_8280XP:
+ 	case CAMSS_8300:
+diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
+index 00b87fd9a..7a6ce6972 100644
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -1703,6 +1703,321 @@ static const struct resources_icc icc_res_sm6150[] = {
+ 	},
+ };
+ 
++static const struct camss_subdev_resources csiphy_res_8150[] = {
++	/* CSIPHY0 */
++	{
++		.regulators = {},
++		.clock = { "camnoc_axi", "core_ahb", "slow_ahb_src",
++			   "cpas_ahb", "cphy_rx_src", "csiphy0",
++			   "csiphy0_timer_src", "csiphy0_timer" },
++		.clock_rate = { { 0 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 19200000, 300000000 } },
++		.reg = { "csiphy0" },
++		.interrupt = { "csiphy0" },
++		.csiphy = {
++			.id = 0,
++			.hw_ops = &csiphy_ops_3ph_1_0,
++			.formats = &csiphy_formats_sdm845
++		}
++	},
++	/* CSIPHY1 */
++	{
++		.regulators = {},
++		.clock = { "camnoc_axi", "core_ahb", "slow_ahb_src",
++			   "cpas_ahb", "cphy_rx_src", "csiphy1",
++			   "csiphy1_timer_src", "csiphy1_timer" },
++		.clock_rate = { { 0 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 19200000, 300000000 } },
++		.reg = { "csiphy1" },
++		.interrupt = { "csiphy1" },
++		.csiphy = {
++			.id = 1,
++			.hw_ops = &csiphy_ops_3ph_1_0,
++			.formats = &csiphy_formats_sdm845
++		}
++	},
++	/* CSIPHY2 */
++	{
++		.regulators = {},
++		.clock = { "camnoc_axi", "core_ahb", "slow_ahb_src",
++			   "cpas_ahb", "cphy_rx_src", "csiphy2",
++			   "csiphy2_timer_src", "csiphy2_timer" },
++		.clock_rate = { { 0 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 19200000, 300000000 } },
++		.reg = { "csiphy2" },
++		.interrupt = { "csiphy2" },
++		.csiphy = {
++			.id = 2,
++			.hw_ops = &csiphy_ops_3ph_1_0,
++			.formats = &csiphy_formats_sdm845
++		}
++	},
++	/* CSIPHY3 */
++	{
++		.regulators = {},
++		.clock = { "camnoc_axi", "core_ahb", "slow_ahb_src",
++			   "cpas_ahb", "cphy_rx_src", "csiphy3",
++			   "csiphy3_timer_src", "csiphy3_timer" },
++		.clock_rate = { { 0 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 0 },
++				{ 19200000, 300000000 } },
++		.reg = { "csiphy3" },
++		.interrupt = { "csiphy3" },
++		.csiphy = {
++			.id = 3,
++			.hw_ops = &csiphy_ops_3ph_1_0,
++			.formats = &csiphy_formats_sdm845
++		}
++	}
++};
++
++static const struct camss_subdev_resources csid_res_8150[] = {
++	/* CSID0 */
++	{
++		.regulators = {
++			{ .supply = "vdda-phy", .init_load_uA = 0 },
++			{ .supply = "vdda-pll", .init_load_uA = 0 }
++		},
++		.clock = { "cpas_ahb", "cphy_rx_src", "slow_ahb_src",
++			   "core_ahb", "vfe0", "vfe0_src",
++			   "vfe0_cphy_rx", "csi0",
++			   "csi0_src" },
++		.clock_rate = { { 0 },
++				{ 400000000 },
++				{ 80000000 },
++				{ 0 },
++				{ 400000000, 558000000, 637000000, 760000000 },
++				{ 400000000 },
++				{ 0 },
++				{ 400000000, 480000000, 600000000 },
++				{ 400000000 } },
++		.reg = { "csid0" },
++		.interrupt = { "csid0" },
++		.csid = {
++			.is_lite = false,
++			.hw_ops = &csid_ops_gen2,
++			.parent_dev_ops = &vfe_parent_dev_ops,
++			.formats = &csid_formats_gen2
++		}
++	},
++	/* CSID1 */
++	{
++		.regulators = {
++			{ .supply = "vdda-phy", .init_load_uA = 0 },
++			{ .supply = "vdda-pll", .init_load_uA = 0 }
++		},
++		.clock = { "cpas_ahb", "cphy_rx_src", "slow_ahb_src",
++			   "core_ahb", "vfe1", "vfe1_src",
++			   "vfe1_cphy_rx", "csi1",
++			   "csi1_src" },
++		.clock_rate = { { 0 },
++				{ 400000000 },
++				{ 80000000 },
++				{ 0 },
++				{ 400000000, 558000000, 637000000, 760000000 },
++				{ 400000000 },
++				{ 0 },
++				{ 400000000, 480000000, 600000000 },
++				{ 400000000 } },
++		.reg = { "csid1" },
++		.interrupt = { "csid1" },
++		.csid = {
++			.is_lite = false,
++			.hw_ops = &csid_ops_gen2,
++			.parent_dev_ops = &vfe_parent_dev_ops,
++			.formats = &csid_formats_gen2
++		}
++	},
++	/* CSID2 */
++	{
++		.regulators = {
++			{ .supply = "vdda-phy", .init_load_uA = 0 },
++			{ .supply = "vdda-pll", .init_load_uA = 0 }
++		},
++		.clock = { "cpas_ahb", "cphy_rx_src", "slow_ahb_src",
++			   "core_ahb", "vfe_lite0", "vfe_lite0_src",
++			   "vfe_lite0_cphy_rx", "csi2",
++			   "csi2_src" },
++		.clock_rate = { { 0 },
++				{ 400000000 },
++				{ 80000000 },
++				{ 0 },
++				{ 320000000, 400000000, 480000000, 600000000 },
++				{ 400000000 },
++				{ 0 },
++				{ 400000000, 480000000, 600000000 },
++				{ 400000000 } },
++		.reg = { "csid2" },
++		.interrupt = { "csid2" },
++		.csid = {
++			.is_lite = true,
++			.hw_ops = &csid_ops_gen2,
++			.parent_dev_ops = &vfe_parent_dev_ops,
++			.formats = &csid_formats_gen2
++		}
++	},
++	/* CSID3 */
++	{
++		.regulators = {
++			{ .supply = "vdda-phy", .init_load_uA = 0 },
++			{ .supply = "vdda-pll", .init_load_uA = 0 }
++		},
++		.clock = { "cpas_ahb", "cphy_rx_src", "slow_ahb_src",
++			   "core_ahb", "vfe_lite1", "vfe_lite1_src",
++			   "vfe_lite1_cphy_rx", "csi3",
++			   "csi3_src" },
++		.clock_rate = { { 0 },
++				{ 400000000 },
++				{ 80000000 },
++				{ 0 },
++				{ 320000000, 400000000, 480000000, 600000000 },
++				{ 400000000 },
++				{ 0 },
++				{ 400000000, 480000000, 600000000 },
++				{ 400000000 } },
++		.reg = { "csid3" },
++		.interrupt = { "csid3" },
++		.csid = {
++			.is_lite = true,
++			.hw_ops = &csid_ops_gen2,
++			.parent_dev_ops = &vfe_parent_dev_ops,
++			.formats = &csid_formats_gen2
++		}
++	}
++};
++
++static const struct camss_subdev_resources vfe_res_8150[] = {
++	/* VFE0 */
++	{
++		.regulators = {},
++		.clock = { "gcc_axi_hf", "camnoc_axi", "cpas_ahb", "slow_ahb_src",
++			   "core_ahb", "vfe0", "vfe0_axi", "vfe0_src",
++			   "csi0", "csi0_src" },
++		.clock_rate = { { 0 },
++				{ 400000000, 480000000 },
++				{ 0 },
++				{ 80000000 },
++				{ 0 },
++				{ 400000000, 558000000, 637000000, 760000000 },
++				{ 0 },
++				{ 400000000 },
++				{ 400000000, 480000000, 600000000 },
++				{ 400000000 } },
++		.reg = { "vfe0" },
++		.interrupt = { "vfe0" },
++		.vfe = {
++			.line_num = 4,
++			.is_lite = false,
++			.has_pd = true,
++			.pd_name = "ife0",
++			.hw_ops = &vfe_ops_170,
++			.formats_rdi = &vfe_formats_rdi_845,
++			.formats_pix = &vfe_formats_pix_845
++		}
++	},
++	/* VFE1 */
++	{
++		.regulators = {},
++		.clock = { "gcc_axi_hf", "camnoc_axi", "cpas_ahb", "slow_ahb_src",
++			   "core_ahb", "vfe1", "vfe1_axi", "vfe1_src",
++			   "csi1", "csi1_src" },
++		.clock_rate = { { 0 },
++				{ 400000000, 480000000 },
++				{ 0 },
++				{ 80000000 },
++				{ 0 },
++				{ 400000000, 558000000, 637000000, 760000000 },
++				{ 0 },
++				{ 400000000 },
++				{ 400000000, 480000000, 600000000 },
++				{ 400000000 } },
++		.reg = { "vfe1" },
++		.interrupt = { "vfe1" },
++		.vfe = {
++			.line_num = 4,
++			.is_lite = false,
++			.has_pd = true,
++			.pd_name = "ife1",
++			.hw_ops = &vfe_ops_170,
++			.formats_rdi = &vfe_formats_rdi_845,
++			.formats_pix = &vfe_formats_pix_845
++		}
++	},
++	/* VFE2 */
++	{
++		.regulators = {},
++		.clock = { "gcc_axi_hf", "camnoc_axi", "cpas_ahb", "slow_ahb_src",
++			   "core_ahb", "vfe_lite0", "vfe_lite0_src",
++			   "csi2", "csi2_src" },
++		.clock_rate = { { 0 },
++				{ 400000000, 480000000 },
++				{ 0 },
++				{ 80000000 },
++				{ 0 },
++				{ 320000000, 400000000, 480000000, 600000000 },
++				{ 400000000 },
++				{ 400000000, 480000000, 600000000 },
++				{ 400000000 } },
++		.reg = { "vfe2" },
++		.interrupt = { "vfe2" },
++		.vfe = {
++			.line_num = 4,
++			.is_lite = true,
++			.hw_ops = &vfe_ops_170,
++			.formats_rdi = &vfe_formats_rdi_845,
++			.formats_pix = &vfe_formats_pix_845
++		}
++	},
++	/* VFE3 */
++	{
++		.regulators = {},
++		.clock = { "gcc_axi_hf", "camnoc_axi", "cpas_ahb", "slow_ahb_src",
++			   "core_ahb", "vfe_lite1", "vfe_lite1_src",
++			   "csi3", "csi3_src" },
++		.clock_rate = { { 0 },
++				{ 400000000, 480000000 },
++				{ 0 },
++				{ 80000000 },
++				{ 0 },
++				{ 320000000, 400000000, 480000000, 600000000 },
++				{ 400000000 },
++				{ 400000000, 480000000, 600000000 },
++				{ 400000000 } },
++		.reg = { "vfe3" },
++		.interrupt = { "vfe3" },
++		.vfe = {
++			.line_num = 4,
++			.is_lite = true,
++			.hw_ops = &vfe_ops_170,
++			.formats_rdi = &vfe_formats_rdi_845,
++			.formats_pix = &vfe_formats_pix_845
++		}
++	}
++};
++
+ static const struct camss_subdev_resources csiphy_res_8250[] = {
+ 	/* CSIPHY0 */
+ 	{
+@@ -5233,6 +5548,17 @@ static const struct camss_resources sm6150_resources = {
+ 	.vfe_num = ARRAY_SIZE(vfe_res_sm6150),
+ };
+ 
++static const struct camss_resources sm8150_resources = {
++	.version = CAMSS_8150,
++	.pd_name = "top",
++	.csiphy_res = csiphy_res_8150,
++	.csid_res = csid_res_8150,
++	.vfe_res = vfe_res_8150,
++	.csiphy_num = ARRAY_SIZE(csiphy_res_8150),
++	.csid_num = ARRAY_SIZE(csid_res_8150),
++	.vfe_num = ARRAY_SIZE(vfe_res_8150),
++};
++
+ static const struct camss_resources sm8250_resources = {
+ 	.version = CAMSS_8250,
+ 	.pd_name = "top",
+@@ -5329,6 +5655,7 @@ static const struct of_device_id camss_dt_match[] = {
+ 	{ .compatible = "qcom,sdm670-camss", .data = &sdm670_resources },
+ 	{ .compatible = "qcom,sdm845-camss", .data = &sdm845_resources },
+ 	{ .compatible = "qcom,sm6150-camss", .data = &sm6150_resources },
++	{ .compatible = "qcom,sm8150-camss", .data = &sm8150_resources },
+ 	{ .compatible = "qcom,sm8250-camss", .data = &sm8250_resources },
+ 	{ .compatible = "qcom,sm8550-camss", .data = &sm8550_resources },
+ 	{ .compatible = "qcom,sm8650-camss", .data = &sm8650_resources },
+diff --git a/drivers/media/platform/qcom/camss/camss.h b/drivers/media/platform/qcom/camss/camss.h
+index 6d048414c..6de69bd5b 100644
+--- a/drivers/media/platform/qcom/camss/camss.h
++++ b/drivers/media/platform/qcom/camss/camss.h
+@@ -86,6 +86,7 @@ enum camss_version {
+ 	CAMSS_8x39,
+ 	CAMSS_8x53,
+ 	CAMSS_8x96,
++	CAMSS_8150,
+ 	CAMSS_8250,
+ 	CAMSS_8280XP,
+ 	CAMSS_8300,

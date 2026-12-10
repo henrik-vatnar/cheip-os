@@ -13,6 +13,9 @@
 #
 # Turn it off: touch /var/lib/cheip/charge-off
 
+# Lumia 735 only (msm8226/msm8926): other phones have their own hardware
+grep -qaE 'qcom,msm8(2|9)26' /proc/device-tree/compatible 2>/dev/null || exit 0
+
 LOG=/var/log/cheip-charge.txt
 [ -e /var/lib/cheip/charge-off ] && exit 0
 mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug 2>/dev/null

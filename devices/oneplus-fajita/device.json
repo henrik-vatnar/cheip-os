@@ -1,0 +1,31 @@
+{
+  "name": "OnePlus 6T",
+  "codename": "oneplus-fajita",
+  "arch": "aarch64",
+  "pmos_device": "oneplus-fajita",
+  "status": "port",
+  "maintainer": "adewaleafolabi",
+  "works": [
+    "display",
+    "touch",
+    "gpu",
+    "usb",
+    "battery",
+    "wifi",
+    "audio-speaker",
+    "bluetooth",
+    "flashlight",
+    "volume-keys",
+    "vibration",
+    "mobile-data",
+    "suspend"
+  ],
+  "missing": [
+    "rotation",
+    "audio",
+    "camera",
+    "calls"
+  ],
+  "install": "fastboot",
+  "notes": "SDM845, 6/8 GB RAM, Adreno 630, 1080x2340 AMOLED, A/B slots, no microSD. Mainline kernel from postmarketOS (linux-postmarketos-qcom-sdm845), no kernel patches. The stock bootloader starts the boot image directly: no lk2nd. The screen is on the msm driver (DPU), so the shell uses the plain linuxkms backends, not the Lumia display-pipe ones. First boot 2026-12-07: shell on the GPU (FemtoVG, FD630) at 1080x2340, USB network. The Lumia service cheip-firmware must stay off here (it stops the adsp remoteproc and the phone freezes): the device package removes it from the runlevel. Touch works (owner check). Wi-Fi works (ath10k, 2.4 GHz, HTTPS download; the MAC address is random at every start). Speaker: a test tone plays on PCM 2 after the UCM HiFi verb is set (the device package does both at boot); volume keys, microphones, headphones and calls are not tested. Bluetooth: the controller is up and a scan finds devices; pairing and Bluetooth sound are not tested. The rest is not tested yet. The shell runs as the user cheip (set in /etc/conf.d/cheip-shell by the device package): the init script's default, the first member of wheel, is root on this image. Power, measured 2026-12-07 off the cable: screen off without suspend about 160 mA (Cheip OS only turns the panel off); in s2idle (rtcwake -m freeze, 4 x 60 s, all woke on time) about 40 mA by the charge counter (1 mAh steps, rough). Cheip OS does not suspend by itself; the device package adds fajita-sleepd, which suspends with the screen off and no cable (power key, charger and a 15 minute timer wake it; one wake by power key checked by the owner, Wi-Fi reconnects). Camera: libcamera (simple pipeline, software ISP) finds 3 cameras with libcamera-tools; the front camera gives a real 1280x720 picture; the main back camera (imx519) also gives a picture (ceiling and lamps can be seen), but it is out of focus (nothing drives the lens), dark for the first frames and has a purple tint; no tuning files; the Cheip camera app is a placeholder, so camera stays in missing. Modem, 2026-12-08 with a foreign (roaming) SIM: the modem runs, ModemManager reads the SIM and a scan finds all local networks on 2G, 3G and 4G. A SIM put in after the start is not seen until msm-modem-uim-selection and ModemManager are restarted. On 4G every network rejected the roaming SIM (no suitable cells); with the modes set to 2G and 3G the phone registered (roaming, packet service attached). The data session was rejected by the home gateway (ggsn-reject), so mobile data, calls and SMS are still not proved; a local SIM is needed. 2026-12-08, local SIM (MTN Nigeria): after a restart the phone registers on LTE (home) by itself; a data session through NetworkManager (APN web.gprs.mtnnigeria.net) comes up on qmapmux0.0 and a ping through it passes. The shell's own mobile data switch works too (owner check, Wi-Fi off, a web page opens). Calls are not tested. Owner checks: flashlight, volume keys and vibration work; SMS arrive; a night with Wi-Fi on and fajita-sleepd passed; fajita-sleepd starts by itself after a restart."
+}

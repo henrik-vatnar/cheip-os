@@ -160,6 +160,54 @@ if __name__ == "__main__":
                     print("  decrypt ret", r2["ret"], "status", r2["status"]); break
                 out += r2["data"]
             print("seg", hex(off), "head", out[:32].hex(), "tail", out[-8:].hex(), flush=True)
+    elif cmd == "modem":
+        # The whole modem image, as Windows' qcpil8626.sys does it (12/2026):
+        # ONE metadata parse per boot (a second one answers 4, then hangs),
+        # then every load segment in order through SSD command 8 with six
+        # words: context, load-segment number (counted over PT_LOAD segments
+        # that are not the hash segment), last, 0, length, address. Lengths
+        # must be whole 16-byte blocks: the last few bytes of a segment are
+        # not encrypted. Every segment is checked against the hash table.
+        import hashlib
+        f, out_path = sys.argv[2], sys.argv[3]
+        d = bytearray(open(f, "rb").read())
+        phoff, = struct.unpack_from("<I", d, 28); n, = struct.unpack_from("<H", d, 44)
+        ph = [struct.unpack_from("<8I", d, phoff + i * 32) for i in range(n)]
+        hoff = [p[1] for p in ph if (p[6] >> 24) & 7 == 2][0]
+        hs = bytes(d[hoff + 40:hoff + 40 + 32 * n])
+        x = bytes(d).find(b"<?xml"); e = bytes(d).find(b"</SSD_METADATA>", x) + len("</SSD_METADATA>")
+        r = call(1, bytes(d[x:e]))
+        print("parse", r["ret"], r["status"], "ctx", r["out1"], flush=True)
+        if r["ret"] or r["status"]:
+            sys.exit(1)
+        ctx, k, bad, CH = r["out1"], -1, 0, 0x40000
+        for i, p in enumerate(ph):
+            t, off, va, pa, fs, ms, fl, al = p
+            if t != 1 or (fl >> 24) & 7 == 2:
+                continue
+            k += 1
+            raw = bytes(d[off:off + fs]); want = hs[32 * i:32 * i + 32]
+            if fs == 0 or hashlib.sha256(raw).digest() == want:
+                continue
+            full = fs - fs % 16; out = b""
+            for j in range(0, full, CH):
+                part = raw[j:min(j + CH, full)]
+                payload = struct.pack("<6I", ctx, k, 1 if j + CH >= full else 0, 0, len(part), 0xF00DF00D) + bytes(40) + part
+                r2 = call(6, payload, last=8)
+                if r2["ret"] or r2["status"]:
+                    break
+                out += r2["data"][64:64 + len(part)]
+            out += raw[full:]
+            ok = hashlib.sha256(out).digest() == want
+            print("segment", i, "ok" if ok else "FAILED", flush=True)
+            if ok:
+                d[off:off + fs] = out
+            else:
+                bad += 1
+        if bad:
+            sys.exit(1)
+        open(out_path, "wb").write(d)
+        print("written", out_path)
     elif cmd == "avail":
         svc = int(sys.argv[2], 0)
         print("svc", svc, "available:", [c for c in range(0, 64) if call(4, ctx=svc, last=c)["out1"] == 1])

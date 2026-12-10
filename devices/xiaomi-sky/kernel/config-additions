@@ -1,0 +1,79 @@
+# Merged on top of the arm64 defconfig by linux-postmarketos-qcom-sm4450
+CONFIG_ARCH_QCOM=y
+CONFIG_PINCTRL_SM4450=y
+CONFIG_SM_GCC_4450=y
+CONFIG_SERIAL_QCOM_GENI=y
+CONFIG_SERIAL_QCOM_GENI_CONSOLE=y
+# Internal storage (UFS), built in so the initramfs finds the root partition
+CONFIG_SCSI_UFS_QCOM=y
+CONFIG_PHY_QCOM_QMP=y
+CONFIG_PHY_QCOM_QMP_UFS=y
+# Kernel log kept in RAM across a reset; read it with `fastboot oem lkmsg`
+CONFIG_PSTORE=y
+CONFIG_PSTORE_RAM=y
+CONFIG_PSTORE_CONSOLE=y
+CONFIG_PSTORE_PMSG=y
+# The screen is the bootloader's splash framebuffer until MDSS is upstream
+# simplefb, built in: defconfig has DRM=m, which would turn DRM_SIMPLEDRM into a module
+CONFIG_FB=y
+CONFIG_FB_SIMPLE=y
+CONFIG_FRAMEBUFFER_CONSOLE=y
+CONFIG_VT=y
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+# Waydroid (Store, Android apps)
+CONFIG_ANDROID_BINDER_IPC=y
+CONFIG_ANDROID_BINDERFS=y
+CONFIG_PSI=y
+# Compressed swap, as on the Lumia
+CONFIG_ZRAM=y
+CONFIG_ZSTD_COMPRESS=y
+# USB peripheral mode (pmOS USB networking from the initramfs)
+CONFIG_PHY_QCOM_USB_SNPS_FEMTO_V2=y
+CONFIG_USB_DWC3_QCOM=y
+CONFIG_USB_DWC3_DUAL_ROLE=y
+CONFIG_USB_CONFIGFS=y
+# PMK8350 power key / volume down (children of the PON block) and
+# "reboot bootloader" through the PMIC SDAM reboot reason
+CONFIG_POWER_RESET_QCOM_PON=y
+CONFIG_NVMEM_SPMI_SDAM=y
+CONFIG_NVMEM_REBOOT_MODE=y
+
+# Wi-Fi (WCN3988 behind WPSS) built in, so the SD rootfs needs no new modules
+CONFIG_QRTR=y
+CONFIG_QRTR_SMD=y
+CONFIG_RPMSG_QCOM_GLINK_SMEM=y
+CONFIG_QCOM_SYSMON=y
+CONFIG_QCOM_Q6V5_PAS=y
+CONFIG_CFG80211=y
+CONFIG_MAC80211=y
+CONFIG_ATH10K=y
+CONFIG_ATH10K_SNOC=y
+CONFIG_TOUCHSCREEN_NT36XXX_SPI=m
+CONFIG_INTERCONNECT_QCOM_SM4450=y
+CONFIG_DYNAMIC_DEBUG=y
+# LCD backlight (KTD3136 on QUP wrapper 0 I2C) and the PMIC vibrator
+CONFIG_BACKLIGHT_KTD3136=m
+# IR blaster (LED on SPI, QUP wrapper 1 SE4)
+CONFIG_LIRC=y
+CONFIG_IR_SPI=m
+# NFC (NXP NCI on I2C, QUP wrapper 0 SE0)
+CONFIG_NFC_NXP_NCI=m
+CONFIG_NFC_NXP_NCI_I2C=m
+# GPU (Adreno 613): its clock controller
+CONFIG_SM_GPUCC_4450=m
+CONFIG_SM_DISPCC_4450=m
+CONFIG_DRM_PANEL_XIAOMI_SKY_TIANMA=m
+# Firewall: nftables.service (postmarketOS default ruleset)
+CONFIG_NF_TABLES=m
+CONFIG_NF_TABLES_INET=y
+CONFIG_NF_TABLES_IPV4=y
+CONFIG_NF_TABLES_IPV6=y
+CONFIG_NFT_CT=m
+CONFIG_NFT_REJECT=m
+CONFIG_NFT_LOG=m
+CONFIG_NFT_LIMIT=m
+CONFIG_NFT_NAT=m
+CONFIG_NFT_MASQ=m
+CONFIG_NFT_COMPAT=m
+CONFIG_QCOM_QFPROM=y

@@ -1,0 +1,3 @@
+# LG's bootloader leaves the SoC watchdog running: load the driver early so
+# it keeps getting fed (otherwise it bites ~35 s after boot)
+qcom-wdt

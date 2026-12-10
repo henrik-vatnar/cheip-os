@@ -201,22 +201,24 @@ pub fn connect() {
             // a download: a word when it starts, a notification when it is in
             // Downloads (Files)
             if let Some(d) = v.get("download").cloned() {
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Some(ui) = controller::ui_handle() else { return };
-                    let name = d.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                    if let Some(e) = d.get("failed").and_then(|x| x.as_str()) {
-                        controller::toast(&ui, &format!("Download failed: {e}"));
-                    } else if d.get("done").and_then(|x| x.as_bool()).unwrap_or(false) {
-                        if let Some(st) = controller::shared() {
-                            if let Ok(mut st) = st.try_borrow_mut() {
-                                let folder = d.get("path").and_then(|x| x.as_str()).and_then(|p| std::path::Path::new(p).parent().and_then(|f| f.file_name()).map(|f| f.to_string_lossy().to_string())).unwrap_or_else(|| "Downloads".into());
-                                controller::post(&ui, &mut st, "files", "Download complete", &format!("{name} is in {folder}"), crate::feedback::Sound::Notification);
-                            }
-                        }
-                    } else {
-                        controller::toast(&ui, &format!("Downloading {name}"));
-                    }
-                });
+                // one card in the shade per download: its progress while it
+                // runs, then where the file is
+                let name = d.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let key = format!("web-dl-{}", d.get("id").and_then(|x| x.as_i64()).unwrap_or(0));
+                if let Some(e) = d.get("failed").and_then(|x| x.as_str()) {
+                    controller::work_notif(&key, "files", "Download failed", e, None);
+                    controller::toast_any(&format!("Download failed: {e}"));
+                } else if d.get("done").and_then(|x| x.as_bool()).unwrap_or(false) {
+                    let folder = d.get("path").and_then(|x| x.as_str()).and_then(|p| std::path::Path::new(p).parent().and_then(|f| f.file_name()).map(|f| f.to_string_lossy().to_string())).unwrap_or_else(|| "Downloads".into());
+                    controller::work_notif(&key, "files", "Download complete", &format!("{name} is in {folder}"), None);
+                    controller::toast_any(&format!("{name} is in {folder}"));
+                } else if let Some(p) = d.get("progress").and_then(|x| x.as_f64()) {
+                    let mb = d.get("bytes").and_then(|x| x.as_f64()).unwrap_or(0.0) / 1_048_576.0;
+                    controller::work_notif(&key, "files", &name, &format!("Downloading, {:.0}%  ·  {mb:.1} MB", p * 100.0), Some(p as f32));
+                } else {
+                    controller::work_notif(&key, "files", &name, "Downloading…", Some(0.0));
+                    controller::toast_any(&format!("Downloading {name}"));
+                }
             }
         }
         *CONN.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -235,6 +237,7 @@ fn apply(ui: &AppWindow, st: &Value) {
     g.set_progress(st.get("progress").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32);
     let loading = b("loading");
     g.set_loading(loading);
+    g.set_full(b("full"));
     g.set_can_back(b("can_back"));
     g.set_can_forward(b("can_forward"));
     g.set_secure(b("secure") || url.is_empty());

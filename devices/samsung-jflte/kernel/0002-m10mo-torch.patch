@@ -1,0 +1,153 @@
+From: Pacuka
+Subject: [PATCH] media: i2c: m10mo: rear LED as a torch
+
+On the Galaxy S4 the rear LED is driven by the ISP (downstream jc driver:
+category TEST 0x0d, register 0x29). Register a "white:torch" LED class
+device that boots the ISP in parameter mode when needed and switches the
+LED, and keep it lit across stream start/stop.
+---
+--- a/drivers/media/i2c/m10mo.c	2026-12-07 23:23:13.666911257 +0100
++++ b/drivers/media/i2c/m10mo.c	2026-12-07 23:23:13.674909875 +0100
+@@ -7,7 +7,9 @@
+ #include <linux/i2c.h>
+ #include <linux/io.h>
+ #include <linux/ktime.h>
++#include <linux/leds.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/of_address.h>
+ #include <linux/of_clk.h>
+@@ -213,6 +215,10 @@
+ 	bool powered;
+ 	bool fw_running;
+ 	bool streaming;
++	/* the rear LED: the ISP drives it, so a torch needs the ISP running */
++	struct led_classdev torch;
++	struct mutex lock;
++	bool torch_on;
+ };
+ 
+ static struct m10mo *to_m10mo(struct v4l2_subdev *sd)
+@@ -546,11 +552,68 @@
+ 	.set_fmt = m10mo_set_pad_format,
+ };
+ 
++#define M10MO_CAT_TEST				0x0d
++#define M10MO_TEST_TORCH			0x29
++
++/* Bring the ISP up in parameter mode (no stream) and switch the LED. */
++static int m10mo_torch_apply(struct m10mo *m)
++{
++	int ret;
++
++	if (!m->torch_on) {
++		if (m->powered)
++			m10mo_write(m, M10MO_CAT_TEST, M10MO_TEST_TORCH, 0);
++		if (!m->streaming)
++			m10mo_power_off(m);
++		return 0;
++	}
++	if (!m->powered) {
++		ret = m10mo_power_on(m);
++		if (ret)
++			return ret;
++	}
++	if (!m->fw_running) {
++		ret = m10mo_boot(m);
++		if (ret) {
++			m10mo_power_off(m);
++			return ret;
++		}
++	}
++	return m10mo_write(m, M10MO_CAT_TEST, M10MO_TEST_TORCH, 1);
++}
++
++static int m10mo_torch_set(struct led_classdev *cdev,
++			   enum led_brightness brightness)
++{
++	struct m10mo *m = container_of(cdev, struct m10mo, torch);
++	int ret;
++
++	mutex_lock(&m->lock);
++	m->torch_on = brightness != LED_OFF;
++	ret = m10mo_torch_apply(m);
++	if (ret)
++		m->torch_on = false;
++	mutex_unlock(&m->lock);
++	return ret;
++}
++
++static int m10mo_s_stream_locked(struct m10mo *m, int enable);
++
+ static int m10mo_s_stream(struct v4l2_subdev *sd, int enable)
+ {
+ 	struct m10mo *m = to_m10mo(sd);
+ 	int ret;
+ 
++	mutex_lock(&m->lock);
++	ret = m10mo_s_stream_locked(m, enable);
++	mutex_unlock(&m->lock);
++	return ret;
++}
++
++static int m10mo_s_stream_locked(struct m10mo *m, int enable)
++{
++	int ret;
++
+ 	if (enable) {
+ 		if (m->streaming)
+ 			return 0;
+@@ -567,12 +630,17 @@
+ 		ret = m10mo_start_monitor(m);
+ 		if (ret)
+ 			m10mo_power_off(m);
++		else if (m->torch_on)
++			m10mo_write(m, M10MO_CAT_TEST, M10MO_TEST_TORCH, 1);
+ 		return ret;
+ 	}
+ 
+ 	m->streaming = false;
+ 	cancel_delayed_work_sync(&m->caf_work);
+ 	m10mo_power_off(m);
++	/* the next stream needs the firmware restarted; keep a torch lit */
++	if (m->torch_on && m10mo_torch_apply(m))
++		m->torch_on = false;
+ 	return 0;
+ }
+ 
+@@ -734,6 +802,9 @@
+ 				     "default state\n");
+ 
+ 	INIT_DELAYED_WORK(&m->caf_work, m10mo_caf_work);
++	ret = devm_mutex_init(dev, &m->lock);
++	if (ret)
++		return ret;
+ 
+ 	{
+ 		u32 rotation = 0, orientation = 1;
+@@ -772,6 +843,13 @@
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "async register\n");
+ 
++	m->torch.name = "white:torch";
++	m->torch.max_brightness = 1;
++	m->torch.brightness_set_blocking = m10mo_torch_set;
++	ret = devm_led_classdev_register(dev, &m->torch);
++	if (ret)
++		dev_warn(dev, "torch LED not registered: %d\n", ret);
++
+ 	return 0;
+ }
+ 
+@@ -782,6 +860,10 @@
+ 
+ 	v4l2_async_unregister_subdev(sd);
+ 	cancel_delayed_work_sync(&m->caf_work);
++	mutex_lock(&m->lock);
++	m->torch_on = false;
++	m10mo_torch_apply(m);
++	mutex_unlock(&m->lock);
+ 	v4l2_ctrl_handler_free(&m->ctrl_handler);
+ }
+ 

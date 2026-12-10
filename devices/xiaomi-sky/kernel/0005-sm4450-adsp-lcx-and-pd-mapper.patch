@@ -1,0 +1,30 @@
+From: Cheip OS <noreply@cheipos>
+Subject: [PATCH] soc: qcom: SM4450 LCX power domain and PD mapper entry
+
+The SM4450 ADSP votes on LCX and LMX (stock: lcx.lvl and lmx.lvl ARC
+regulators), but the SM4450 rpmhpd list has no LCX. The ADSP charger_pd
+(battery manager behind pmic_glink) is found through the in-kernel PD
+mapper, which has no SM4450 entry; the stock .jsn files match sc7280.
+---
+diff -ruN a/drivers/pmdomain/qcom/rpmhpd.c b/drivers/pmdomain/qcom/rpmhpd.c
+--- a/drivers/pmdomain/qcom/rpmhpd.c	2026-12-07 14:30:05.232118418 +0900
++++ b/drivers/pmdomain/qcom/rpmhpd.c	2026-12-07 14:30:05.239499636 +0900
+@@ -383,6 +383,7 @@
+ 	[RPMHPD_CX] = &cx,
+ 	[RPMHPD_CX_AO] = &cx_ao,
+ 	[RPMHPD_EBI] = &ebi,
++	[RPMHPD_LCX] = &lcx,
+ 	[RPMHPD_LMX] = &lmx,
+ 	[RPMHPD_MSS] = &mss,
+ 	[RPMHPD_MX] = &mx,
+diff -ruN a/drivers/soc/qcom/qcom_pd_mapper.c b/drivers/soc/qcom/qcom_pd_mapper.c
+--- a/drivers/soc/qcom/qcom_pd_mapper.c	2026-12-07 14:30:05.234408103 +0900
++++ b/drivers/soc/qcom/qcom_pd_mapper.c	2026-12-07 14:30:05.242848748 +0900
+@@ -574,6 +574,7 @@
+ 	{ .compatible = "qcom,sdm845", .data = sdm845_domains, },
+ 	{ .compatible = "qcom,sm4250", .data = sm6115_domains, },
+ 	{ .compatible = "qcom,sm6115", .data = sm6115_domains, },
++	{ .compatible = "qcom,sm4450", .data = sc7280_domains, },
+ 	{ .compatible = "qcom,sm6350", .data = sm6350_domains, },
+ 	{ .compatible = "qcom,sm7150", .data = sm7150_domains, },
+ 	{ .compatible = "qcom,sm7225", .data = sm6350_domains, },

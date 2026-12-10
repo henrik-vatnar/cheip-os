@@ -321,7 +321,7 @@ fn sys_item(ui: &AppWindow, id: &str, name: &str, os_busy: bool, os_p: f32) -> S
     let (action, busy, progress) = if gone {
         ("Install", false, 0.0)
     } else if up.is_some() && os_busy {
-        ("Updating with Cheip OS", true, os_p)
+        (if controller::apps_release() { "Updating" } else { "Updating with Cheip OS" }, true, os_p)
     } else if up.is_some() {
         ("Update", false, 0.0)
     } else {
@@ -398,8 +398,9 @@ fn refresh(ui: &AppWindow) {
         return;
     }
     g.set_loading(true);
-    std::thread::spawn(|| {
-        let cat: Option<Catalog> = ureq::get(CATALOG).timeout(std::time::Duration::from_secs(20)).call().ok().and_then(|r| r.into_json().ok());
+    let online = crate::perms::allowed("store", "net");
+    std::thread::spawn(move || {
+        let cat: Option<Catalog> = if !online { None } else { ureq::get(CATALOG).timeout(std::time::Duration::from_secs(20)).call().ok().and_then(|r| r.into_json().ok()) };
         let Some(cat) = cat else {
             with_ui(|ui| {
                 let g = ui.global::<StoreG>();
@@ -523,6 +524,13 @@ pub fn uninstall_linux(id: &str) {
     std::thread::spawn(move || {
         crate::system::helper(&["linux", "del", &pkg]);
         let gone = !crate::linux_apps::CURATED.iter().any(|c| c.pkg == pkg && crate::linux_apps::installed(c));
+        // its private home goes with it (settings, logins, caches)
+        if gone {
+            if let Some(home) = std::env::var_os("HOME") {
+                let name: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' }).collect();
+                let _ = std::fs::remove_dir_all(std::path::Path::new(&home).join(".local/share/cheip-apps").join(name));
+            }
+        }
         controller::toast_any(&if gone { format!("{name} removed") } else { format!("Couldn't remove {name}, try again") });
         set_busy(&id, None);
         with_ui(move |ui| {
@@ -725,6 +733,7 @@ fn install_blocking(app: App) {
 /// cache (fetched once in the background)
 pub fn open_detail(ui: &AppWindow, id: &str) {
     let g = ui.global::<StoreG>();
+    g.set_detail_perms(false);
     if let Some(sid) = id.strip_prefix("sys:") {
         push(ui);
         let Some(item) = g.get_system().iter().find(|a| a.id.as_str() == id) else { return };
@@ -752,6 +761,9 @@ pub fn open_detail(ui: &AppWindow, id: &str) {
         push(ui);
         let Some(item) = g.get_linux().iter().find(|a| a.id.as_str() == id) else { return };
         g.set_detail(item);
+        g.set_detail_perms(true);
+        g.set_perm_cam(crate::perms::allowed(id, "cam"));
+        g.set_perm_mic(crate::perms::allowed(id, "mic"));
         g.set_detail_desc(c.about.into());
         g.set_detail_meta(format!("Linux app  ·  {}  ·  from the Alpine repositories, signed", c.pkg).into());
         g.set_detail_shots(ModelRc::default());
@@ -915,7 +927,7 @@ pub fn wire(ui: &AppWindow) {
                 for pkg in want {
                     let id = PACKAGED.iter().find(|p| p.1 == pkg).map(|p| p.0).unwrap_or(pkg);
                     if std::path::Path::new("/var/lib/cheip").exists() {
-                        let _ = std::fs::write(format!("/var/lib/cheip/pkg-tried-{id}"), "1");
+                        crate::system::flag(&format!("pkg-tried-{id}"), true);
                     }
                     crate::system::helper(&["app", "add", pkg]);
                 }
@@ -938,7 +950,7 @@ pub fn wire(ui: &AppWindow) {
             } else if crate::appinfo::update(sys_id).is_some() {
                 if ui.global::<crate::Sys>().get_update_progress() < 0.0 {
                     controller::start_os_update(&ui);
-                    controller::toast(&ui, "Updating with Cheip OS");
+                    controller::toast(&ui, if controller::apps_release() { "Downloading the update" } else { "Updating with Cheip OS" });
                 }
             } else {
                 let w = ui.window().size().to_logical(ui.window().scale_factor());
@@ -1048,6 +1060,16 @@ pub fn wire(ui: &AppWindow) {
         push(&ui);
     });
     let w = ui.as_weak();
+    g.on_set_perm(|id, what, on| {
+        let Some(ui) = controller::ui_handle() else { return };
+        if !matches!(what.as_str(), "cam" | "mic") {
+            return;
+        }
+        crate::perms::set(id.as_str(), what.as_str(), on);
+        let g = ui.global::<StoreG>();
+        g.set_perm_cam(crate::perms::allowed(id.as_str(), "cam"));
+        g.set_perm_mic(crate::perms::allowed(id.as_str(), "mic"));
+    });
     g.on_open_detail(move |id| {
         let Some(ui) = w.upgrade() else { return };
         open_detail(&ui, id.as_str());

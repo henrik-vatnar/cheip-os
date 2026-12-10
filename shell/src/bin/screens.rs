@@ -147,6 +147,10 @@ fn main() {
     let mut ctx = Ctx { window: window.clone(), clock, out: out.clone(), frames: vec![] };
 
     let ui = AppWindow::new().unwrap();
+    // CHEIP_LANG=it: the screens in another language
+    if let Ok(l) = std::env::var("CHEIP_LANG") {
+        cheip_shell::i18n::set(&l);
+    }
     let splash = std::env::var("CHEIP_SPLASH").is_ok();
     ui.global::<Shell>().set_show_splash(splash);
     ui.show().unwrap();
@@ -202,6 +206,191 @@ fn main() {
     let set = ui.global::<Settings>();
     let open = |id: &str| shell.invoke_open_app(id.into(), 152.0, 300.0, 56.0);
 
+    // CHEIP_ONLY=settings: the Settings pages one by one (CHEIP_PAGES, comma separated)
+    if std::env::var("CHEIP_ONLY").map(|v| v == "settings").unwrap_or(false) {
+        ctx.advance(1500);
+        shell.invoke_unlock();
+        ctx.advance(800);
+        open("settings");
+        ctx.advance(700);
+        ctx.shot("settings");
+        for p in std::env::var("CHEIP_PAGES").unwrap_or_else(|_| "style,display,about,system".into()).split(',') {
+            if p == "about" || p == "notifications" { set.invoke_open_page(p.into()); } else { set.set_page(p.into()); }
+            ctx.advance(500);
+            ctx.shot(&format!("settings-{p}"));
+        }
+        return;
+    }
+
+    // CHEIP_ONLY=detoxpick: the Detox app list dragged to its end
+    if std::env::var("CHEIP_ONLY").map(|v| v == "detoxpick").unwrap_or(false) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        ctx.advance(1500);
+        shell.invoke_unlock();
+        ctx.advance(800);
+        open("detox");
+        ctx.advance(1200);
+        let d = ui.global::<cheip_shell::DetoxG>();
+        d.set_picking(true);
+        ctx.advance(900);
+        ctx.shot("detoxpick-top");
+        let sz = ui.window().size().to_logical(ui.window().scale_factor());
+        let (x, y0) = (sz.width / 2.0, sz.height * 0.62);
+        for n in 0..8 {
+            ui.window().dispatch_event(WindowEvent::PointerPressed { position: slint::LogicalPosition::new(x, y0), button: PointerEventButton::Left });
+            for k in 1..=10 {
+                ctx.advance(16);
+                ui.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y0 - k as f32 * 16.0) });
+            }
+            ctx.advance(16);
+            ui.window().dispatch_event(WindowEvent::PointerReleased { position: slint::LogicalPosition::new(x, y0 - 160.0), button: PointerEventButton::Left });
+            ctx.advance(900);
+            if n == 1 { ctx.shot("detoxpick-mid"); }
+        }
+        ctx.advance(1500);
+        ctx.shot("detoxpick-end");
+        return;
+    }
+    // CHEIP_ONLY=share: the share menu over the browser
+    if std::env::var("CHEIP_ONLY").map(|v| v == "share").unwrap_or(false) {
+        ctx.advance(1500);
+        shell.invoke_unlock();
+        ctx.advance(800);
+        ui.global::<cheip_shell::ShareG>().invoke_share("Cheip OS".into(), "https://github.com/cheipstudio-cmyk/cheip-os".into());
+        ctx.advance(800);
+        ctx.shot("share");
+        return;
+    }
+    // CHEIP_ONLY=browser: the browser's own bars over the sample page
+    if std::env::var("CHEIP_ONLY").map(|v| v == "browser").unwrap_or(false) {
+        ctx.advance(1500);
+        shell.invoke_unlock();
+        ctx.advance(800);
+        let t = |title: &str, host: &str| cheip_shell::WebTab { title: title.into(), url: format!("https://{host}/").into(), host: host.into() };
+        let w = ui.global::<cheip_shell::WebG>();
+        w.set_tabs(slint::ModelRc::new(slint::VecModel::from(vec![t("Cheip OS", "cheipos.org"), t("Wikipedia, the free encyclopedia", "en.wikipedia.org"), t("DuckDuckGo", "duckduckgo.com")])));
+        w.set_cur(0);
+        w.set_url("https://cheipos.org/".into());
+        w.set_host("cheipos.org".into());
+        w.set_title("Cheip OS".into());
+        open("browser");
+        ctx.advance(1200);
+        ctx.shot("browser-bars");
+        return;
+    }
+    // CHEIP_ONLY=camera: the camera with a sample picture, three lenses
+    if std::env::var("CHEIP_ONLY").map(|v| v == "camera").unwrap_or(false) {
+        ctx.advance(1500);
+        shell.invoke_unlock();
+        ctx.advance(800);
+        let c = ui.global::<cheip_shell::Cam>();
+        let (w, h) = (300u32, 400u32);
+        let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
+        for (i, px) in buf.make_mut_slice().iter_mut().enumerate() {
+            let (x, y) = ((i as u32 % w) as f32 / w as f32, (i as u32 / w) as f32 / h as f32);
+            *px = slint::Rgba8Pixel { r: (40.0 + 120.0 * y) as u8, g: (90.0 + 90.0 * (1.0 - y) + 30.0 * x) as u8, b: (150.0 - 60.0 * y) as u8, a: 255 };
+        }
+        c.set_frame(slint::Image::from_rgba8(buf.clone()));
+        c.set_last(slint::Image::from_rgba8(buf));
+        c.set_has_last(true);
+        c.set_available(true);
+        c.set_live(true);
+        c.set_message("".into());
+        c.set_has_flash(true);
+        c.set_can_flip(true);
+        c.set_lenses(slint::ModelRc::new(slint::VecModel::from(vec!["0.5×".into(), "1×".into(), "2×".into()])));
+        c.set_lens_cur(1);
+        open("camera");
+        ctx.advance(1200);
+        ctx.shot("camera-photo");
+        c.set_level(true);
+        c.set_roll(4.0);
+        c.set_roll_ok(true);
+        ctx.advance(500);
+        ctx.shot("camera-level");
+        c.set_level(false);
+        c.set_aspect(1);
+        c.set_grid(true);
+        c.set_timer(3);
+        c.set_counting(2);
+        ctx.advance(600);
+        ctx.shot("camera-wide-timer");
+        c.set_counting(0);
+        c.set_mode(1);
+        c.set_recording(true);
+        c.set_rec_time("0:12".into());
+        ctx.advance(600);
+        ctx.shot("camera-recording");
+        return;
+    }
+    // CHEIP_ONLY=novagram: the Telegram client with sample chats
+    if std::env::var("CHEIP_ONLY").map(|v| v == "novagram").unwrap_or(false) {
+        ctx.advance(1500);
+        shell.invoke_unlock();
+        ctx.advance(800);
+        if let Ok(mut on) = cheip_shell::controller::OPTIONAL_ON.lock() {
+            on.push("novagram".into());
+        }
+        open("novagram");
+        ctx.advance(900);
+        ctx.shot("novagram-login");
+        cheip_shell::ctl_novagram::preview(&ui);
+        ctx.advance(900);
+        ctx.shot("novagram");
+        ui.global::<cheip_shell::Nova>().set_chatting(true);
+        std::env::set_var("NOVA_DEMO", "chat");
+        cheip_shell::ctl_novagram::preview(&ui);
+        ctx.advance(900);
+        ctx.shot("novagram-chat");
+        {
+            let n = ui.global::<cheip_shell::Nova>();
+            n.set_call_who("Ghofran".into());
+            n.set_call_initial("G".into());
+            n.set_call_hue(3);
+            n.set_call_incoming(true);
+            n.set_call_state(0);
+            n.set_call_on(true);
+        }
+        ctx.advance(600);
+        ctx.shot("novagram-call-in");
+        {
+            let n = ui.global::<cheip_shell::Nova>();
+            n.set_call_state(4);
+            n.set_call_time("2:41".into());
+        }
+        ctx.advance(600);
+        ctx.shot("novagram-call");
+        ui.global::<cheip_shell::Nova>().set_call_on(false);
+        return;
+    }
+    // CHEIP_ONLY=maps: the map, a search, a way and the guidance (tiles
+    // from the network when there is one, the plain ground otherwise)
+    if std::env::var("CHEIP_ONLY").map(|v| v == "maps").unwrap_or(false) {
+        ctx.advance(1500);
+        shell.invoke_unlock();
+        ctx.advance(800);
+        if let Ok(mut on) = cheip_shell::controller::OPTIONAL_ON.lock() {
+            on.push("maps".into());
+        }
+        // tiles kept from the network beforehand (CHEIP_MAP_CACHE=folder), so
+        // the pictures show a real map without going online
+        if let (Ok(src), Ok(home)) = (std::env::var("CHEIP_MAP_CACHE"), std::env::var("HOME")) {
+            let dst = std::path::Path::new(&home).join(".cache");
+            let _ = std::fs::create_dir_all(&dst);
+            let _ = std::process::Command::new("cp").arg("-r").arg(&src).arg(&dst).status();
+        }
+        open("maps");
+        ctx.advance(3000);
+        cheip_shell::ctl_maps::preview(&ui, "");
+        ctx.advance(6000);
+        ctx.shot("maps");
+        for m in ["search", "route", "nav"] {
+            cheip_shell::ctl_maps::preview(&ui, m);
+            ctx.advance(4000);
+            ctx.shot(&format!("maps-{m}"));
+        }
+        return;
+    }
     // CHEIP_ONLY=mail: just the Mail app (setup, list, folders, reading, writing)
     if std::env::var("CHEIP_ONLY").map(|v| v == "mail").unwrap_or(false) {
         ctx.advance(1500);
@@ -230,6 +419,19 @@ fn main() {
         ctx.shot("mail-compose-in");
         ctx.advance(700);
         ctx.shot("mail-compose");
+        let g = ui.global::<cheip_shell::MailG>();
+        g.set_composing(false);
+        g.set_reading(false);
+        ctx.advance(500);
+        g.set_moving(true);
+        g.set_drawer(true);
+        ctx.advance(700);
+        ctx.shot("mail-move");
+        g.set_drawer(false);
+        g.set_moving(false);
+        g.set_searching(true);
+        ctx.advance(600);
+        ctx.shot("mail-search");
         return;
     }
     // CHEIP_FIRST: first start home, its edit state, the big clock's
@@ -357,7 +559,10 @@ fn main() {
             it("notes", "Notes", ic.get_notes_f(), false),
             it("browser", "Browser", ic.get_globe_f(), false),
         ];
+        let fixed: Vec<DetoxItem> = all[..2].to_vec();
+        let all: Vec<DetoxItem> = all[2..].to_vec();
         let chosen: Vec<DetoxItem> = all.iter().filter(|a| a.on).cloned().collect();
+        d.set_fixed(slint::ModelRc::new(slint::VecModel::from(fixed)));
         d.set_apps(slint::ModelRc::new(slint::VecModel::from(all)));
         d.set_chosen(slint::ModelRc::new(slint::VecModel::from(chosen)));
         d.set_words_a("twenty five past".into());

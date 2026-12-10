@@ -1,0 +1,77 @@
+{
+  "_": "Install steps for the LG G8X ThinQ. Slot a gets an empty dtbo (LG's bootloader would otherwise lay its overlays over the mainline device tree) and becomes the active slot; the rootfs goes to OP_a (LG's operator partition, unused by LineageOS); the boot image is booted from RAM with fastboot boot. boot_a and everything on slot b are never written.",
+  "methods": {
+    "fastboot": {
+      "name": {
+        "en": "Rootfs on slot a, boot over USB",
+        "it": "Rootfs sullo slot a, avvio via USB"
+      },
+      "summary": {
+        "en": "Keeps the OS on slot b. Cheip OS lives in the OP_a partition and starts with fastboot boot from the computer.",
+        "it": "Mantiene il sistema sullo slot b. Cheip OS sta nella partizione OP_a e parte con fastboot boot dal computer."
+      },
+      "requirements": {
+        "en": [
+          "LG G8X ThinQ (LM-G850)",
+          "The bootloader already unlocked",
+          "A USB cable between the phone and the computer",
+          "fastboot installed on the computer",
+          "Backups of dtbo_a and OP_a, to put slot a back later"
+        ],
+        "it": [
+          "LG G8X ThinQ (LM-G850)",
+          "Bootloader già sbloccato",
+          "Un cavo USB tra telefono e computer",
+          "fastboot installato sul computer",
+          "Una copia di dtbo_a e OP_a, per rimettere a posto lo slot a"
+        ]
+      },
+      "steps": [
+        {
+          "title": {
+            "en": "Start the phone in fastboot",
+            "it": "Avvia il telefono in fastboot"
+          },
+          "body": {
+            "en": "With the phone off, hold Volume Down and plug in the USB cable until the fastboot screen appears.",
+            "it": "A telefono spento, tieni premuto Volume Giù e collega il cavo USB finché non compare la schermata fastboot."
+          }
+        },
+        {
+          "title": {
+            "en": "Prepare slot a",
+            "it": "Prepara lo slot a"
+          },
+          "body": {
+            "en": "The installer writes a 4 KiB all-zero image to dtbo_a (`fastboot flash dtbo_a emptydtbo.img`, made with `head -c 4096 /dev/zero > emptydtbo.img`) and runs `fastboot set_active a`. LG's bootloader would otherwise apply its overlays to the mainline device tree.",
+            "it": "L'installer scrive un'immagine di 4 KiB di zeri su dtbo_a (`fastboot flash dtbo_a emptydtbo.img`, fatta con `head -c 4096 /dev/zero > emptydtbo.img`) ed esegue `fastboot set_active a`. Altrimenti il bootloader LG applica i suoi overlay al device tree mainline."
+          }
+        },
+        {
+          "title": {
+            "en": "Write Cheip OS to OP_a",
+            "it": "Scrivi Cheip OS su OP_a"
+          },
+          "body": {
+            "en": "The installer runs `fastboot -S 256M flash OP_a lg-mh2lm.img`. Everything in OP_a is erased. Without `-S` fastboot reports success but writes nothing.",
+            "it": "L'installer esegue `fastboot -S 256M flash OP_a lg-mh2lm.img`. Tutto quello che c'era in OP_a si perde. Senza `-S` fastboot dice che è andato tutto bene ma non scrive niente."
+          }
+        },
+        {
+          "title": {
+            "en": "Boot Cheip OS (RAM only, boot_a is not written)",
+            "it": "Avvia Cheip OS in RAM (boot_a non viene scritto)"
+          },
+          "body": {
+            "en": "The installer runs `fastboot reboot bootloader` (LG's bootloader needs it before every fastboot boot), then `fastboot boot boot.img`.",
+            "it": "L'installer esegue `fastboot reboot bootloader` (il bootloader LG lo vuole prima di ogni fastboot boot), poi `fastboot boot boot.img`."
+          }
+        }
+      ],
+      "revert": {
+        "en": "`fastboot set_active b` starts the OS on slot b again. To put slot a back, flash your dtbo_a and OP_a backups.",
+        "it": "`fastboot set_active b` fa ripartire il sistema dello slot b. Per rimettere a posto lo slot a, riscrivi le copie di dtbo_a e OP_a."
+      }
+    }
+  }
+}

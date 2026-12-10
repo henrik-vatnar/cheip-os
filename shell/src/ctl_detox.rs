@@ -31,8 +31,9 @@ fn save(key: &str, v: String) {
 
 fn chosen_ids() -> Vec<String> {
     match pref("detox_apps") {
-        Some(v) => v.split(',').filter(|s| !s.is_empty()).map(String::from).collect(),
-        None => vec!["phone".into(), "messages".into()],
+        // Phone and Messages are always on the Detox home: never picks
+        Some(v) => v.split(',').filter(|s| !s.is_empty() && *s != "phone" && *s != "messages").map(String::from).collect(),
+        None => Vec::new(),
     }
 }
 
@@ -157,10 +158,15 @@ pub fn push(ui: &AppWindow) {
     let ids = chosen_ids();
     let all: Vec<DetoxItem> = controller::catalog()
         .into_iter()
-        .filter(|(id, _, _, _)| id != "detox" && id != "settings" && id != "store")
+        .filter(|(id, _, _, _)| id != "detox" && id != "settings" && id != "store" && id != "phone" && id != "messages")
         .map(|(id, name, _, _)| DetoxItem { glyph: controller::glyph(ui, &id), on: ids.contains(&id), id: id.into(), name: name.into() })
         .collect();
     let chosen: Vec<DetoxItem> = ids.iter().filter_map(|id| all.iter().find(|a| a.id.as_str() == id).cloned()).collect();
+    let fixed: Vec<DetoxItem> = [("phone", "Phone"), ("messages", "Messages")]
+        .iter()
+        .map(|(id, name)| DetoxItem { glyph: controller::glyph(ui, id), on: true, id: (*id).into(), name: (*name).into() })
+        .collect();
+    d.set_fixed(ModelRc::new(VecModel::from(fixed)));
     d.set_apps(ModelRc::new(VecModel::from(all)));
     d.set_chosen(ModelRc::new(VecModel::from(chosen)));
 }

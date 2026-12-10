@@ -2,7 +2,7 @@ maintainer="Alexandre MINETTE <contact@alex-min.fr>"
 _flavor="postmarketos-qcom-apq8064"
 pkgname=linux-postmarketos-qcom-apq8064
 pkgver=7.2
-pkgrel=100
+pkgrel=102
 _commit="3faa6e7228a2cece06236a16a1999141c1df809a"
 pkgdesc="APQ8064 kernel, s4_staging branch (Cheip OS S4 port)"
 url="https://github.com/apq8064-mainline/linux"
@@ -40,6 +40,8 @@ _tag="qcom-apq8064-v${pkgver/_/-}"
 source="
 	https://github.com/apq8064-mainline/linux/archive/$_commit.tar.gz
 	$_config
+	0001-jflte-dts-touchkeys.patch
+	0002-m10mo-torch.patch
 "
 builddir="$srcdir/linux-$_commit"
 
@@ -71,5 +73,7 @@ package() {
 
 sha512sums="
 21936d697b8b2e1ae1a6541f0c0ce3a8c911aa063b978499cf96165b45866c74ad7a99b551255a586f1f3303cc000e3695c7412bd5a83dc508a6e3de24b33fdd  3faa6e7228a2cece06236a16a1999141c1df809a.tar.gz
-2a56ad8785952577cae6a094b41d7560446a5e133218cf02bc8ca51a728f6fb8e62dd5a4baa061ec0e61475aa021c3d345427fd931a7cc131f6c0861bc2ffc4c  config-postmarketos-qcom-apq8064.armv7
+6df6c21e83615df4733e7a2cd853cc9b3154739375b639efc60b4dc845e48a4e64624af231cfe3653c53812273696ea2727196d65075dc214c52be92edcf6136  config-postmarketos-qcom-apq8064.armv7
+def98d02a1b5b7626bdf8cee50f43dde3deb12e8a2dde81c6b3693a38b0901dcafebe167e37cf8c042b6ad37acf4d9343b38d3e7ecb2f169548a52bed4397124  0001-jflte-dts-touchkeys.patch
+cd08eb7cf75830d4fd5e06e0c863c3e887edfd38396bb648df214f1ae43789c1e8511cb0ecf41498a73448bb6e9324ccecd0584d54a0e19c50f498c8c5dd057a  0002-m10mo-torch.patch
 "

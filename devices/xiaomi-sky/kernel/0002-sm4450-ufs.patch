@@ -1,0 +1,250 @@
+From: Cheip OS <noreply@cheipos>
+Subject: [PATCH] sm4450: UFS PHY tables and PM6450 LDOs
+
+Generate 0002-sm4450-ufs.patch: an SM4450 entry for phy-qcom-qmp-ufs.c with
+the UFS PHY tables Xiaomi ships for the Redmi 12 5G (non-G4 rate A, 2nd lane,
+rate B), and the PM6450 LDOs UFS and the SD card need for qcom-rpmh-regulator.c.
+---
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-ufs.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-ufs.c
+@@ -1315,6 +1315,133 @@
+ 	.regs			= ufsphy_v5_regs_layout,
+ };
+ 
++/* SM4450 (Ravelin), from the Redmi 12 5G downstream phy-qcom-ufs-qmp-v4-parrot.h */
++static const struct qmp_phy_init_tbl sm4450_ufsphy_serdes[] = {
++	QMP_PHY_INIT_CFG(0x094, 0xd9),
++	QMP_PHY_INIT_CFG(0x158, 0x11),
++	QMP_PHY_INIT_CFG(0x15c, 0x00),
++	QMP_PHY_INIT_CFG(0x0a4, 0x42),
++	QMP_PHY_INIT_CFG(0x10c, 0x02),
++	QMP_PHY_INIT_CFG(0x058, 0x0f),
++	QMP_PHY_INIT_CFG(0x124, 0x00),
++	QMP_PHY_INIT_CFG(0x1bc, 0x11),
++	QMP_PHY_INIT_CFG(0x0bc, 0x82),
++	QMP_PHY_INIT_CFG(0x074, 0x14),
++	QMP_PHY_INIT_CFG(0x07c, 0x18),
++	QMP_PHY_INIT_CFG(0x084, 0x18),
++	QMP_PHY_INIT_CFG(0x0ac, 0xff),
++	QMP_PHY_INIT_CFG(0x0b0, 0x19),
++	QMP_PHY_INIT_CFG(0x1ac, 0xac),
++	QMP_PHY_INIT_CFG(0x1b0, 0x1e),
++	QMP_PHY_INIT_CFG(0x0c4, 0x98),
++	QMP_PHY_INIT_CFG(0x078, 0x14),
++	QMP_PHY_INIT_CFG(0x080, 0x18),
++	QMP_PHY_INIT_CFG(0x088, 0x18),
++	QMP_PHY_INIT_CFG(0x0b4, 0x65),
++	QMP_PHY_INIT_CFG(0x0b8, 0x1e),
++	QMP_PHY_INIT_CFG(0x1b4, 0xdd),
++	QMP_PHY_INIT_CFG(0x1b8, 0x23),
++};
++
++static const struct qmp_phy_init_tbl sm4450_ufsphy_hs_b_serdes[] = {
++	QMP_PHY_INIT_CFG(0x10c, 0x06),
++};
++
++static const struct qmp_phy_init_tbl sm4450_ufsphy_tx[] = {
++	QMP_PHY_INIT_CFG(0x178, 0x06),
++	QMP_PHY_INIT_CFG(0x17c, 0x03),
++	QMP_PHY_INIT_CFG(0x180, 0x01),
++	QMP_PHY_INIT_CFG(0x184, 0x00),
++	QMP_PHY_INIT_CFG(0x084, 0xf5),
++	QMP_PHY_INIT_CFG(0x08c, 0x3f),
++	QMP_PHY_INIT_CFG(0x03c, 0x03),
++	QMP_PHY_INIT_CFG(0x040, 0x06),
++	QMP_PHY_INIT_CFG(0x0c0, 0x0c),
++};
++
++static const struct qmp_phy_init_tbl sm4450_ufsphy_rx[] = {
++	QMP_PHY_INIT_CFG(0x120, 0x24),
++	QMP_PHY_INIT_CFG(0x11c, 0x0f),
++	QMP_PHY_INIT_CFG(0x124, 0x1e),
++	QMP_PHY_INIT_CFG(0x128, 0x18),
++	QMP_PHY_INIT_CFG(0x030, 0x0a),
++	QMP_PHY_INIT_CFG(0x034, 0x5a),
++	QMP_PHY_INIT_CFG(0x044, 0xf1),
++	QMP_PHY_INIT_CFG(0x03c, 0x80),
++	QMP_PHY_INIT_CFG(0x048, 0x80),
++	QMP_PHY_INIT_CFG(0x008, 0x0e),
++	QMP_PHY_INIT_CFG(0x014, 0x04),
++	QMP_PHY_INIT_CFG(0x080, 0x1b),
++	QMP_PHY_INIT_CFG(0x0e8, 0x04),
++	QMP_PHY_INIT_CFG(0x0ec, 0x06),
++	QMP_PHY_INIT_CFG(0x0f0, 0x04),
++	QMP_PHY_INIT_CFG(0x0f4, 0x1a),
++	QMP_PHY_INIT_CFG(0x110, 0x17),
++	QMP_PHY_INIT_CFG(0x114, 0x00),
++	QMP_PHY_INIT_CFG(0x100, 0x10),
++	QMP_PHY_INIT_CFG(0x0f8, 0xc0),
++	QMP_PHY_INIT_CFG(0x0fc, 0x00),
++	QMP_PHY_INIT_CFG(0x15c, 0x6d),
++	QMP_PHY_INIT_CFG(0x160, 0x6d),
++	QMP_PHY_INIT_CFG(0x164, 0xed),
++	QMP_PHY_INIT_CFG(0x168, 0x3b),
++	QMP_PHY_INIT_CFG(0x16c, 0x3c),
++	QMP_PHY_INIT_CFG(0x170, 0xe0),
++	QMP_PHY_INIT_CFG(0x174, 0xc8),
++	QMP_PHY_INIT_CFG(0x178, 0xc8),
++	QMP_PHY_INIT_CFG(0x17c, 0x3b),
++	QMP_PHY_INIT_CFG(0x180, 0xb7),
++	QMP_PHY_INIT_CFG(0x184, 0xe0),
++	QMP_PHY_INIT_CFG(0x188, 0xc8),
++	QMP_PHY_INIT_CFG(0x18c, 0xc8),
++	QMP_PHY_INIT_CFG(0x190, 0x3b),
++	QMP_PHY_INIT_CFG(0x194, 0xb7),
++	QMP_PHY_INIT_CFG(0x1a8, 0x0c),
++};
++
++static const struct qmp_phy_init_tbl sm4450_ufsphy_pcs[] = {
++	QMP_PHY_INIT_CFG(0x158, 0x6d),
++	QMP_PHY_INIT_CFG(0x030, 0x0a),
++	QMP_PHY_INIT_CFG(0x038, 0x02),
++	QMP_PHY_INIT_CFG(0x1d8, 0x43),
++	QMP_PHY_INIT_CFG(0x124, 0x1f),
++	QMP_PHY_INIT_CFG(0x150, 0xff),
++	QMP_PHY_INIT_CFG(0x02c, 0x03),
++	QMP_PHY_INIT_CFG(0x00c, 0x16),
++	QMP_PHY_INIT_CFG(0x010, 0xd8),
++	QMP_PHY_INIT_CFG(0x160, 0xaa),
++	QMP_PHY_INIT_CFG(0x168, 0x06),
++	QMP_PHY_INIT_CFG(0x074, 0x03),
++	QMP_PHY_INIT_CFG(0x0b4, 0x03),
++	QMP_PHY_INIT_CFG(0x154, 0x0e),
++	QMP_PHY_INIT_CFG(0x1e0, 0x02),
++};
++
++static const struct qmp_phy_cfg sm4450_ufsphy_cfg = {
++	.lanes			= 2,
++
++	.offsets		= &qmp_ufs_offsets,
++	.max_supported_gear	= UFS_HS_G3,
++
++	.tbls = {
++		.serdes		= sm4450_ufsphy_serdes,
++		.serdes_num	= ARRAY_SIZE(sm4450_ufsphy_serdes),
++		.tx		= sm4450_ufsphy_tx,
++		.tx_num		= ARRAY_SIZE(sm4450_ufsphy_tx),
++		.rx		= sm4450_ufsphy_rx,
++		.rx_num		= ARRAY_SIZE(sm4450_ufsphy_rx),
++		.pcs		= sm4450_ufsphy_pcs,
++		.pcs_num	= ARRAY_SIZE(sm4450_ufsphy_pcs),
++	},
++	.tbls_hs_b = {
++		.serdes		= sm4450_ufsphy_hs_b_serdes,
++		.serdes_num	= ARRAY_SIZE(sm4450_ufsphy_hs_b_serdes),
++	},
++	.vreg_list		= sc7280_ufsphy_vreg_l,
++	.num_vregs		= ARRAY_SIZE(sc7280_ufsphy_vreg_l),
++	.regs			= ufsphy_v4_regs_layout,
++};
++
+ static const struct qmp_phy_cfg sc7280_ufsphy_cfg = {
+ 	.lanes                  = 2,
+ 
+@@ -2177,6 +2304,9 @@
+ 	}, {
+ 		.compatible = "qcom,sc7180-qmp-ufs-phy",
+ 		.data = &sm7150_ufsphy_cfg,
++	}, {
++		.compatible = "qcom,sm4450-qmp-ufs-phy",
++		.data = &sm4450_ufsphy_cfg,
+ 	}, {
+ 		.compatible = "qcom,sc7280-qmp-ufs-phy",
+ 		.data = &sc7280_ufsphy_cfg,
+--- a/drivers/regulator/qcom-rpmh-regulator.c
++++ b/drivers/regulator/qcom-rpmh-regulator.c
+@@ -392,6 +392,44 @@
+ 	.get_bypass		= rpmh_regulator_vrm_get_bypass,
+ };
+ 
++/*
++ * PBS resources (downstream RPMH_REGULATOR_TYPE_PBS) live in the VRM block and
++ * take one vote, the enable state, at offset 0 rather than 4. A PBS vote starts
++ * the PMIC sequence that powers a HW controlled LDO, e.g. the SD card's.
++ */
++static int rpmh_regulator_pbs_set_enable_state(struct regulator_dev *rdev,
++					       bool enable)
++{
++	struct rpmh_vreg *vreg = rdev_get_drvdata(rdev);
++	struct tcs_cmd cmd = {
++		.addr = vreg->addr,
++		.data = enable,
++	};
++	int ret;
++
++	ret = rpmh_regulator_send_request(vreg, &cmd, enable);
++	if (!ret)
++		vreg->enabled = enable;
++
++	return ret;
++}
++
++static int rpmh_regulator_pbs_enable(struct regulator_dev *rdev)
++{
++	return rpmh_regulator_pbs_set_enable_state(rdev, true);
++}
++
++static int rpmh_regulator_pbs_disable(struct regulator_dev *rdev)
++{
++	return rpmh_regulator_pbs_set_enable_state(rdev, false);
++}
++
++static const struct regulator_ops rpmh_regulator_pbs_ops = {
++	.enable			= rpmh_regulator_pbs_enable,
++	.disable		= rpmh_regulator_pbs_disable,
++	.is_enabled		= rpmh_regulator_is_enabled,
++};
++
+ static const struct regulator_ops rpmh_regulator_xob_ops = {
+ 	.enable			= rpmh_regulator_enable,
+ 	.disable		= rpmh_regulator_disable,
+@@ -694,6 +732,12 @@
+ 	.n_voltages = 84,
+ 	.pmic_mode_map = pmic_mode_map_pmic4_bob,
+ 	.of_map_mode = rpmh_regulator_pmic4_bob_of_map_mode,
++};
++
++/* XOB type so a fixed regulator-min/max-microvolt becomes its fixed_uV */
++static const struct rpmh_vreg_hw_data pmic5_pbs = {
++	.regulator_type = XOB,
++	.ops = &rpmh_regulator_pbs_ops,
+ };
+ 
+ static const struct rpmh_vreg_hw_data pmic4_lvs = {
+@@ -1309,6 +1353,25 @@
+ 	{}
+ };
+ 
++/* shortcut: only the PM6450 LDOs UFS, SD card, USB, Wi-Fi and Bluetooth use; add the rest with their types later */
++static const struct rpmh_vreg_init_data pm6450_vreg_data[] = {
++	RPMH_VREG("ldo5",   "ldo%s5",  &pmic5_nldo,      NULL),
++	RPMH_VREG("ldo11",  "ldo%s11", &pmic5_nldo,      NULL),
++	RPMH_VREG("ldo13",  "ldo%s13", &pmic5_nldo,      NULL),
++	RPMH_VREG("ldo14",  "ldo%s14", &pmic5_nldo,      NULL),
++	RPMH_VREG("ldo16",  "ldo%s16", &pmic5_nldo,      NULL),
++	RPMH_VREG("ldo19",  "ldo%s19", &pmic5_pldo,      NULL),
++	RPMH_VREG("ldo21",  "ldo%s21", &pmic5_pldo,      NULL),
++	RPMH_VREG("ldo23",  "ldo%s23", &pmic5_pldo,      NULL),
++	RPMH_VREG("ldo24",  "ldo%s24", &pmic5_pldo,      NULL),
++	RPMH_VREG("ldo25",  "ldo%s25", &pmic5_pldo,      NULL),
++	RPMH_VREG("ldo28",  "ldo%s28", &pmic5_pldo,      NULL),
++	/* PBS switches: the SD card LDOs (L24B, L28B) only turn on through these */
++	RPMH_VREG("pbs-sd",  "vrm.sd", &pmic5_pbs,       NULL),
++	RPMH_VREG("pbs-px2", "vrm.px2", &pmic5_pbs,       NULL),
++	{}
++};
++
+ static const struct rpmh_vreg_init_data pm6350_vreg_data[] = {
+ 	RPMH_VREG("smps1",  "smp%s1",  &pmic5_ftsmps510, NULL),
+ 	RPMH_VREG("smps2",  "smp%s2",  &pmic5_hfsmps510, NULL),
+@@ -1674,6 +1737,10 @@
+ 		.data = pm6150l_vreg_data,
+ 	},
+ 	{
++		.compatible = "qcom,pm6450-rpmh-regulators",
++		.data = pm6450_vreg_data,
++	},
++	{
+ 		.compatible = "qcom,pm6350-rpmh-regulators",
+ 		.data = pm6350_vreg_data,
+ 	},

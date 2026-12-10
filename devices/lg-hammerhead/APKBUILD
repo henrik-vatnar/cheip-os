@@ -1,0 +1,28 @@
+# Device fixes for Cheip OS on the Google Nexus 5 (LG D820/D821, hammerhead)
+pkgname=cheip-device-lg-hammerhead
+pkgver=0.3
+pkgrel=0
+pkgdesc="Cheip OS: Nexus 5 (lg-hammerhead) device fixes"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends="cheip-shell"
+options="!check"
+install="$pkgname.post-install"
+source="
+	brcmfmac-hammerhead.conf
+	50-hammerhead-wifi.conf
+	hammerhead-backlight.start
+	shell.env
+	60-cheip-hammerhead.conf
+"
+
+package() {
+	# BCM4339 with 2013-era firmware, same handshake trouble as the S4's BCM4335
+	install -Dm644 "$srcdir"/brcmfmac-hammerhead.conf "$pkgdir"/etc/modprobe.d/brcmfmac-hammerhead.conf
+	install -Dm644 "$srcdir"/50-hammerhead-wifi.conf "$pkgdir"/etc/NetworkManager/conf.d/50-hammerhead-wifi.conf
+	install -Dm755 "$srcdir"/hammerhead-backlight.start "$pkgdir"/etc/local.d/hammerhead-backlight.start
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+	# Kernel command line (boot.img via boot-deploy): no simpledrm
+	install -Dm644 "$srcdir"/60-cheip-hammerhead.conf "$pkgdir"/usr/lib/kernel-cmdline.d/60-cheip-hammerhead.conf
+}

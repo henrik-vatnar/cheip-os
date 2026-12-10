@@ -1,0 +1,13 @@
+// Cheip OS: the interface runs as the phone's normal user, with no login
+// session behind it, so NetworkManager and ModemManager would ask for an
+// administrator on every change (join a Wi-Fi network, forget one, mobile
+// data, a SIM PIN). The phone's own user (group wheel) may do these.
+polkit.addRule(function(action, subject) {
+    if (!subject.isInGroup("wheel")) {
+        return;
+    }
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0 ||
+        action.id.indexOf("org.freedesktop.ModemManager1.") == 0) {
+        return polkit.Result.YES;
+    }
+});

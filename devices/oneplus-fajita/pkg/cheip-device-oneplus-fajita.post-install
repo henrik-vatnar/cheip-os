@@ -1,0 +1,8 @@
+#!/bin/sh
+# cheip-firmware is for the Lumia: it stops the "adsp" remoteproc until its
+# Wi-Fi core is up. On SDM845 that froze the phone seconds into the default
+# runlevel (no shell, no sshd, storage writes hung). Nothing in it applies here.
+rc-update del cheip-firmware default >/dev/null 2>&1
+# True sleep while the screen is off
+rc-update add fajita-sleepd default >/dev/null 2>&1
+exit 0

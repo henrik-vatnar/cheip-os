@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""TV remote for the infrared blaster (/dev/lirc*).
+
+  cheip-ir list                 brand names, one per line
+  cheip-ir send <brand> <key>   key: power volup voldown mute chup chdown
+
+The codes are the public TV codes of each protocol (NEC, Samsung32, Sony
+SIRC, Philips RC5).
+"""
+import fcntl
+import glob
+import os
+import struct
+import sys
+
+KEYS = ("power", "volup", "voldown", "mute", "chup", "chdown")
+
+# brand: protocol, address, one command per key (in KEYS order)
+TVS = {
+    "Samsung": ("samsung", 0x07, (0x02, 0x07, 0x0B, 0x0F, 0x12, 0x10)),
+    "LG":      ("nec",     0x04, (0x08, 0x02, 0x03, 0x09, 0x00, 0x01)),
+    "Sony":    ("sirc",    0x01, (21, 18, 19, 20, 16, 17)),
+    "Philips": ("rc5",     0x00, (12, 16, 17, 13, 32, 33)),
+    "Toshiba": ("nec",     0x40, (0x12, 0x1A, 0x1E, 0x10, 0x1B, 0x1F)),
+}
+
+CARRIER = {"nec": 38000, "samsung": 38000, "sirc": 40000, "rc5": 36000}
+
+LIRC_GET_FEATURES = 0x80046900
+LIRC_SET_SEND_CARRIER = 0x40046913
+LIRC_SET_SEND_DUTY_CYCLE = 0x40046915
+LIRC_CAN_SEND_PULSE = 0x02
+
+# Durations below are microseconds, alternately LED on and off, ending on "on"
+
+
+def nec(address, command, samsung=False):
+    """NEC and Samsung32: 32 bits, lowest first; the length of the gap is the bit"""
+    data = bytes((address, address if samsung else address ^ 0xFF, command, command ^ 0xFF))
+    out = [4500 if samsung else 9000, 4500]
+    for byte in data:
+        for i in range(8):
+            out += [560, 1690 if byte >> i & 1 else 560]
+    return out + [560]
+
+
+def sirc(address, command):
+    """Sony 12 bit: 7 command + 5 address, lowest first; sent 3 times, 45 ms apart"""
+    frame = [2400]
+    value = command | address << 7
+    for i in range(12):
+        frame += [600, 1200 if value >> i & 1 else 600]
+    gap = 45000 - sum(frame)
+    return frame + [gap] + frame + [gap] + frame
+
+
+def rc5(address, command, toggle):
+    """RC5: 14 Manchester bits of 2 x 889 us; a 1 is off then on"""
+    value = 0b11 << 12 | toggle << 11 | address << 6 | command
+    halves = []
+    for i in range(13, -1, -1):
+        bit = value >> i & 1
+        halves += [not bit, bool(bit)]
+    out, last = [], None
+    for on in halves[1:]:  # the first half of the first bit is silence
+        if on == last:
+            out[-1] += 889
+        else:
+            out.append(889)
+        last = on
+    return out if last else out[:-1]
+
+
+def next_toggle():
+    """RC5 flips one bit at each new press, or the TV takes it for a held key"""
+    path = "/run/cheip-ir-toggle"
+    toggle = 0 if os.path.exists(path) else 1
+    if toggle:
+        open(path, "w").close()
+    else:
+        os.remove(path)
+    return toggle
+
+
+def signal(brand, key, toggle=0):
+    protocol, address, commands = TVS[brand]
+    command = commands[KEYS.index(key)]
+    if protocol == "sirc":
+        pulses = sirc(address, command)
+    elif protocol == "rc5":
+        pulses = rc5(address, command, toggle)
+    else:
+        pulses = nec(address, command, protocol == "samsung")
+    return CARRIER[protocol], pulses
+
+
+def transmitter():
+    for path in sorted(glob.glob("/dev/lirc*")):
+        fd = os.open(path, os.O_RDWR)
+        features = struct.unpack("I", fcntl.ioctl(fd, LIRC_GET_FEATURES, bytes(4)))[0]
+        if features & LIRC_CAN_SEND_PULSE:
+            return fd
+        os.close(fd)
+    sys.exit("No infrared transmitter")
+
+
+def send(brand, key):
+    toggle = next_toggle() if TVS[brand][0] == "rc5" else 0
+    carrier, pulses = signal(brand, key, toggle)
+    fd = transmitter()
+    fcntl.ioctl(fd, LIRC_SET_SEND_CARRIER, struct.pack("I", carrier))
+    fcntl.ioctl(fd, LIRC_SET_SEND_DUTY_CYCLE, struct.pack("I", 33))
+    os.write(fd, struct.pack(f"{len(pulses)}I", *pulses))
+    os.close(fd)
+
+
+def main(args):
+    if args == ["list"]:
+        print("\n".join(TVS))
+    elif len(args) == 3 and args[0] == "send" and args[1] in TVS and args[2] in KEYS:
+        try:
+            send(args[1], args[2])
+        except OSError as e:
+            sys.exit(f"Could not send: {e.strerror}")
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

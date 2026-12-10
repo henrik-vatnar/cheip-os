@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Sound of the Mi MAX 3: the speaker amplifier's DSP file and the mixer paths.
+
+The amplifier (TAS2559) needs its tuning file. It is read from this phone's
+own vendor partition, nothing from the vendor is shipped with Cheip OS. The
+file is for the two-speaker driver; the mainline TAS2557 driver takes it once
+its device field says "one speaker" (it skips the second amplifier's blocks).
+"""
+import glob, os, subprocess, sys, time
+
+TARGET = "/lib/firmware/tas2557_uCDSP.bin"
+FIRST_BOOT = "/var/lib/cheip/nitrogen-audio-set"
+ROUTES = [
+    ("SEC_MI2S_RX Audio Mixer MultiMedia1", "1"),    # speaker
+    ("MultiMedia2 Mixer LPI_MI2S_TX_3", "1"),        # main microphone
+    ("Digital CIC1 MUX", "AMIC"),
+    ("Digital DEC1 MUX", "ADC1"),
+]
+
+def vendor_partition():
+    for u in glob.glob("/sys/class/block/*/uevent"):
+        info = dict(l.split("=", 1) for l in open(u).read().split())
+        if info.get("PARTNAME") == "vendor":
+            return "/dev/" + info["DEVNAME"]
+
+def convert(data):
+    at = data.index(0, 92) + 1          # after the header's description string
+    family, device = (int.from_bytes(data[i:i + 4], "big") for i in (at, at + 4))
+    if data[:4] != b"5552" or family != 0 or device != 4:
+        raise RuntimeError("unexpected amplifier file")
+    return data[:at + 4] + (2).to_bytes(4, "big") + data[at + 8:]
+
+def make_firmware():
+    dev = vendor_partition()
+    if not dev:
+        raise RuntimeError("no vendor partition")
+    mnt = "/run/nitrogen-vendor-audio"
+    os.makedirs(mnt, exist_ok=True)
+    subprocess.run(["mount", "-t", "ext4", "-o", "ro,noload", dev, mnt], check=True)
+    try:
+        with open(f"{mnt}/firmware/tas2559_uCDSP_aac.bin", "rb") as f:
+            data = convert(f.read())
+    finally:
+        subprocess.run(["umount", mnt])
+    with open(TARGET + ".tmp", "wb") as f:
+        f.write(data)
+    os.replace(TARGET + ".tmp", TARGET)
+
+def amixer(name, value):
+    return subprocess.run(["amixer", "-q", "-c0", "cset", f"name={name}", value]).returncode == 0
+
+if not os.path.exists(TARGET):
+    try:
+        make_firmware()
+    except Exception as e:
+        print(f"nitrogen-audio-setup: {e}", file=sys.stderr)
+subprocess.run(["modprobe", "snd-soc-tas2557"])
+for _ in range(60):                      # the card waits for the audio DSP
+    if os.path.exists("/proc/asound/card0"):
+        break
+    time.sleep(1)
+else:
+    sys.exit("nitrogen-audio-setup: no sound card")
+time.sleep(1)
+ok = all([amixer(*r) for r in ROUTES])
+if not os.path.exists(FIRST_BOOT):       # volumes are the user's afterwards
+    amixer("Speaker Playback Volume", "10")
+    amixer("ADC1 Volume", "6")
+    os.makedirs(os.path.dirname(FIRST_BOOT), exist_ok=True)
+    open(FIRST_BOOT, "w").close()
+open("/run/nitrogen-audio-ready", "w").close()   # nitrogen-jack waits for this
+sys.exit(0 if ok else 1)

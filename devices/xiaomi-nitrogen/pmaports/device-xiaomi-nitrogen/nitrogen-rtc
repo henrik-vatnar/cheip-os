@@ -1,0 +1,52 @@
+#!/bin/sh
+# The date across restarts on the Mi MAX 3.
+#
+# The clock chip (PM660 RTC) keeps counting while the phone is off, but Linux
+# may not set it, so it reads 1978. Android keeps the difference in a file; so
+# do we. The chip is only read.
+#
+#   nitrogen-rtc restore   set the system date from the chip + saved difference
+#   nitrogen-rtc save      save the difference, if the date was changed
+#   nitrogen-rtc watch     save once a minute (network or hand-set time)
+RTC=${RTC:-/sys/class/rtc/rtc0/since_epoch}
+FILE=${FILE:-/var/lib/cheip/rtc-offset}    # "<difference> <chip when saved>"
+MIN=1767225600                             # 2026-01-01: older dates are wrong
+
+chip() { cat "$RTC" 2>/dev/null; }
+
+load() {
+	offset= saved=
+	[ -r "$FILE" ] && read -r offset saved < "$FILE"
+	case "$offset:$saved" in
+		*[!0-9:-]*|:*|*:) offset= saved=; return 1 ;;
+	esac
+}
+
+restore() {
+	r=$(chip) && load || return 0
+	# the chip started from zero again (battery ran flat or was removed)
+	[ "$r" -ge "$saved" ] || return 0
+	t=$((r + offset))
+	[ "$t" -lt "$MIN" ] || date -s "@$t" >/dev/null
+}
+
+save() {
+	r=$(chip) || return 0
+	now=$(date +%s)
+	[ "$now" -ge "$MIN" ] || return 0
+	if load; then
+		diff=$((now - r - offset))
+		# the two clocks tick together: a few seconds are not a change
+		[ "$diff" -gt 3 ] || [ "$diff" -lt -3 ] || [ "$r" -lt "$saved" ] || return 0
+	fi
+	mkdir -p "${FILE%/*}"
+	echo "$((now - r)) $r" > "$FILE.new" && mv "$FILE.new" "$FILE"
+	sync -d "$FILE" 2>/dev/null || sync
+}
+
+case "${1:-}" in
+	restore) restore ;;
+	save) save ;;
+	watch) while :; do save; sleep 60; done ;;
+	*) echo "usage: nitrogen-rtc restore|save|watch" >&2; exit 2 ;;
+esac

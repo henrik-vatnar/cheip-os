@@ -31,6 +31,10 @@ struct View {
     reply_id: String,
     reply_refs: String,
     gen: u64,
+    /// the words searched for, while the list shows a search
+    search: Option<String>,
+    /// written and not sent: to, cc, bcc, subject, text
+    draft: Option<[String; 5]>,
 }
 
 thread_local! {
@@ -122,6 +126,7 @@ fn row(s: &Summary) -> MailRow {
         unread: !s.seen,
         attach: s.attach,
         initial: initial(&s.from).into(),
+        flag: s.flag,
     }
 }
 
@@ -130,12 +135,27 @@ fn push_rows(ui: &AppWindow) {
         let v = v.borrow();
         let g = ui.global::<MailG>();
         g.set_rows(ModelRc::new(VecModel::from(v.rows.iter().map(row).collect::<Vec<_>>())));
-        g.set_more_left(v.oldest > 1);
+        g.set_more_left(v.oldest > 1 && v.search.is_none());
         let b: Vec<MailBox> = v.boxes.iter().map(|f| MailBox { label: f.label.clone().into(), kind: f.kind.clone().into() }).collect();
         g.set_boxes(ModelRc::new(VecModel::from(b)));
         g.set_box(v.box_i as i32);
         g.set_box_label(v.boxes.get(v.box_i).map(|f| f.label.clone()).unwrap_or_else(|| "Inbox".into()).into());
     });
+}
+
+fn pref(key: &str) -> Option<String> {
+    crate::controller::shared().and_then(|st| st.try_borrow().ok().and_then(|s| s.store.data.prefs.get(key).cloned()))
+}
+
+fn set_pref(key: &str, val: &str) {
+    if let Some(st) = crate::controller::shared() {
+        if let Ok(mut st) = st.try_borrow_mut() {
+            if st.store.data.prefs.get(key).map(|v| v.as_str()) != Some(val) {
+                st.store.data.prefs.insert(key.into(), val.into());
+                st.store.save();
+            }
+        }
+    }
 }
 
 fn toast(ui: &AppWindow, t: &str) {
@@ -202,10 +222,16 @@ fn refresh(ui: &AppWindow, more: bool) {
     let need_boxes = V.with(|v| v.borrow().boxes.len() <= 1);
     let before = if more { V.with(|v| Some(v.borrow().oldest)) } else { None };
     let gen = V.with(|v| v.borrow().gen);
+    let words = V.with(|v| v.borrow().search.clone());
+    // 20, 40 or 80 at a time: the app's own setting
+    let page_size = [20u32, 40, 80][pref("mail_count").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).min(2)];
     crate::bg(move || {
         let r = with_imap(&acc, |m| {
             let boxes = if need_boxes { mail::folders(m)? } else { Vec::new() };
-            let (rows, lo) = mail::list(m, &folder, 40, before)?;
+            let (rows, lo) = match &words {
+                Some(w) => (mail::search(m, &folder, w, 60)?, 0),
+                None => mail::list(m, &folder, page_size, before)?,
+            };
             Ok((boxes, rows, lo))
         });
         let err = r.as_ref().err().map(|e| mail::explain(e, &acc));
@@ -231,8 +257,14 @@ fn refresh(ui: &AppWindow, more: bool) {
                             v.rows = rows;
                         }
                         v.oldest = lo;
-                        if !more {
+                        if !more && v.search.is_none() {
                             save_cache(&folder, &v.rows, &v.boxes);
+                        }
+                        // what is on screen is not "new" any more
+                        if v.search.is_none() && folder.eq_ignore_ascii_case("INBOX") {
+                            if let Some(top) = v.rows.iter().map(|r| r.uid).max() {
+                                set_pref("mail_seen_uid", &top.to_string());
+                            }
                         }
                     });
                     push_rows(&ui);
@@ -251,14 +283,58 @@ fn open_box(ui: &AppWindow, i: usize) {
         }
         v.box_i = i;
         v.gen += 1;
+        v.search = None;
         let raw = v.boxes[i].raw.clone();
         v.rows = load_cache(&raw);
         v.oldest = 0;
     });
     let g = ui.global::<MailG>();
     g.set_loading(false);
+    g.set_searching(false);
+    g.set_query("".into());
     push_rows(ui);
     refresh(ui, false);
+}
+
+fn search(ui: &AppWindow, words: String) {
+    let words = words.trim().to_string();
+    if words.is_empty() {
+        return;
+    }
+    V.with(|v| {
+        let mut v = v.borrow_mut();
+        v.gen += 1;
+        v.search = Some(words.clone());
+        v.rows.clear();
+        v.oldest = 0;
+    });
+    let g = ui.global::<MailG>();
+    g.set_query(words.into());
+    g.set_loading(false);
+    push_rows(ui);
+    refresh(ui, false);
+}
+
+fn search_close(ui: &AppWindow) {
+    let g = ui.global::<MailG>();
+    g.set_searching(false);
+    g.set_query("".into());
+    let was = V.with(|v| {
+        let mut v = v.borrow_mut();
+        let was = v.search.take().is_some();
+        if was {
+            v.gen += 1;
+            let raw = v.boxes.get(v.box_i).map(|f| f.raw.clone()).unwrap_or_else(|| "INBOX".into());
+            v.rows = load_cache(&raw);
+            v.oldest = 0;
+        }
+        was
+    });
+    if was {
+        g.set_loading(false);
+        push_rows(ui);
+        refresh(ui, false);
+    }
 }
 
 fn open_msg(ui: &AppWindow, i: usize) {
@@ -274,6 +350,7 @@ fn open_msg(ui: &AppWindow, i: usize) {
     g.set_r_body("".into());
     g.set_r_html(false);
     g.set_r_atts(ModelRc::default());
+    g.set_r_flag(s.flag);
     g.set_r_loading(true);
     g.set_reading(true);
     V.with(|v| {
@@ -370,13 +447,80 @@ fn remove_open(ui: &AppWindow, delete: bool) {
     });
 }
 
+/// The star on the open mail, on or off
+fn star_open(ui: &AppWindow) {
+    let Some(acc) = V.with(|v| v.borrow().acc.clone()) else { return };
+    let Some(i) = V.with(|v| v.borrow().open) else { return };
+    let Some((uid, on)) = V.with(|v| {
+        let mut v = v.borrow_mut();
+        v.rows.get_mut(i).map(|r| {
+            r.flag = !r.flag;
+            (r.uid, r.flag)
+        })
+    }) else {
+        return;
+    };
+    ui.global::<MailG>().set_r_flag(on);
+    push_rows(ui);
+    let folder = current_folder();
+    crate::bg(move || {
+        if let Err(e) = with_imap(&acc, |m| mail::set_flag(m, &folder, uid, "\\Flagged", on)) {
+            let t = mail::explain(&e, &acc);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = handle() {
+                    toast(&ui, &t);
+                }
+            });
+        }
+    });
+}
+
+/// The open mail to another folder
+fn move_open(ui: &AppWindow, to: usize) {
+    let Some(acc) = V.with(|v| v.borrow().acc.clone()) else { return };
+    let Some(i) = V.with(|v| v.borrow().open) else { return };
+    let Some(s) = V.with(|v| v.borrow().rows.get(i).cloned()) else { return };
+    let Some(dest) = V.with(|v| v.borrow().boxes.get(to).cloned()) else { return };
+    let folder = current_folder();
+    if dest.raw == folder {
+        return;
+    }
+    close_reading(ui);
+    V.with(|v| {
+        let mut v = v.borrow_mut();
+        if i < v.rows.len() {
+            v.rows.remove(i);
+        }
+    });
+    toast(ui, &format!("Moved to {}", dest.label));
+    push_rows(ui);
+    let uid = s.uid;
+    crate::bg(move || {
+        if let Err(e) = with_imap(&acc, |m| mail::move_to(m, &folder, uid, &dest.raw)) {
+            let t = mail::explain(&e, &acc);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = handle() {
+                    toast(&ui, &t);
+                    refresh(&ui, false);
+                }
+            });
+        }
+    });
+}
+
 fn quote_text(t: &str) -> String {
     t.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")
 }
 
 fn compose(ui: &AppWindow, to: String, subject: String, body: String) {
+    compose_full(ui, to, String::new(), String::new(), subject, body);
+}
+
+fn compose_full(ui: &AppWindow, to: String, cc: String, bcc: String, subject: String, body: String) {
     let g = ui.global::<MailG>();
     g.set_c_to(to.into());
+    g.set_c_cc(cc.into());
+    g.set_c_bcc(bcc.into());
     g.set_c_subject(subject.into());
     g.set_c_body(body.into());
     g.set_c_gen(g.get_c_gen() + 1);
@@ -388,10 +532,16 @@ fn reply(ui: &AppWindow, all: bool) {
     let me = V.with(|v| v.borrow().acc.as_ref().map(|a| a.email.to_lowercase()).unwrap_or_default());
     let first = if m.reply_to.is_empty() { m.addr.clone() } else { mail::split_addr(&m.reply_to).1 };
     let mut to = vec![first];
+    let mut cc: Vec<String> = Vec::new();
     if all {
-        for a in mail::parse_recipients(&format!("{},{}", m.to, m.cc)) {
+        for a in mail::parse_recipients(&addresses(&m.to)) {
             if a.to_lowercase() != me && !to.iter().any(|x| x.eq_ignore_ascii_case(&a)) {
                 to.push(a);
+            }
+        }
+        for a in mail::parse_recipients(&addresses(&m.cc)) {
+            if a.to_lowercase() != me && !to.iter().chain(cc.iter()).any(|x| x.eq_ignore_ascii_case(&a)) {
+                cc.push(a);
             }
         }
     }
@@ -402,7 +552,22 @@ fn reply(ui: &AppWindow, all: bool) {
         v.reply_id = m.message_id.clone();
         v.reply_refs = m.references.clone();
     });
-    compose(ui, to.join(", "), subject, body);
+    compose_full(ui, to.join(", "), cc.join(", "), String::new(), subject, body);
+}
+
+/// Only the addresses of a To or Cc header ("Name Surname <a@b.it>, ..." has
+/// names with spaces and commas in it)
+fn addresses(header: &str) -> String {
+    let mut out = Vec::new();
+    if let Ok(list) = mailparse::addrparse(header) {
+        for a in list.iter() {
+            match a {
+                mailparse::MailAddr::Single(s) => out.push(s.addr.clone()),
+                mailparse::MailAddr::Group(g) => out.extend(g.addrs.iter().map(|s| s.addr.clone())),
+            }
+        }
+    }
+    if out.is_empty() { header.to_string() } else { out.join(", ") }
 }
 
 fn forward(ui: &AppWindow) {
@@ -425,11 +590,17 @@ fn forward(ui: &AppWindow) {
     compose(ui, String::new(), subject, body);
 }
 
-fn send(ui: &AppWindow, to: String, subject: String, body: String) {
+fn send(ui: &AppWindow, to: String, cc: String, bcc: String, subject: String, body: String) {
     let Some(acc) = V.with(|v| v.borrow().acc.clone()) else { return };
     let rcpt = mail::parse_recipients(&to);
+    let cc = mail::parse_recipients(&cc);
+    let bcc = mail::parse_recipients(&bcc);
     if rcpt.is_empty() {
         toast(ui, "Write at least one address in To");
+        return;
+    }
+    if subject.trim().is_empty() && body.trim().is_empty() {
+        toast(ui, "Write a subject or some text first");
         return;
     }
     let g = ui.global::<MailG>();
@@ -439,10 +610,19 @@ fn send(ui: &AppWindow, to: String, subject: String, body: String) {
     g.set_sending(true);
     let (irt, refs) = V.with(|v| (v.borrow().reply_id.clone(), v.borrow().reply_refs.clone()));
     let sent_box = V.with(|v| v.borrow().boxes.iter().find(|f| f.kind == "sent").map(|f| f.raw.clone()));
+    // the signature, when turned on in the app's settings
+    let body = if pref("mail_sig").as_deref() == Some("1") { format!("{}\n\n-- \nSent from Cheip OS", body.trim_end()) } else { body };
     crate::bg(move || {
-        let out = mail::Outgoing { to: rcpt.clone(), subject, body, in_reply_to: irt, references: refs };
+        let out = mail::Outgoing { to: rcpt.clone(), cc: cc.clone(), subject, body, in_reply_to: irt, references: refs };
         let raw = mail::build(&acc, &out);
-        let r = mail::send(&acc, &rcpt, &raw);
+        // hidden copies get the mail and are in no header
+        let mut all = rcpt.clone();
+        for a in cc.iter().chain(bcc.iter()) {
+            if !all.iter().any(|x| x.eq_ignore_ascii_case(a)) {
+                all.push(a.clone());
+            }
+        }
+        let r = mail::send(&acc, &all, &raw);
         // a copy in Sent (Gmail keeps one by itself)
         if r.is_ok() && !mail::is_gmail(&acc) {
             if let Some(sb) = sent_box {
@@ -461,6 +641,7 @@ fn send(ui: &AppWindow, to: String, subject: String, body: String) {
                         let mut v = v.borrow_mut();
                         v.reply_id.clear();
                         v.reply_refs.clear();
+                        v.draft = None;
                     });
                     toast(&ui, "Sent");
                 }
@@ -501,9 +682,12 @@ fn save_att(ui: &AppWindow, i: usize) {
 
 fn view_html(ui: &AppWindow) {
     let Some(h) = V.with(|v| v.borrow().msg.as_ref().and_then(|m| m.html.clone())) else { return };
-    let Some(d) = mail::cache_dir() else { return };
+    // In the session's own folder (memory, gone at the next start): the
+    // browser is kept out of the mail's folders, this one page it may read
+    let d = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).or_else(mail::cache_dir);
+    let Some(d) = d else { return };
     let _ = std::fs::create_dir_all(&d);
-    let f = d.join("view.html");
+    let f = d.join("cheip-mail-view.html");
     let page = format!("<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">{h}");
     if std::fs::write(&f, page).is_ok() {
         crate::ctl_wl::open_url(ui, &format!("file://{}", f.display()));
@@ -638,6 +822,11 @@ fn opened(ui: &AppWindow) {
 
 pub fn wire(ui: &AppWindow, _st: &Shared) {
     let g = ui.global::<MailG>();
+    // new mail: asked once a minute whether it is time to look
+    thread_local! {
+        static CHECK: slint::Timer = slint::Timer::default();
+    }
+    CHECK.with(|t| t.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(60), check_new));
     g.on_opened(|| {
         if let Some(ui) = handle() {
             opened(&ui);
@@ -695,12 +884,45 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                 v.reply_id.clear();
                 v.reply_refs.clear();
             });
-            compose(&ui, String::new(), String::new(), String::new());
+            // what was written and not sent comes back
+            match V.with(|v| v.borrow().draft.clone()) {
+                Some([to, cc, bcc, s, b]) => compose_full(&ui, to, cc, bcc, s, b),
+                None => compose(&ui, String::new(), String::new(), String::new()),
+            }
         }
     });
-    g.on_send(|to, s, b| {
+    g.on_send(|to, cc, bcc, s, b| {
         if let Some(ui) = handle() {
-            send(&ui, to.to_string(), s.to_string(), b.to_string());
+            send(&ui, to.to_string(), cc.to_string(), bcc.to_string(), s.to_string(), b.to_string());
+        }
+    });
+    g.on_keep_draft(|to, cc, bcc, s, b| {
+        let Some(ui) = handle() else { return };
+        // only a new mail: a reply can be started again from its mail
+        let new = V.with(|v| v.borrow().reply_id.is_empty());
+        if new && (!s.trim().is_empty() || !b.trim().is_empty()) && !b.contains("---------- Forwarded message") {
+            V.with(|v| v.borrow_mut().draft = Some([to.to_string(), cc.to_string(), bcc.to_string(), s.to_string(), b.to_string()]));
+            toast(&ui, "Draft kept: tap Write to go on");
+        }
+    });
+    g.on_search(|t| {
+        if let Some(ui) = handle() {
+            search(&ui, t.to_string());
+        }
+    });
+    g.on_search_close(|| {
+        if let Some(ui) = handle() {
+            search_close(&ui);
+        }
+    });
+    g.on_star_open(|| {
+        if let Some(ui) = handle() {
+            star_open(&ui);
+        }
+    });
+    g.on_move_open(|i| {
+        if let Some(ui) = handle() {
+            move_open(&ui, i.max(0) as usize);
         }
     });
     g.on_save_att(|i| {
@@ -744,6 +966,59 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
     });
 }
 
+/// New mail while the app is closed: a look at the inbox every 15 minutes
+/// or every hour (the app's setting, off by default), on its own short
+/// connection, and a notification for what came in
+fn check_new() {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    thread_local! {
+        static LAST: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    }
+    let every = match pref("mail_check").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) {
+        1 => 15 * 60,
+        2 => 60 * 60,
+        _ => return,
+    };
+    if LAST.with(|l| l.get()).is_some_and(|t| t.elapsed().as_secs() < every) {
+        return;
+    }
+    let Some(acc) = V.with(|v| v.borrow().acc.clone()).or_else(mail::load_account) else { return };
+    if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    LAST.with(|l| l.set(Some(Instant::now())));
+    let after: u32 = pref("mail_seen_uid").and_then(|v| v.parse().ok()).unwrap_or(0);
+    crate::bg(move || {
+        let r = Imap::connect(&acc).and_then(|mut m| {
+            let r = mail::new_mail(&mut m, after);
+            m.logout();
+            r
+        });
+        BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+        let Ok((fresh, top)) = r else { return };
+        let _ = slint::invoke_from_event_loop(move || {
+            let (Some(ui), Some(st)) = (handle(), crate::controller::shared()) else { return };
+            let Ok(mut st) = st.try_borrow_mut() else { return };
+            if top != after {
+                st.store.data.prefs.insert("mail_seen_uid".into(), top.to_string());
+                st.store.save();
+            }
+            match fresh.len() {
+                0 => {}
+                1 => {
+                    let m = &fresh[0];
+                    let text = if m.subject.is_empty() { m.snippet.clone() } else { m.subject.clone() };
+                    controller::post(&ui, &mut st, "mail", &m.from, &text, crate::feedback::Sound::Notification);
+                }
+                n => {
+                    let who: Vec<&str> = fresh.iter().map(|m| m.from.as_str()).take(3).collect();
+                    controller::post(&ui, &mut st, "mail", &format!("{n} new mails"), &who.join(", "), crate::feedback::Sound::Notification);
+                }
+            }
+        });
+    });
+}
+
 /// The app was closed: the server connection goes too
 pub fn closed() {
     drop_session();
@@ -753,12 +1028,12 @@ pub fn closed() {
 pub fn preview(ui: &AppWindow) {
     let now = chrono::Local::now().timestamp();
     let rows = vec![
-        Summary { uid: 9, from: "Kickstarter".into(), addr: "no-reply@kickstarter.com".into(), subject: "Your project is ready for review".into(), snippet: "Great news! Our team took a look at Cheip Phone and it is ready to launch".into(), date: now - 600, seen: false, attach: false },
-        Summary { uid: 8, from: "Ghofran".into(), addr: "g@example.com".into(), subject: "Cena stasera?".into(), snippet: "Porto io il pane, tu pensa al dolce".into(), date: now - 3600 * 3, seen: false, attach: false },
-        Summary { uid: 7, from: "GitHub".into(), addr: "noreply@github.com".into(), subject: "[cheip-os] Release 0.6.34 published".into(), snippet: "The release workflow finished. 3 assets uploaded".into(), date: now - 3600 * 26, seen: true, attach: false },
-        Summary { uid: 6, from: "Reddit".into(), addr: "noreply@reddit.com".into(), subject: "Your post in r/windowsphone is trending".into(), snippet: "Cheip OS: I put a new OS on my old Lumia 735 and it runs Android apps".into(), date: now - 3600 * 50, seen: true, attach: false },
-        Summary { uid: 5, from: "Fred".into(), addr: "fred@example.com".into(), subject: "Map component screenshots".into(), snippet: "Here are the screenshots from the client app, the pins look right now".into(), date: now - 3600 * 24 * 4, seen: true, attach: true },
-        Summary { uid: 4, from: "Aruba".into(), addr: "comunicazioni@aruba.it".into(), subject: "Fattura disponibile".into(), snippet: "La fattura del tuo dominio cheipstudio.org è disponibile nell'area clienti".into(), date: now - 3600 * 24 * 9, seen: true, attach: true },
+        Summary { uid: 9, from: "Kickstarter".into(), addr: "no-reply@kickstarter.com".into(), subject: "Your project is ready for review".into(), snippet: "Great news! Our team took a look at Cheip Phone and it is ready to launch".into(), date: now - 600, seen: false, attach: false, flag: false },
+        Summary { uid: 8, from: "Ghofran".into(), addr: "g@example.com".into(), subject: "Cena stasera?".into(), snippet: "Porto io il pane, tu pensa al dolce".into(), date: now - 3600 * 3, seen: false, attach: false, flag: false },
+        Summary { uid: 7, from: "GitHub".into(), addr: "noreply@github.com".into(), subject: "[cheip-os] Release 0.6.34 published".into(), snippet: "The release workflow finished. 3 assets uploaded".into(), date: now - 3600 * 26, seen: true, attach: false, flag: false },
+        Summary { uid: 6, from: "Reddit".into(), addr: "noreply@reddit.com".into(), subject: "Your post in r/windowsphone is trending".into(), snippet: "Cheip OS: I put a new OS on my old Lumia 735 and it runs Android apps".into(), date: now - 3600 * 50, seen: true, attach: false, flag: false },
+        Summary { uid: 5, from: "Fred".into(), addr: "fred@example.com".into(), subject: "Map component screenshots".into(), snippet: "Here are the screenshots from the client app, the pins look right now".into(), date: now - 3600 * 24 * 4, seen: true, attach: true, flag: true },
+        Summary { uid: 4, from: "Aruba".into(), addr: "comunicazioni@aruba.it".into(), subject: "Fattura disponibile".into(), snippet: "La fattura del tuo dominio cheipstudio.org è disponibile nell'area clienti".into(), date: now - 3600 * 24 * 9, seen: true, attach: true, flag: false },
     ];
     V.with(|v| {
         let mut v = v.borrow_mut();

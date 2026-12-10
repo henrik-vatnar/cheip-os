@@ -147,15 +147,14 @@ fn sw_fmt(ms: i64) -> String {
     }
 }
 
-const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 fn days_label(mask: u8) -> String {
     match mask {
-        0 => "Once".into(),
-        0x7f => "Every day".into(),
-        0x1f => "Weekdays".into(),
-        0x60 => "Weekends".into(),
-        m => (0..7).filter(|i| m & (1 << i) != 0).map(|i| DAYS[i]).collect::<Vec<_>>().join(", "),
+        0 => crate::i18n::tr("Once"),
+        0x7f => crate::i18n::tr("Every day"),
+        0x1f => crate::i18n::tr("Weekdays"),
+        0x60 => crate::i18n::tr("Weekends"),
+        m => (0..7).filter(|i| m & (1 << i) != 0).map(|i| crate::i18n::tr(crate::calendar::WEEKDAYS[i]).chars().take(3).collect::<String>()).collect::<Vec<_>>().join(", "),
     }
 }
 
@@ -182,9 +181,9 @@ fn until(t: NaiveDateTime, now: NaiveDateTime) -> String {
     let mins = (t - now).num_minutes() + 1;
     let (h, m) = (mins / 60, mins % 60);
     match (h, m) {
-        (0, m) => format!("In {m} min"),
-        (h, 0) => format!("In {h} h"),
-        (h, m) => format!("In {h} h {m} min"),
+        (0, m) => format!("{} {m} min", crate::i18n::tr("In")),
+        (h, 0) => format!("{} {h} h", crate::i18n::tr("In")),
+        (h, m) => format!("{} {h} h {m} min", crate::i18n::tr("In")),
     }
 }
 
@@ -213,7 +212,7 @@ pub fn push_alarms(ui: &AppWindow, alarms: &[Alarm]) {
             if t.date() == now.date() {
                 format!("{:02}:{:02}", t.hour(), t.minute())
             } else {
-                format!("{} {:02}:{:02}", DAYS[wd], t.hour(), t.minute())
+                format!("{} {:02}:{:02}", crate::i18n::tr(crate::calendar::WEEKDAYS[wd]).chars().take(3).collect::<String>(), t.hour(), t.minute())
             }
         })
         .unwrap_or_default()
@@ -687,8 +686,11 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
             });
             ensure_ticker();
         } else {
-            C.with(|c| c.borrow_mut().snooze_at = Some((now_ms() + 10 * 60_000, label)));
-            crate::controller::toast(&ui, "Snoozed for 10 minutes");
+            // 5, 10 or 15 minutes: the Clock's own setting
+            let mins = crate::controller::shared().and_then(|st| st.try_borrow().ok().and_then(|s| s.store.data.prefs.get("clock_snooze").and_then(|v| v.parse::<usize>().ok())))
+                .map(|i| [5i64, 10, 15][i.min(2)]).unwrap_or(10);
+            C.with(|c| c.borrow_mut().snooze_at = Some((now_ms() + mins * 60_000, label)));
+            crate::controller::toast(&ui, &format!("Snoozed for {mins} minutes"));
         }
     });
 }

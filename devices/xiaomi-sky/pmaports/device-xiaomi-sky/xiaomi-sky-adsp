@@ -1,0 +1,16 @@
+#!/bin/sh
+# Start the ADSP, which runs the battery and charger (pmic-glink). Its
+# charger detection drops the USB gadget; xiaomi-sky-usb-fix reattaches it.
+for r in /sys/class/remoteproc/*; do
+	[ "$(cat "$r/name")" = adsp ] && R=$r
+done
+[ -n "$R" ] || exit 0
+[ "$(cat "$R/state")" = running ] && exit 0
+[ -e /lib/firmware/qcom/sm4450/xiaomi/sky/adsp.mdt ] || { echo "no ADSP firmware"; exit 0; }
+echo start > "$R/state" || exit 1
+
+for i in $(seq 30); do
+	[ -e /sys/class/power_supply/qcom-battmgr-usb ] && break
+	sleep 1
+done
+exec /usr/libexec/xiaomi-sky-usb-fix 10

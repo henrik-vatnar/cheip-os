@@ -21,12 +21,37 @@ Nobody touches the other's part.
 
 ## Releases and channels
 
-1. The owner changes `RELEASE`. The release builds the shell and the apps once, and every device's kernel and boot files, all signed with the one key that lives only in this repository's secrets. Maintainers never sign.
-2. The release goes to the **test** channel for every device. Phones with Test updates on (Settings, Developer options) get it.
-3. Each maintainer installs it on their phone and, if it works, sets `"tested": "<version>"` in their `device.json` (a pull request that merges itself).
-4. The owner writes a version in `STABLE`. Every `ready` device whose `tested` is that version (or newer) moves to it. A device not tested yet stays on its previous stable version: one broken port never holds the others back, and never reaches its users.
+One release, one version, for every device.
 
-The web installer gives each device its stable version: the same one its phones get over the air.
+**What is in an update.** The update repository has one folder per
+processor family (`armv7`, `aarch64`). In each one:
+
+| Package | What | For whom | Made by |
+|---|---|---|---|
+| `cheip-shell`, `postmarketos-ui-cheip`, `cheip-app-*` | boot screen, shell, system apps, services | every device | the owner |
+| `cheip-device-<codename>` (a device's settings and fixes; its kernel later) | what only that device needs | only the phones that have them installed | its maintainer writes them in `devices/<codename>/`, the release builds and signs them |
+
+A phone asks the repository for newer versions of the packages it has. So
+every device gets the shared part with every release, and a device gets its
+own packages only when its maintainer changed them. Nothing of one device
+is ever installed on another.
+
+**The steps.**
+
+1. The owner changes `RELEASE`. The release builds the shell and the apps
+   once per processor family and every device's own packages, all signed
+   with the one key that lives only in this repository's secrets.
+   Maintainers never sign, and their build files run without access to the
+   key.
+2. The release goes to the **test** channel. Phones with Test updates on
+   (Settings, Developer options) get it.
+3. Each maintainer installs it and, if it works, sets
+   `"tested": "<version>"` in their `device.json` (a pull request that
+   merges itself).
+4. The owner writes a version in `STABLE`: it goes to the stable channel.
+
+The web installer gives each device its stable version: the same one its
+phones get over the air.
 
 ## Device status
 
@@ -49,8 +74,9 @@ A fork that wants its own channel generates its own key (`scripts/gen-key.sh`), 
 - [x] Channels test and stable, `STABLE` file, installer on stable
 - [x] *Device check* and *Device merge* workflows, `devices/` folders, `tested` field
 - [x] Installer that recognises the phone
-- [ ] Release matrix over `devices/` (today the Lumia 735 is built directly by `release.yml`)
-- [ ] Per-device repositories `ota/<channel>/devices/<codename>/` and per-device stable versions
+- [x] The shared packages for 64-bit phones in the same repository (`aarch64`)
+- [x] A device's own package (`cheip-device-<codename>`) built in a job without the key, then checked and signed
+- [ ] A device's kernel built and signed the same way
+- [ ] One image per device and the installer reading its `install.json`
+- [ ] A broken release held back for one device only (per-device stable versions)
 - [ ] The Lumia 735 files moved into `devices/microsoft-superman-lte/`
-
-The open items go in when the second device arrives: until then there is nothing to choose between.

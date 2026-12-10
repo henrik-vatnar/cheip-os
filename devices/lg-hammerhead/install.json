@@ -1,0 +1,65 @@
+{
+  "_": "Install steps for the Google Nexus 5 (LG D820/D821, hammerhead). lk2nd goes to the boot partition, Cheip OS to userdata, both from TWRP. Android is replaced.",
+  "methods": {
+    "emmc": {
+      "name": {
+        "en": "Install to the internal memory (TWRP)",
+        "it": "Installa nella memoria interna (TWRP)"
+      },
+      "summary": {
+        "en": "Replaces Android. lk2nd in the boot partition starts Cheip OS from the userdata partition.",
+        "it": "Sostituisce Android. lk2nd nella partizione boot avvia Cheip OS dalla partizione userdata."
+      },
+      "requirements": {
+        "en": [
+          "Nexus 5 (D820 or D821) with the bootloader unlocked (fastboot oem unlock)",
+          "TWRP recovery already installed (any Nexus 5 with a custom ROM has it)",
+          "A USB data cable and adb on the computer",
+          "A backup: everything on the phone is erased"
+        ],
+        "it": [
+          "Nexus 5 (D820 o D821) con il bootloader sbloccato (fastboot oem unlock)",
+          "Recovery TWRP già installata (ce l'ha ogni Nexus 5 con una ROM custom)",
+          "Un cavo USB dati e adb sul computer",
+          "Un backup: tutto quello che c'è sul telefono viene cancellato"
+        ]
+      },
+      "steps": [
+        {
+          "title": {
+            "en": "Start TWRP and back up the phone",
+            "it": "Avvia TWRP e fai il backup"
+          },
+          "body": {
+            "en": "With the phone off, hold Volume Down + Power, choose Recovery Mode. In TWRP back up Boot, System, Data and EFS, then copy the TWRP folder to the computer (adb pull /sdcard/TWRP): userdata, where the backup sits, is erased next.",
+            "it": "A telefono spento, tieni premuti Volume Giù + Accensione e scegli Recovery Mode. In TWRP fai il backup di Boot, System, Data ed EFS, poi copia la cartella TWRP sul computer (adb pull /sdcard/TWRP): userdata, dove sta il backup, viene cancellata dopo."
+          }
+        },
+        {
+          "title": {
+            "en": "Write lk2nd to the boot partition",
+            "it": "Scrivi lk2nd nella partizione boot"
+          },
+          "body": {
+            "en": "adb push lk2nd.img /tmp/ and then adb shell dd if=/tmp/lk2nd.img of=/dev/block/platform/msm_sdcc.1/by-name/boot. Booting the kernel straight from the LG bootloader hangs at the Google logo on most boots: lk2nd is needed.",
+            "it": "adb push lk2nd.img /tmp/ e poi adb shell dd if=/tmp/lk2nd.img of=/dev/block/platform/msm_sdcc.1/by-name/boot. Avviare il kernel direttamente dal bootloader LG si blocca sul logo Google quasi sempre: lk2nd serve."
+          }
+        },
+        {
+          "title": {
+            "en": "Write Cheip OS to userdata",
+            "it": "Scrivi Cheip OS in userdata"
+          },
+          "body": {
+            "en": "Still in TWRP, copy lg-hammerhead.img in pieces of 256 MB to /tmp (TWRP has about 900 MB there) and write each with dd of=/dev/block/platform/msm_sdcc.1/by-name/userdata bs=1M seek=<offset in MB>. Streaming the whole image through adb exec-in lost its last part. Check the result with sha256sum, then power off and start the phone.",
+            "it": "Sempre in TWRP, copia lg-hammerhead.img a pezzi da 256 MB in /tmp (TWRP ha circa 900 MB lì) e scrivi ognuno con dd of=/dev/block/platform/msm_sdcc.1/by-name/userdata bs=1M seek=<posizione in MB>. Mandare l'immagine intera con adb exec-in ne perdeva la parte finale. Controlla il risultato con sha256sum, poi spegni e accendi il telefono."
+          }
+        }
+      ],
+      "revert": {
+        "en": "Start TWRP (Volume Down + Power, Recovery Mode) and restore your backup or install an Android ROM.",
+        "it": "Avvia TWRP (Volume Giù + Accensione, Recovery Mode) e ripristina il backup o installa una ROM Android."
+      }
+    }
+  }
+}

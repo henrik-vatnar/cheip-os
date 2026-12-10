@@ -1,0 +1,337 @@
+From: Cheip OS <noreply@cheipstudio.org>
+Subject: [PATCH] Input: add a Dongwoon DW7800 haptics driver
+
+The DW7800 drives the LRA of the LG G8X ThinQ from a FIFO of signed 8-bit
+samples played at 8 kHz. The driver keeps the FIFO fed with a sine at the
+actuator's resonance (175 Hz here, measured with the phone's microphone)
+while a memless rumble effect plays; the chip stops by itself when the
+FIFO runs dry.
+---
+diff --git a/drivers/input/misc/Kconfig b/drivers/input/misc/Kconfig
+index 94a753fcb..425116ad0 100644
+--- a/drivers/input/misc/Kconfig
++++ b/drivers/input/misc/Kconfig
+@@ -932,6 +932,17 @@ config INPUT_DRV2665_HAPTICS
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called drv2665-haptics.
+ 
++config INPUT_DW7800_HAPTICS
++	tristate "Dongwoon DW7800 haptics support"
++	depends on INPUT && I2C
++	select INPUT_FF_MEMLESS
++	help
++	  Say Y to enable support for the Dongwoon DW7800 LRA driver,
++	  found in the LG G8X ThinQ.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called dw7800-haptics.
++
+ config INPUT_DRV2667_HAPTICS
+ 	tristate "TI DRV2667 haptics support"
+ 	depends on INPUT && I2C
+diff --git a/drivers/input/misc/Makefile b/drivers/input/misc/Makefile
+index 415fc4e29..a90dcc851 100644
+--- a/drivers/input/misc/Makefile
++++ b/drivers/input/misc/Makefile
+@@ -37,6 +37,7 @@ obj-$(CONFIG_INPUT_DA9055_ONKEY)	+= da9055_onkey.o
+ obj-$(CONFIG_INPUT_DA9063_ONKEY)	+= da9063_onkey.o
+ obj-$(CONFIG_INPUT_E3X0_BUTTON)		+= e3x0-button.o
+ obj-$(CONFIG_INPUT_DRV260X_HAPTICS)	+= drv260x.o
++obj-$(CONFIG_INPUT_DW7800_HAPTICS)	+= dw7800-haptics.o
+ obj-$(CONFIG_INPUT_DRV2665_HAPTICS)	+= drv2665.o
+ obj-$(CONFIG_INPUT_DRV2667_HAPTICS)	+= drv2667.o
+ obj-$(CONFIG_INPUT_GPIO_BEEPER)		+= gpio-beeper.o
+diff --git a/drivers/input/misc/dw7800-haptics.c b/drivers/input/misc/dw7800-haptics.c
+new file mode 100644
+index 000000000..a1c09a404
+--- /dev/null
++++ b/drivers/input/misc/dw7800-haptics.c
+@@ -0,0 +1,288 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Dongwoon DW7800 haptic driver
++ *
++ * The DW7800 drives an LRA from a FIFO of signed 8-bit samples, played at a
++ * fixed rate (8 kHz here). The driver keeps the FIFO fed with a sine at the
++ * actuator's resonance while a rumble effect plays. When the FIFO runs dry
++ * for the timeout set in TIMING, the chip stops driving the motor.
++ */
++
++#include <linux/bits.h>
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/input.h>
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/workqueue.h>
++
++#define DW7800_INFO		0x00
++#define DW7800_STATUS		0x02
++#define DW7800_FIFOFULL		0x03
++#define DW7800_DATA		0x04
++#define DW7800_SWRESET		0x05
++#define DW7800_TIMING		0x06
++#define DW7800_LDO		0x07
++#define DW7800_HWRESET		0x08
++
++#define DW7800_INFO_ID		0xf8
++#define DW7800_TIMING_10MS	(2 << 4)
++#define DW7800_TIMING_8KHZ	0
++#define DW7800_LDO_2V8		8
++
++#define DW7800_RATE		8000
++#define DW7800_FIFO_TARGET	80
++/* The I2C controller takes at most 32 bytes per write: register + 31 */
++#define DW7800_CHUNK		31
++
++/* Quarter-wave sine, 64 steps, peak 127 */
++static const u8 dw7800_sine_q[65] = {
++	  0,   3,   6,   9,  12,  16,  19,  22,  25,  28,  31,  34,  37,  40,
++	 43,  46,  49,  51,  54,  57,  60,  63,  65,  68,  71,  73,  76,  78,
++	 81,  83,  85,  88,  90,  92,  94,  96,  98, 100, 102, 104, 106, 107,
++	109, 111, 112, 113, 115, 116, 117, 118, 120, 121, 122, 122, 123, 124,
++	125, 125, 126, 126, 126, 127, 127, 127, 127,
++};
++
++struct dw7800 {
++	struct i2c_client *client;
++	struct input_dev *input;
++	struct work_struct work;
++	u32 resonance;		/* Hz */
++	u32 phase;		/* 0..65535 is one period */
++	unsigned int level;	/* 0..127, read by the worker */
++	bool suspended;
++};
++
++static int dw7800_read(struct dw7800 *dw, u8 reg)
++{
++	return i2c_smbus_read_byte_data(dw->client, reg);
++}
++
++static int dw7800_write(struct dw7800 *dw, u8 reg, u8 val)
++{
++	return i2c_smbus_write_byte_data(dw->client, reg, val);
++}
++
++static s8 dw7800_sine(u32 phase, unsigned int level)
++{
++	unsigned int idx = (phase >> 8) & 0xff;	/* 256 steps per period */
++	unsigned int q = idx & 0x3f;
++	int v;
++
++	switch (idx >> 6) {
++	case 0:
++		v = dw7800_sine_q[q];
++		break;
++	case 1:
++		v = dw7800_sine_q[64 - q];
++		break;
++	case 2:
++		v = -dw7800_sine_q[q];
++		break;
++	default:
++		v = -dw7800_sine_q[64 - q];
++		break;
++	}
++
++	return v * (int)level / 127;
++}
++
++static int dw7800_init_chip(struct dw7800 *dw)
++{
++	int ret;
++
++	ret = dw7800_write(dw, DW7800_SWRESET, 1);
++	if (ret)
++		return ret;
++	usleep_range(1000, 2000);
++
++	ret = dw7800_write(dw, DW7800_TIMING,
++			   DW7800_TIMING_10MS | DW7800_TIMING_8KHZ);
++	if (ret)
++		return ret;
++
++	ret = dw7800_write(dw, DW7800_LDO, DW7800_LDO_2V8);
++	if (ret)
++		return ret;
++
++	/* Take the output stage out of reset */
++	return dw7800_write(dw, DW7800_HWRESET, 0);
++}
++
++static void dw7800_work(struct work_struct *work)
++{
++	struct dw7800 *dw = container_of(work, struct dw7800, work);
++	u32 step = dw->resonance * 65536 / DW7800_RATE;
++	u8 buf[DW7800_CHUNK + 1];
++	unsigned int level;
++	int fifo, i, ret;
++
++	buf[0] = DW7800_DATA;
++
++	while ((level = READ_ONCE(dw->level)) && !READ_ONCE(dw->suspended)) {
++		fifo = dw7800_read(dw, DW7800_FIFOFULL);
++		if (fifo < 0) {
++			dev_err_ratelimited(&dw->client->dev,
++					    "FIFO read failed: %d\n", fifo);
++			break;
++		}
++
++		if (fifo > DW7800_FIFO_TARGET) {
++			usleep_range(1000, 1500);
++			continue;
++		}
++
++		for (i = 1; i <= DW7800_CHUNK; i++) {
++			buf[i] = dw7800_sine(dw->phase, level);
++			dw->phase = (dw->phase + step) & 0xffff;
++		}
++
++		ret = i2c_master_send(dw->client, buf, sizeof(buf));
++		if (ret < 0) {
++			dev_err_ratelimited(&dw->client->dev,
++					    "FIFO write failed: %d\n", ret);
++			break;
++		}
++	}
++
++	/* The chip stops on its own once the FIFO has run dry */
++	dw->phase = 0;
++}
++
++static int dw7800_play(struct input_dev *input, void *data,
++		       struct ff_effect *effect)
++{
++	struct dw7800 *dw = input_get_drvdata(input);
++	unsigned int mag;
++
++	mag = max_t(unsigned int, effect->u.rumble.strong_magnitude,
++		    effect->u.rumble.weak_magnitude / 2);
++
++	WRITE_ONCE(dw->level, mag ? max(1U, mag * 127 / 0xffff) : 0);
++	if (mag)
++		queue_work(system_highpri_wq, &dw->work);
++
++	return 0;
++}
++
++static void dw7800_close(struct input_dev *input)
++{
++	struct dw7800 *dw = input_get_drvdata(input);
++
++	WRITE_ONCE(dw->level, 0);
++	cancel_work_sync(&dw->work);
++}
++
++static int dw7800_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct dw7800 *dw;
++	int ret;
++
++	dw = devm_kzalloc(dev, sizeof(*dw), GFP_KERNEL);
++	if (!dw)
++		return -ENOMEM;
++
++	dw->client = client;
++	INIT_WORK(&dw->work, dw7800_work);
++
++	dw->resonance = 175;
++	of_property_read_u32(dev->of_node, "dongwoon,resonance-hz",
++			     &dw->resonance);
++	if (!dw->resonance || dw->resonance >= DW7800_RATE / 2)
++		return dev_err_probe(dev, -EINVAL, "bad resonance %u Hz\n",
++				     dw->resonance);
++
++	ret = dw7800_read(dw, DW7800_INFO);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "no answer\n");
++	if (ret != DW7800_INFO_ID)
++		return dev_err_probe(dev, -ENODEV, "unknown id 0x%02x\n", ret);
++
++	ret = dw7800_init_chip(dw);
++	if (ret)
++		return dev_err_probe(dev, ret, "init failed\n");
++
++	dw->input = devm_input_allocate_device(dev);
++	if (!dw->input)
++		return -ENOMEM;
++
++	dw->input->name = "dw7800-haptics";
++	dw->input->id.bustype = BUS_I2C;
++	dw->input->close = dw7800_close;
++	input_set_drvdata(dw->input, dw);
++	input_set_capability(dw->input, EV_FF, FF_RUMBLE);
++
++	ret = input_ff_create_memless(dw->input, NULL, dw7800_play);
++	if (ret)
++		return dev_err_probe(dev, ret, "ff setup failed\n");
++
++	ret = input_register_device(dw->input);
++	if (ret)
++		return dev_err_probe(dev, ret, "input register failed\n");
++
++	i2c_set_clientdata(client, dw);
++	dev_info(dev, "DW7800, LRA at %u Hz\n", dw->resonance);
++
++	return 0;
++}
++
++static void dw7800_remove(struct i2c_client *client)
++{
++	struct dw7800 *dw = i2c_get_clientdata(client);
++
++	WRITE_ONCE(dw->level, 0);
++	cancel_work_sync(&dw->work);
++}
++
++static int dw7800_suspend(struct device *dev)
++{
++	struct dw7800 *dw = dev_get_drvdata(dev);
++
++	WRITE_ONCE(dw->suspended, true);
++	cancel_work_sync(&dw->work);
++
++	return 0;
++}
++
++static int dw7800_resume(struct device *dev)
++{
++	struct dw7800 *dw = dev_get_drvdata(dev);
++
++	WRITE_ONCE(dw->suspended, false);
++	if (READ_ONCE(dw->level))
++		queue_work(system_highpri_wq, &dw->work);
++
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(dw7800_pm_ops, dw7800_suspend, dw7800_resume);
++
++static const struct of_device_id dw7800_of_match[] = {
++	{ .compatible = "dongwoon,dw7800" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, dw7800_of_match);
++
++static const struct i2c_device_id dw7800_id[] = {
++	{ "dw7800" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, dw7800_id);
++
++static struct i2c_driver dw7800_driver = {
++	.driver = {
++		.name = "dw7800-haptics",
++		.of_match_table = dw7800_of_match,
++		.pm = pm_sleep_ptr(&dw7800_pm_ops),
++	},
++	.probe = dw7800_probe,
++	.remove = dw7800_remove,
++	.id_table = dw7800_id,
++};
++module_i2c_driver(dw7800_driver);
++
++MODULE_DESCRIPTION("Dongwoon DW7800 haptic driver");
++MODULE_LICENSE("GPL");

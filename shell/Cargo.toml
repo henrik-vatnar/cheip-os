@@ -24,6 +24,10 @@ required-features = ["screens"]
 name = "wltest"
 required-features = ["native"]
 
+[[bin]]
+name = "camtest"
+required-features = ["native"]
+
 [features]
 default = ["desktop"]
 # Sviluppo su PC: finestra 360x640
@@ -42,7 +46,7 @@ device = [
 # Telefono con Skia (Ganesh GLES) sul pipe MDP: meno CPU per frame di FemtoVG
 device-skia = ["device", "slint/renderer-skia-opengl"]
 # Tutto ciò che parla col sistema: GStreamer, rete, tag audio
-native = ["dep:smithay", "dep:sha2", "dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-video", "dep:lofty", "dep:ureq", "dep:libc", "dep:rustls", "dep:webpki-roots", "dep:mailparse"]
+native = ["dep:smithay", "dep:sha2", "dep:ring", "dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-video", "dep:lofty", "dep:ureq", "dep:libc", "dep:rustls", "dep:webpki-roots", "dep:mailparse", "dep:grammers-client", "dep:grammers-session", "dep:grammers-mtsender", "dep:tokio", "dep:tiny-skia", "dep:flate2", "dep:num-bigint", "dep:sha1", "dep:getrandom"]
 # Demo interattiva nel browser (WebAssembly), con file e media finti incorporati
 web = ["slint/backend-winit", "slint/renderer-femtovg", "dep:wasm-bindgen", "dep:web-sys", "chrono/wasmbind"]
 # Screenshot headless delle schermate
@@ -50,6 +54,8 @@ screens = ["native", "dep:i-slint-core", "slint/renderer-software", "slint/softw
 
 [dependencies]
 sha2 = { version = "0.10", optional = true }
+# The vault (saved passwords under the screen lock): the same ring rustls uses
+ring = { version = "0.17", optional = true }
 # Wayland compositor for outside apps (browser, Android via Waydroid): protocol side only, the shell draws
 smithay = { version = "0.7", default-features = false, features = ["wayland_frontend"], optional = true }
 web-time = "1"
@@ -74,10 +80,22 @@ lofty = { version = "0.25", optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
 web-sys = { version = "0.3", optional = true, features = ["Window", "Navigator", "AudioContext", "BaseAudioContext", "AudioNode", "AudioParam", "AudioDestinationNode", "OscillatorNode", "OscillatorType", "GainNode", "AudioScheduledSourceNode"] }
 libc = { version = "0.2", optional = true }
+# Maps: vector tiles drawn into pictures, and tiles that come gzipped
+tiny-skia = { version = "0.11", optional = true }
+flate2 = { version = "1", optional = true }
+# Novagram calls: the Diffie-Hellman keys and their fingerprint
+num-bigint = { version = "0.4", optional = true }
+sha1 = { version = "0.10", optional = true }
+getrandom = { version = "0.2", optional = true }
 # Mail (IMAP and SMTP over TLS): the same rustls ureq already brings
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"], optional = true }
 webpki-roots = { version = "0.26", optional = true }
 mailparse = { version = "0.16", optional = true }
+# Novagram (Telegram, MTProto in Rust): the app's own files are in apps/novagram
+grammers-client = { version = "0.12", optional = true }
+grammers-session = { version = "0.12", default-features = false, features = ["serde"], optional = true }
+grammers-mtsender = { version = "0.12", optional = true }
+tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net"], optional = true }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 once_cell = "1"
 material-colors = { version = "0.5.0", features = ["quantize"] }

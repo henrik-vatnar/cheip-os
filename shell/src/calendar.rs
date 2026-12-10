@@ -25,12 +25,16 @@ pub fn iso(year: i32, month: u32, day: u32) -> String {
 
 /// "Wednesday, November 25"
 pub fn long_label(d: NaiveDate) -> String {
-    format!("{}, {} {}", WEEKDAYS[d.weekday().num_days_from_monday() as usize], MONTHS[d.month0() as usize], d.day())
+    let wd = crate::i18n::tr(WEEKDAYS[d.weekday().num_days_from_monday() as usize]);
+    let mo = crate::i18n::tr(MONTHS[d.month0() as usize]);
+    // English "Wednesday, December 9"; the other languages "mercoledì 9 dicembre"
+    if crate::i18n::current() == "en" { format!("{wd}, {mo} {}", d.day()) } else { format!("{wd} {} {mo}", d.day()) }
 }
 
 /// "Nov 25"
 pub fn short_label(d: NaiveDate) -> String {
-    format!("{} {}", &MONTHS[d.month0() as usize][..3], d.day())
+    let mo: String = crate::i18n::tr(MONTHS[d.month0() as usize]).chars().take(3).collect();
+    if crate::i18n::current() == "en" { format!("{mo} {}", d.day()) } else { format!("{} {mo}", d.day()) }
 }
 
 pub fn shift_month(year: i32, month: u32, delta: i32) -> (i32, u32) {

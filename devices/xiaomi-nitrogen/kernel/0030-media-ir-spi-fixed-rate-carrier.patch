@@ -1,0 +1,131 @@
+Subject: [PATCH] media: rc: ir-spi: Draw the carrier at a fixed SPI rate (Mi MAX 3)
+
+ir-spi sets the SPI clock to 16 times the carrier (608 kHz for 38 kHz). The
+slowest step of this SoC's QUP SPI clock is 960 kHz and the clock driver
+rounds up, so the carrier would be 60 kHz and every pulse and space 37%
+short: no TV understands that, although the write succeeds.
+
+Send at spi-max-frequency instead, set to 960000, which the clock can do,
+and draw the carrier into the pulses bit by bit.
+
+---
+diff --git a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+--- a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
++++ b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+@@ -179,7 +179,7 @@
+ 		ir-transmitter@0 {
+ 			compatible = "ir-spi-led";
+ 			reg = <0>;
+-			spi-max-frequency = <1000000>;
++			spi-max-frequency = <960000>;
+ 		};
+ 	};
+ };
+--- a/drivers/media/rc/ir-spi.c
++++ b/drivers/media/rc/ir-spi.c
+@@ -8,6 +8,7 @@
+ #include <linux/device.h>
+ #include <linux/err.h>
+ #include <linux/math.h>
++#include <linux/math64.h>
+ #include <linux/module.h>
+ #include <linux/property.h>
+ #include <linux/regulator/consumer.h>
+@@ -25,9 +26,7 @@
+ struct ir_spi_data {
+ 	u32 freq;
+ 	bool negated;
+-
+-	u16 pulse;
+-	u16 space;
++	u32 duty;
+ 
+ 	struct rc_dev *rc;
+ 	struct spi_device *spi;
+@@ -38,41 +37,44 @@
+ {
+ 	int i;
+ 	int ret;
+-	unsigned int len = 0;
+ 	struct ir_spi_data *idata = dev->priv;
+ 	struct spi_transfer xfer;
+-	u16 *tx_buf;
++	u32 rate = idata->spi->max_speed_hz;
++	u32 high = div_u64((u64)rate * idata->duty, 100);
++	u32 phase, pos = 0, end, len;
++	u64 us = 0;
++	u8 *tx_buf;
+ 
+-	/* convert the pulse/space signal to raw binary signal */
+-	for (i = 0; i < count; i++) {
+-		buffer[i] = DIV_ROUND_CLOSEST_ULL((u64)buffer[i] * idata->freq,
+-						  1000000);
+-		len += buffer[i];
+-	}
++	for (i = 0; i < count; i++)
++		us += buffer[i];
+ 
+-	tx_buf = kmalloc_array(len, sizeof(*tx_buf), GFP_KERNEL);
++	len = DIV_ROUND_UP_ULL(us * rate, 8 * 1000000);
++	tx_buf = kmalloc(len, GFP_KERNEL);
+ 	if (!tx_buf)
+ 		return -ENOMEM;
++	memset(tx_buf, idata->negated ? 0xff : 0, len);
+ 
+-	len = 0;
++	/*
++	 * One bit per sample at the fixed SPI rate, MSB first. Even entries
++	 * of buffer are pulses: the carrier is drawn into them.
++	 */
++	us = 0;
+ 	for (i = 0; i < count; i++) {
+-		int j;
+-		u16 val;
+-
+-		/*
+-		 * The first value in buffer is a pulse, so that 0, 2, 4, ...
+-		 * contain a pulse duration. On the contrary, 1, 3, 5, ...
+-		 * contain a space duration.
+-		 */
+-		val = (i % 2) ? idata->space : idata->pulse;
+-		for (j = 0; j < buffer[i]; j++)
+-			tx_buf[len++] = val;
++		us += buffer[i];
++		end = div_u64(us * rate, 1000000);
++		for (phase = 0; pos < end; pos++) {
++			if (!(i % 2) && phase < high)
++				tx_buf[pos / 8] ^= 0x80 >> (pos % 8);
++			phase += idata->freq;
++			if (phase >= rate)
++				phase -= rate;
++		}
+ 	}
+ 
+ 	memset(&xfer, 0, sizeof(xfer));
+ 
+-	xfer.speed_hz = idata->freq * IR_SPI_BITS_PER_PULSE;
+-	xfer.len = len * sizeof(*tx_buf);
++	xfer.speed_hz = rate;
++	xfer.len = len;
+ 	xfer.tx_buf = tx_buf;
+ 
+ 	ret = regulator_enable(idata->regulator);
+@@ -110,16 +112,8 @@
+ static int ir_spi_set_duty_cycle(struct rc_dev *dev, u32 duty_cycle)
+ {
+ 	struct ir_spi_data *idata = dev->priv;
+-	int bits = (duty_cycle * 15) / 100;
+-
+-	idata->pulse = GENMASK(bits, 0);
+-
+-	if (idata->negated) {
+-		idata->pulse = ~idata->pulse;
+-		idata->space = 0xffff;
+-	} else {
+-		idata->space = 0;
+-	}
++
++	idata->duty = duty_cycle;
+ 
+ 	return 0;
+ }

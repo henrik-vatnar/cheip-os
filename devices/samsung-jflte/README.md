@@ -79,8 +79,9 @@ Tested on a GT-I9505 (12/2026).
 Works: display (60 Hz), touch, GPU (freedreno, Skia GL), Wi-Fi, audio
 (speaker, 44.1 and 48 kHz, several programs at once), headphone jack
 detection, Bluetooth (on, scan), charging and battery, USB networking,
-power/volume/home keys, CPU frequency scaling (up to 1.89 GHz), web
-browser, YouTube in the browser (360p).
+power/volume/home keys, the Menu and Back touch keys (with their
+light), the flashlight (quick settings), CPU frequency scaling (up
+to 1.89 GHz), web browser, YouTube in the browser (360p).
 
 Partly: video playback is choppy (~15 fps; the CPU is not the limit,
 the video frame path to the screen still needs work); only s2idle sleep;
@@ -89,11 +90,19 @@ the shell's own screenshots come out black (the screen buffer itself is
 fine).
 
 Missing: rotation, light and proximity sensors (not in the kernel device
-tree yet), camera and flashlight (kernel support is in `s4_staging`, the
-shell side is Lumia-specific), vibration, modem (calls, SMS, mobile
-data), GPS, deep sleep, the Menu and Back touch keys beside Home. Those
-sit on a separate Cypress touchkey chip, as in Samsung's own kernel: the
-`rmi4-f1a` node in the mainline device tree does not match this phone
-(its Synaptics controller reports F01, F12, F34, F51, F54 and F55, no
-F1A). The shell already handles `KEY_BACK` and `KEY_MENU` once a driver
-sends them.
+tree yet), the camera app (the rear camera itself streams 1440x1080
+NV21 through `m10mo` and camss; the Camera app is written for the
+Lumia), vibration, modem (calls, SMS, mobile
+data), GPS, deep sleep.
+
+The Menu and Back touch keys sit on a separate Cypress chip, as in
+Samsung's own kernel, not on the touchscreen: the kernel package adds it
+on a bit-banged I2C bus (SDA GPIO 33, SCL GPIO 26, interrupt PM8921 GPIO
+31, address 0x20) with the mainline `tm2-touchkey` driver
+(`coreriver,tc360-touchkey`), and drops the `rmi4-f1a` node, which does
+not match this phone.
+
+The rear LED is driven by the camera ISP, not by a LED chip (Samsung's
+`jc` driver: category `0x0d`, register `0x29`). The kernel package
+gives the `m10mo` driver a `white:torch` LED that starts the ISP when
+needed; the shell's flashlight toggle finds it by name.

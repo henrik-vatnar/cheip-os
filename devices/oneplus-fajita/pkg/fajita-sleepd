@@ -1,0 +1,59 @@
+#!/bin/sh
+# OnePlus 6T: true sleep (s2idle) while the screen is off.
+#
+# Cheip OS only turns the panel off (about 160 mA here, a full battery in
+# under a day). In s2idle the phone took about 40 mA (measured 2026-12-07).
+# The phone sleeps when ALL of these hold:
+#   - the shell says the screen is off (/run/cheip-screen-off), for 30 s
+#   - no charger or PC on the cable
+#   - no sound is playing (music with the screen off keeps going)
+#   - /var/lib/cheip/fajita-nosleep does not exist (the off switch)
+# The power button, the charger and the clock wake it. It wakes by itself
+# every 15 minutes for a few seconds so the shell's timers can catch up.
+LOG=/var/log/cheip-fajita-sleep.txt
+OFF=/run/cheip-screen-off
+WAIT=30      # s of screen off before the first sleep
+AWAKE=8      # s awake after every wake-up, so a key press reaches the shell
+PERIOD=900   # s: longest sleep in one go
+
+log() { echo "$(date '+%m-%d %H:%M:%S') $*" >> "$LOG"; }
+on_cable() {
+	for p in /sys/class/power_supply/*; do
+		case "$(cat "$p/type" 2>/dev/null)" in
+		USB*|Mains|Wireless) [ "$(cat "$p/online" 2>/dev/null)" = 1 ] && return 0 ;;
+		esac
+	done
+	return 1
+}
+sound_on() { grep -qs "state: RUNNING" /proc/asound/card*/pcm*/sub*/status; }
+may_sleep() {
+	[ -e "$OFF" ] || return 1
+	[ -e /var/lib/cheip/fajita-nosleep ] && return 1
+	on_cable && return 1
+	sound_on && return 1
+	return 0
+}
+
+# keep the log small
+[ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 200000 ] && mv -f "$LOG" "$LOG.old"
+log "start (pid $$)"
+since=0
+while :; do
+	if ! may_sleep; then since=0; sleep 5; continue; fi
+	since=$((since + 5))
+	if [ "$since" -lt "$WAIT" ]; then sleep 5; continue; fi
+	before=$(cat /sys/power/suspend_stats/success 2>/dev/null)
+	t0=$(date +%s)
+	rtcwake -m freeze -s "$PERIOD" >/dev/null 2>&1
+	t1=$(date +%s)
+	after=$(cat /sys/power/suspend_stats/success 2>/dev/null)
+	if [ "$after" = "$before" ]; then
+		log "sleep refused (fail $(cat /sys/power/suspend_stats/fail 2>/dev/null), last $(cat /sys/power/suspend_stats/last_failed_dev 2>/dev/null)): waiting 60 s"
+		sleep 60
+	else
+		log "slept $((t1 - t0)) s"
+	fi
+	# awake for a moment: a power key press turns the screen on in this time
+	sleep "$AWAKE"
+	since=$WAIT
+done

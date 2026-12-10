@@ -79,6 +79,9 @@ section { padding: clamp(72px, 10vw, 128px) 0; }
 .strip figure { flex: 0 0 auto; scroll-snap-align: center; text-align: center; }
 .strip img { height: clamp(300px, 40vw, 440px); width: auto; filter: drop-shadow(0 26px 30px rgba(0, 0, 0, .4)); }
 .strip figcaption { margin-top: 10px; font-size: 15px; color: #a9cbc3; }
+/* a mouse drags the strip (index script); snapping waits until it lets go */
+@media (pointer: fine) { .strip { cursor: grab; } }
+.strip.drag { cursor: grabbing; scroll-snap-type: none; user-select: none; }
 
 /* apps */
 .apps .wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; align-items: center; }
@@ -226,15 +229,55 @@ dialog .btn.ghost { color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--line)
 }
 .ed img.swap { opacity: 0; }
 
-/* what works, one card per device (from each device.json) */
-.works .dcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 20px; margin-top: 36px; }
-.works .dcards article { padding: 24px 26px; border-radius: 28px; background: var(--mist); }
-.works .dcards h3 { margin: 0; }
-.works .dcards .meta { margin: 8px 0 14px; display: flex; gap: 10px; align-items: center; color: var(--ink2); font-size: 15px; }
-.works .dcards ul { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
-.works .dcards li { border: 0; padding: 6px 14px; border-radius: 99px; font-size: 15px; font-weight: 600; background: #fff; }
-.works .dcards li.ok { color: var(--ok); }
-.works .dcards li.no { color: var(--wip); }
-.works .dcards p.lbl { margin: 14px 0 8px; font-size: 13px; font-weight: 650; color: var(--ink2); }
-.works .dcards p { color: var(--ink2); font-size: 16px; }
+/* devices: one row each, tap to open; how far the port is as a bar */
+.devs li { display: block; padding: 0; }
+.devs summary { display: flex; align-items: center; gap: 14px; padding: 18px 0; cursor: pointer; list-style: none; }
+.devs summary::-webkit-details-marker { display: none; }
+.devs summary .n { flex: 0 1 auto; }
+.devs summary .n::after { content: ""; display: inline-block; width: 8px; height: 8px; margin-left: 12px; border-right: 2.5px solid var(--ink2); border-bottom: 2.5px solid var(--ink2); transform: translateY(-4px) rotate(45deg); transition: transform .2s; }
+.devs details[open] summary .n::after { transform: translateY(0) rotate(225deg); }
+.devs summary .st { margin-left: 0; }
+.pbar { flex: 1 1 60px; max-width: 220px; height: 8px; margin-left: auto; border-radius: 99px; background: var(--line); overflow: hidden; }
+.pbar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #2bb673, #7fe0b0); transition: width .6s cubic-bezier(.2,.8,.2,1); }
+.pc { font-size: 14px; font-weight: 650; color: var(--ink2); min-width: 40px; text-align: right; }
+.devs summary .pbar + .pc + .st, .devs summary .st:only-of-type { flex: none; }
+.devs summary > .st:nth-child(2) { margin-left: auto; }
+.devs .dv { padding: 0 0 26px; font-size: 16px; font-weight: 500; }
+.devs .dv .by, .devs .dv .lbl { color: var(--ink2); font-size: 14px; margin: 0 0 10px; }
+.devs .dv .lbl { margin-top: 14px; font-weight: 650; }
+.devs .fx { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; }
+.devs .fx li { border: 0; padding: 6px 14px; border-radius: 99px; font-size: 14px; font-weight: 600; background: #fff; }
+.devs .fx li.ok { color: var(--ok); }
+.devs .fx li.no { color: var(--wip); }
+.devs .dv .btn { margin-top: 20px; }
+@media (max-width: 600px) { .devs summary { flex-wrap: wrap; } .devs summary .n { flex-basis: 100%; } .pbar { margin-left: 0; max-width: none; } }
+/* installer: brand and model */
+.picker { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; max-width: 640px; }
+.picker label { display: grid; gap: 8px; font-size: 14px; font-weight: 650; color: #cfe5df; }
+.picker select { font: 600 17px var(--font); padding: 14px 44px 14px 18px; border-radius: 18px; border: 0; color: var(--deep); background: var(--foam) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='9'%3E%3Cpath d='M1 1l6 6 6-6' fill='none' stroke='%230b2a26' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E") no-repeat right 18px center; appearance: none; -webkit-appearance: none; cursor: pointer; }
+.picker select:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+.pmeta { display: flex; gap: 12px; align-items: center; margin: 10px 0 0; color: var(--ink2); font-size: 15px; }
+.pmeta .st { font-size: 13px; font-weight: 650; padding: 5px 12px; border-radius: 99px; }
+.prog { display: flex; align-items: center; gap: 14px; margin: 22px 0 6px; max-width: 560px; }
+.prog .lbl { font-size: 14px; font-weight: 650; color: var(--ink2); white-space: nowrap; }
+.prog .pbar { max-width: none; margin: 0; height: 10px; }
 .works h2.every { margin-top: 72px; }
+/* installer: a port's own install steps */
+.guide { margin: 34px 0 8px; max-width: 760px; }
+.guide .warn { margin: 10px 0 18px; padding: 14px 18px; border-radius: 18px; background: #fbe9cf; color: #6b3f00; font-size: 15px; }
+.guide .way { border-radius: 24px; background: #fff; margin-bottom: 12px; padding: 0 22px; }
+.guide .way summary { cursor: pointer; padding: 18px 0; font-weight: 650; font-size: 18px; list-style: none; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.guide .way summary::-webkit-details-marker { display: none; }
+.guide .way summary::after { content: ""; flex: none; width: 9px; height: 9px; border-right: 2.5px solid var(--ink2); border-bottom: 2.5px solid var(--ink2); transform: rotate(45deg); transition: transform .2s; }
+.guide .way[open] summary::after { transform: rotate(225deg); }
+.guide .sum { color: var(--ink2); font-size: 16px; margin: 0 0 14px; }
+.guide .lbl { font-size: 13px; font-weight: 650; color: var(--ink2); margin: 16px 0 8px; }
+.guide .need { margin: 0 0 6px; padding-left: 20px; font-size: 15px; }
+.guide .need li { margin: 4px 0; }
+.guide .steps { list-style: none; counter-reset: st; margin: 18px 0 22px; padding: 0; }
+.guide .steps li { counter-increment: st; position: relative; padding: 0 0 20px 46px; }
+.guide .steps li::before { content: counter(st); position: absolute; left: 0; top: -2px; width: 30px; height: 30px; border-radius: 50%; background: var(--foam); color: var(--deep); font-weight: 700; font-size: 14px; display: grid; place-items: center; }
+.guide .steps li:not(:last-child)::after { content: ""; position: absolute; left: 14px; top: 32px; bottom: 4px; width: 2px; background: var(--line); }
+.guide .steps strong { display: block; font-size: 17px; }
+.guide .steps p { margin: 6px 0 0; font-size: 15px; color: var(--ink2); overflow-wrap: anywhere; }
+.guide code { font: 500 13px ui-monospace, Menlo, Consolas, monospace; background: var(--mist, #eef4f1); padding: 2px 6px; border-radius: 6px; overflow-wrap: anywhere; }

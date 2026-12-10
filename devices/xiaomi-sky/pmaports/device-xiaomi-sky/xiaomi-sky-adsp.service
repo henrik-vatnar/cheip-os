@@ -1,0 +1,14 @@
+[Unit]
+Description=Start the ADSP (battery and charger) and reattach USB
+After=systemd-udevd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/xiaomi-sky-adsp
+RemainAfterExit=yes
+# oneshot units wait forever by default: if the ADSP never comes up (once after
+# a touch driver oops), give up so the boot and logins are not stuck behind it
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

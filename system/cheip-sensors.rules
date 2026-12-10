@@ -1,0 +1,8 @@
+// The shell runs outside a login session (as the phone's normal user, as
+// root up to 0.6.34), so the "active session" default of iio-sensor-proxy
+// does not cover it: let it claim the sensors (auto-rotate, adaptive
+// brightness).
+polkit.addRule(function(action, subject) {
+	if (action.id == "net.hadess.SensorProxy.claim-sensor" && (subject.user == "root" || subject.isInGroup("wheel")))
+		return polkit.Result.YES;
+});

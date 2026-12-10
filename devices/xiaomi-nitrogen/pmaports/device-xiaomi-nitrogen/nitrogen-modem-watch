@@ -1,0 +1,25 @@
+#!/bin/sh
+# ModemManager leaves a modem "disabled" (radio off) until somebody enables
+# it, and without mobile data nothing here would: no network, no SMS. Enable
+# it whenever it is ready, except in airplane mode (flag of cheip-airplane).
+# Nothing happens without a SIM (state "failed") or before its PIN ("locked").
+FLAG=/var/lib/cheip/airplane
+last=
+while true; do
+	info=$(mmcli -m any -K 2>/dev/null)
+	state=$(printf '%s\n' "$info" | sed -n 's/^modem\.generic\.state  *: *//p')
+	power=$(printf '%s\n' "$info" | sed -n 's/^modem\.generic\.power-state  *: *//p')
+	if [ "$state" != "$last" ]; then
+		echo "$(date '+%F %T') modem: ${state:-not found}"
+		last=$state
+	fi
+	if [ -e "$FLAG" ]; then
+		case "$state" in
+			enabled|searching|registered|connecting|connected) mmcli -m any --disable ;;
+			disabled) [ "$power" = low ] || mmcli -m any --set-power-state-low ;;
+		esac
+	elif [ "$state" = disabled ]; then
+		mmcli -m any --enable
+	fi
+	sleep 15
+done

@@ -1,0 +1,23 @@
+From: Cheip OS <noreply@cheipos>
+Subject: [PATCH] clk: qcom: dispcc-sm4450: don't set the DSI PLL rate from byte0_div
+
+The DSI host sets byte_intf_clk to half the byte clock after setting the
+byte clock. With CLK_SET_RATE_PARENT on disp_cc_mdss_byte0_div_clk_src
+that request goes up through byte0_clk_src to the DSI PLL, which halves
+the link rate instead of setting the divider. The panel then gets half
+the bandwidth and DSI reports FIFO overflow/underflow on every line.
+Other dispcc drivers (SM8450, SM8550) don't set the flag on this divider.
+
+How tested: Redmi 12 5G (XIG03); see the device's STATUS.md.
+---
+diff -urN a/drivers/clk/qcom/dispcc-sm4450.c b/drivers/clk/qcom/dispcc-sm4450.c
+--- a/drivers/clk/qcom/dispcc-sm4450.c	2026-12-09 22:36:23.288152170 +0900
++++ b/drivers/clk/qcom/dispcc-sm4450.c	2026-12-09 22:36:24.814560134 +0900
+@@ -335,7 +335,6 @@
+ 			&disp_cc_mdss_byte0_clk_src.clkr.hw,
+ 		},
+ 		.num_parents = 1,
+-		.flags = CLK_SET_RATE_PARENT,
+ 		.ops = &clk_regmap_div_ops,
+ 	},
+ };

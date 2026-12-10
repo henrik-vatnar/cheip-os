@@ -1,0 +1,486 @@
+#!/usr/bin/env python3
+"""Location from the modem's GPS (QMI LOC service over QRTR). Run as root.
+
+    cheip-location                 one fix, for the shell, as lines on stdout:
+        M <message>   S <satellites heard> <used>   P <lat> <lon> <metres>
+        E <message>
+    cheip-location test            watch satellites, signals and the fix
+        --xtra      download satellite predictions and give them to the modem
+        --unlock    remove the modem's GPS lock (the modem may remember this)
+        --online    switch the modem's radio on during the test, then back
+        --nmea      also print the raw NMEA sentences
+        --seconds N how long (600)
+"""
+import argparse
+import select
+import signal
+import socket
+import struct
+import sys
+import time
+import urllib.request
+
+DMS, LOC = 2, 16
+CTRL_PORT, NEW_SERVER, NEW_LOOKUP = 0xFFFFFFFE, 4, 10
+REQUEST, RESPONSE, INDICATION = 0, 2, 4
+
+# LOC messages
+REGISTER, START, STOP = 0x21, 0x22, 0x23
+POSITION, SV_INFO, NMEA = 0x24, 0x25, 0x26
+WANT_TIME, WANT_ORBITS, ENGINE_STATE = 0x28, 0x29, 0x2B
+ORBITS_PART, ORBITS_SOURCE, ORBITS_VALIDITY, INJECT_TIME = 0x35, 0x36, 0x37, 0x38
+SET_LOCK, GET_LOCK, SET_MODE, XTRA_PART = 0x3A, 0x3B, 0x4A, 0xA7
+
+SYSTEMS = {1: "GPS", 2: "Galileo", 3: "SBAS", 4: "BeiDou", 5: "GLONASS", 6: "QZSS"}
+SESSION = {0: "fix", 1: "searching", 2: "failed", 3: "timeout", 4: "stopped",
+           5: "bad request", 6: "GPS locked or radio offline"}
+LOCKS = {1: "none (good)", 2: "own requests blocked", 3: "network requests blocked",
+         4: "everything blocked"}
+MODES = {0: "online", 1: "low power (radio off)", 3: "offline", 6: "persistent low power",
+         7: "low power"}
+XTRA_URL = "http://xtrapath1.izatcloud.net/xtra3grc.bin"
+# a clock before this was never set
+CLOCK_FLOOR = 1796083200  # 2026-12-01
+
+
+class Fail(Exception):
+    pass
+
+
+def tlv(kind, data):
+    return struct.pack("<BH", kind, len(data)) + data
+
+
+def parse_tlvs(data):
+    out = {}
+    while len(data) >= 3:
+        kind, size = struct.unpack_from("<BH", data)
+        out[kind] = data[3:3 + size]
+        data = data[3 + size:]
+    return out
+
+
+def num(tlvs, kind, fmt):
+    v = tlvs.get(kind)
+    return struct.unpack_from("<" + fmt, v)[0] if v and len(v) >= struct.calcsize(fmt) else None
+
+
+def find_service(service):
+    with socket.socket(socket.AF_QIPCRTR, socket.SOCK_DGRAM) as s:
+        s.settimeout(3)
+        node = s.getsockname()[0]
+        s.sendto(struct.pack("<IIIII", NEW_LOOKUP, service, 0, 0, 0), (node, CTRL_PORT))
+        while True:
+            pkt = s.recv(64)
+            if len(pkt) < 20:
+                continue
+            cmd, found, _, srv_node, port = struct.unpack_from("<IIIII", pkt)
+            if cmd != NEW_SERVER:
+                continue
+            if not (found or srv_node or port):  # end of the list
+                raise Fail("The modem does not offer this service (is it running?)")
+            if found == service:
+                return (srv_node, port)
+
+
+class Qmi:
+    def __init__(self, service):
+        self.addr = find_service(service)
+        self.sock = socket.socket(socket.AF_QIPCRTR, socket.SOCK_DGRAM)
+        self.txn = 0
+        self.queue = []  # indications not handled yet
+
+    def _read(self, timeout):
+        if not select.select([self.sock], [], [], max(0, timeout))[0]:
+            return None
+        pkt, src = self.sock.recvfrom(65536)
+        if src != self.addr or len(pkt) < 7:
+            return None
+        kind, txn, msg, size = struct.unpack_from("<BHHH", pkt)
+        return kind, txn, msg, parse_tlvs(pkt[7:7 + size])
+
+    def request(self, msg, body=b""):
+        self.txn = self.txn % 0xFFFF + 1
+        self.sock.sendto(struct.pack("<BHHH", REQUEST, self.txn, msg, len(body)) + body, self.addr)
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            got = self._read(end - time.monotonic())
+            if not got:
+                continue
+            kind, txn, mid, tlvs = got
+            if kind == INDICATION:
+                self.queue.append((mid, tlvs))
+            elif kind == RESPONSE and txn == self.txn:
+                result = tlvs.get(2, b"\0\0\0\0")
+                code, error = struct.unpack("<HH", result[:4])
+                if code:
+                    raise Fail("modem error %d on message 0x%02x" % (error, mid))
+                return tlvs
+        raise Fail("the modem did not answer message 0x%02x" % msg)
+
+    def indication(self, timeout):
+        if self.queue:
+            return self.queue.pop(0)
+        got = self._read(timeout)
+        if got and got[0] == INDICATION:
+            return got[2], got[3]
+        return None
+
+    def call(self, msg, body=b""):
+        """A LOC command whose answer comes as an indication: (status, fields)"""
+        self.request(msg, body)
+        end = time.monotonic() + 8
+        other = []
+        try:
+            while time.monotonic() < end:
+                got = self.indication(end - time.monotonic())
+                if not got:
+                    continue
+                if got[0] == msg:
+                    return num(got[1], 1, "I"), got[1]
+                other.append(got)
+            raise Fail("no result for message 0x%02x" % msg)
+        finally:
+            self.queue = other + self.queue
+
+
+def ntp_time():
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(3)
+            s.sendto(b"\x1b" + 47 * b"\0", ("pool.ntp.org", 123))
+            sec, frac = struct.unpack_from("!II", s.recv(48), 40)
+        return sec - 2208988800 + frac / 2**32
+    except (OSError, struct.error):
+        return None
+
+
+def inject_time(loc, say):
+    now, unc, source = ntp_time(), 500, 2
+    if now is None:
+        now, unc, source = time.time(), 60000, 1
+    if now < CLOCK_FLOOR:
+        say("Time not given to the GPS: the phone's date is wrong and there is no internet")
+        return
+    body = tlv(1, struct.pack("<Q", int(now * 1000))) + tlv(2, struct.pack("<I", unc)) \
+        + tlv(0x10, struct.pack("<i", source))
+    status, _ = loc.call(INJECT_TIME, body)
+    say("Time given to the GPS (%s): %s" % ("internet" if source == 2 else "phone clock",
+                                             "ok" if status == 0 else "refused %s" % status))
+
+
+def orbits_valid(loc):
+    """Hours of satellite predictions the modem still holds"""
+    status, f = loc.call(ORBITS_VALIDITY)
+    v = f.get(0x10)
+    if status != 0 or not v or len(v) < 10:
+        return 0
+    start, hours = struct.unpack_from("<QH", v)
+    # some modems count the start in seconds, some in milliseconds
+    if start > 10**11:
+        start /= 1000
+    return max(0, (start + hours * 3600 - time.time()) / 3600)
+
+
+def orbits_source(loc):
+    max_file, max_part, urls = 1 << 20, 1024, []
+    status, f = loc.call(ORBITS_SOURCE)
+    if status == 0:
+        if len(f.get(0x10, b"")) >= 8:
+            max_file, max_part = struct.unpack_from("<II", f[0x10])
+        data = f.get(0x11, b"")
+        pos = 1
+        for _ in range(data[0] if data else 0):
+            size = data[pos]
+            urls.append(data[pos + 1:pos + 1 + size].decode("ascii", "replace"))
+            pos += 1 + size
+    return max_file or 1 << 20, min(max_part or 1024, 1024), urls
+
+
+def inject_orbits(loc, say):
+    max_file, max_part, urls = orbits_source(loc)
+    data = None
+    for url in urls + [XTRA_URL]:
+        if not url.startswith(("http://", "https://")):
+            continue
+        try:
+            with urllib.request.urlopen(url, timeout=15) as r:
+                got = r.read(max_file + 1)
+        except (OSError, ValueError):
+            continue
+        if 1000 < len(got) <= max_file and not got.lstrip().startswith(b"<"):
+            data = got
+            break
+    if data is None:
+        say("Satellite predictions: download failed (no internet?)")
+        return
+    parts = [data[i:i + max_part] for i in range(0, len(data), max_part)]
+    msg = XTRA_PART
+    for n, part in enumerate(parts, 1):
+        body = tlv(1, struct.pack("<I", len(data))) + tlv(2, struct.pack("<H", len(parts))) \
+            + tlv(3, struct.pack("<H", n)) + tlv(4, struct.pack("<H", len(part)) + part)
+        try:
+            status, _ = loc.call(msg, body)
+        except Fail:
+            if n != 1 or msg != XTRA_PART:
+                raise
+            status = None
+        if status != 0 and n == 1 and msg == XTRA_PART:  # older modems
+            msg = ORBITS_PART
+            status, _ = loc.call(msg, body + tlv(0x10, struct.pack("<I", 0)))
+        if status != 0:
+            say("Satellite predictions: refused at part %d (status %s)" % (n, status))
+            return
+    say("Satellite predictions loaded (%d kB)" % (len(data) // 1024))
+
+
+def parse_sv(tlvs):
+    """[(system, id, signal dB-Hz, elevation or None, tracking)]"""
+    data = tlvs.get(0x10, b"")
+    out = []
+    for i in range(data[0] if data else 0):
+        off = 1 + i * 28
+        if off + 28 > len(data):
+            break
+        valid, system, sv, _, status, _, elev, _, snr = struct.unpack_from("<IIHBIBfff", data, off)
+        out.append((SYSTEMS.get(system, "sys%d" % system), sv, snr if valid & 0x80 else 0.0,
+                    elev if valid & 0x20 else None, status == 2))
+    return out
+
+
+def parse_position(tlvs):
+    used = tlvs.get(0x2C, b"")
+    return {
+        "status": num(tlvs, 1, "I"),
+        "lat": num(tlvs, 0x10, "d"),
+        "lon": num(tlvs, 0x11, "d"),
+        "metres": num(tlvs, 0x12, "f"),
+        "alt": num(tlvs, 0x1B, "f"),
+        "speed": num(tlvs, 0x18, "f"),
+        "used": used[0] if used else 0,
+    }
+
+
+def good_fix(p):
+    return p["status"] == 0 and p["lat"] is not None and p["lon"] is not None \
+        and p["metres"] is not None and 0 <= p["metres"] < 5000
+
+
+class Session:
+    def __init__(self, loc, say):
+        self.loc = loc
+        self.say = say
+        self.engine = None
+        self.predictions = False
+
+    def start(self, xtra):
+        # position, satellites, NMEA, time and prediction requests, engine state
+        self.loc.request(REGISTER, tlv(1, struct.pack("<Q", 0x01 | 0x02 | 0x04 | 0x10 | 0x20 | 0x80)))
+        for step in (self.standalone, lambda: inject_time(self.loc, self.say),
+                     lambda: self.orbits(xtra)):
+            try:
+                step()
+            except (Fail, IndexError) as e:  # helpful, not needed
+                self.say(str(e))
+        self.loc.request(START, tlv(1, b"\1") + tlv(0x10, struct.pack("<I", 1))
+                         + tlv(0x12, struct.pack("<I", 1)) + tlv(0x13, struct.pack("<I", 1000)))
+
+    def standalone(self):
+        status, _ = self.loc.call(SET_MODE, tlv(1, struct.pack("<I", 4)))
+        if status != 0:
+            self.say("Standalone mode refused (status %s)" % status)
+
+    def orbits(self, xtra):
+        hours = orbits_valid(self.loc)
+        if hours > 1:
+            self.say("Satellite predictions in the modem: good for %d more hours" % hours)
+        elif xtra:
+            inject_orbits(self.loc, self.say)
+            self.predictions = True
+        else:
+            self.say("No satellite predictions in the modem (--xtra loads them)")
+
+    def stop(self):
+        try:
+            self.loc.request(STOP, tlv(1, b"\1"))
+        except (Fail, OSError):
+            pass
+
+
+def engine_lock(loc):
+    status, f = loc.call(GET_LOCK)
+    return num(f, 0x10, "I") if status == 0 else None
+
+
+def emit(*words):
+    print(*words, flush=True)
+
+
+def helper(seconds):
+    loc = Qmi(LOC)
+    session = Session(loc, lambda m: emit("M", m))
+    try:
+        session.start(xtra=True)
+        end = time.monotonic() + seconds
+        locked, heard = False, 0
+        while time.monotonic() < end:
+            got = loc.indication(1)
+            if not got:
+                continue
+            msg, f = got
+            if msg == SV_INFO:
+                sats = parse_sv(f)
+                heard = sum(1 for s in sats if s[2] > 0)
+            elif msg == POSITION:
+                p = parse_position(f)
+                if good_fix(p):
+                    emit("P", "%.6f" % p["lat"], "%.6f" % p["lon"], "%.0f" % p["metres"])
+                    return 0
+                locked = p["status"] == 6
+                emit("S", heard, p["used"])
+        emit("E", "The GPS is locked or the radio is off" if locked else
+             "No position. Try next to a window or outside")
+        return 1
+    finally:
+        session.stop()
+
+
+
+def test(args):
+    log = []
+
+    def say(m):
+        log.append(m)
+        print(m, flush=True)
+
+    dms = restore = None
+    try:
+        dms = Qmi(DMS)
+        mode = num(dms.request(0x2D), 1, "B")
+        say("Modem radio: %s" % MODES.get(mode, mode))
+        if args.online and mode != 0:
+            dms.request(0x2E, tlv(1, b"\0"))
+            restore = mode
+            say("Modem radio switched on for this test")
+    except (Fail, OSError) as e:
+        say("Modem radio: unknown (%s)" % e)
+
+    loc = Qmi(LOC)
+    session = Session(loc, say)
+    sats, pos, first, counts = [], None, None, {}
+    try:
+        try:
+            lock = engine_lock(loc)
+            say("GPS lock: %s" % LOCKS.get(lock, "unknown"))
+            if lock not in (None, 1):
+                if args.unlock:
+                    status, _ = loc.call(SET_LOCK, tlv(1, struct.pack("<I", 1)))
+                    say("GPS lock removed" if status == 0 else "Could not remove the lock (%s)" % status)
+                else:
+                    say("  -> if you get no satellites, run again with --unlock")
+        except Fail as e:
+            say("GPS lock: unknown (%s)" % e)
+        session.start(args.xtra)
+        say("GPS started. Ctrl+C stops.")
+        begin = time.monotonic()
+        drawn = begin
+        best = 0.0
+        while time.monotonic() - begin < args.seconds:
+            got = loc.indication(0.5)
+            if got:
+                msg, f = got
+                counts[msg] = counts.get(msg, 0) + 1
+                if msg == SV_INFO:
+                    sats = parse_sv(f)
+                    best = max([best] + [s[2] for s in sats])
+                elif msg == POSITION:
+                    pos = parse_position(f)
+                    if first is None and good_fix(pos):
+                        first = time.monotonic() - begin
+                elif msg == ENGINE_STATE:
+                    session.engine = num(f, 1, "i")
+                elif msg == NMEA and args.nmea:
+                    print(f.get(1, b"").decode("ascii", "replace").strip("\r\n\0"))
+                elif msg in (WANT_TIME, WANT_ORBITS):
+                    try:
+                        if msg == WANT_TIME:
+                            inject_time(loc, say)
+                        elif args.xtra and not session.predictions:
+                            session.predictions = True
+                            inject_orbits(loc, say)
+                    except Fail as e:
+                        say(str(e))
+            if time.monotonic() - drawn >= 2:
+                drawn = time.monotonic()
+                show(drawn - begin, session.engine, sats, pos, first, counts, log,
+                     args.nmea or not sys.stdout.isatty())
+    except KeyboardInterrupt:
+        pass
+    finally:
+        session.stop()
+        if restore is not None:
+            try:
+                dms.request(0x2E, tlv(1, bytes([restore])))
+                print("Modem radio put back to: %s" % MODES.get(restore, restore))
+            except (Fail, OSError) as e:
+                print("Could not put the modem radio back (%s); a restart does it" % e)
+    print("\nSummary: %d position reports, %d satellite reports, %d NMEA sentences" %
+          (counts.get(POSITION, 0), counts.get(SV_INFO, 0), counts.get(NMEA, 0)))
+    if counts:
+        print("Strongest signal heard: %.0f dB-Hz" % best)
+    print("First fix after %.0f s" % first if first is not None else "No fix")
+
+
+def show(elapsed, engine, sats, pos, first, counts, log, scroll):
+    lines = [] if scroll else ["\033[2J\033[H" + "\n".join(log), ""]
+    lines.append("--- %3d s | engine %s | reports: %d position, %d satellites, %d NMEA ---" % (
+        elapsed, {1: "on", 2: "off"}.get(engine, "?"), counts.get(POSITION, 0),
+        counts.get(SV_INFO, 0), counts.get(NMEA, 0)))
+    heard_now = sorted((s for s in sats if s[2] > 0), key=lambda s: -s[2])
+    lines.append("Satellites listed: %d, heard (with signal): %d" % (len(sats), len(heard_now)))
+    for system, sv, snr, elev, tracking in heard_now[:20]:
+        lines.append("  %-8s %3d  %4.1f dB-Hz %-25s%s%s" % (
+            system, sv, snr, "#" * min(25, int(snr / 2)),
+            "" if elev is None else " %2.0f deg up" % elev, "  tracked" if tracking else ""))
+    if pos:
+        lines.append("State: %s, satellites used: %d" % (SESSION.get(pos["status"], pos["status"]),
+                                                         pos["used"]))
+        if pos["lat"] is not None and pos["lon"] is not None:
+            lines.append("Position%s: %.6f, %.6f  (+/- %s m)%s" % (
+                "" if good_fix(pos) else " (rough, not a fix yet)", pos["lat"], pos["lon"],
+                "?" if pos["metres"] is None else "%.0f" % pos["metres"],
+                "" if pos["alt"] is None else ", height %.0f m" % pos["alt"]))
+    if first is not None:
+        lines.append("FIRST FIX after %.0f s" % first)
+    print("\n".join(lines), flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("command", nargs="?", choices=["test"])
+    ap.add_argument("--seconds", type=int)
+    for flag in ("xtra", "unlock", "online", "nmea"):
+        ap.add_argument("--" + flag, action="store_true")
+    args = ap.parse_args()
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) != signal.SIG_IGN:  # nohup: carry on
+            signal.signal(sig, signal.default_int_handler)
+    try:
+        if args.command == "test":
+            args.seconds = args.seconds or 600
+            test(args)
+            return 0
+        return helper(args.seconds or 180)
+    except KeyboardInterrupt:
+        return 1
+    except (Fail, OSError, AttributeError, socket.timeout) as e:
+        if args.command == "test":
+            print("Error: %s" % e)
+        else:
+            emit("E", "The GPS could not start")
+            print("cheip-location: %s" % e, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

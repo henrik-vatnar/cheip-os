@@ -1,0 +1,8 @@
+#!/bin/sh
+# Called by cheip-helper: the modem has no rfkill switch, so airplane mode is
+# noted here and nitrogen-modem-watch turns the radio off (within 15 seconds)
+case "${1:-}" in
+	on) mkdir -p /var/lib/cheip && : > /var/lib/cheip/airplane ;;
+	off) rm -f /var/lib/cheip/airplane ;;
+	*) echo "usage: cheip-airplane on|off" >&2; exit 2 ;;
+esac

@@ -1,0 +1,16 @@
+#!/bin/sh
+# The ADSP's charger detection (when it starts and on every plug-in) knocks
+# the USB gadget off the bus without telling the controller. If the gadget
+# has not come back once detection has settled, rebind the controller.
+sleep "${1:-5}"
+U=/sys/class/udc/a600000.usb/state
+[ "$(cat $U 2>/dev/null)" = configured ] && exit 0
+[ "$(cat /sys/class/power_supply/qcom-battmgr-usb/online 2>/dev/null)" = 1 ] || exit 0
+
+G=$(ls -d /sys/kernel/config/usb_gadget/* 2>/dev/null | head -n 1)
+[ -n "$G" ] && echo "" > "$G/UDC"
+echo a600000.usb > /sys/bus/platform/drivers/dwc3-qcom/unbind
+echo a600000.usb > /sys/bus/platform/drivers/dwc3-qcom/bind
+sleep 2
+[ -n "$G" ] && echo a600000.usb > "$G/UDC"
+exit 0

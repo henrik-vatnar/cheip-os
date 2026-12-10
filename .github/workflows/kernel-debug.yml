@@ -6,7 +6,7 @@ name: Kernel debug (Lumia)
 on:
   push:
     branches: [main]
-    paths: ["kernel/**", "!kernel/cheip-audio.config", ".github/workflows/kernel-debug.yml"]
+    paths: ["kernel/**", "!kernel/cheip-audio.config", "!kernel/ssd/**", ".github/workflows/kernel-debug.yml"]
   workflow_dispatch:
 
 permissions:

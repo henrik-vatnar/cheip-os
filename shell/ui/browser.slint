@@ -22,7 +22,7 @@ export component BrowserApp inherits Rectangle {
         Icon { x: 14px; d: Icons.globe; size: 16px; tint: Theme.muted; }
         Text {
             x: 38px; width: parent.width - 50px; height: parent.height;
-            text: Web.url == "" ? "Search or type a URL" : Web.url;
+            text: Web.url == "" ? @tr("Search or type a URL") : Web.url;
             visible: !addr.has-focus;
             color: Web.url == "" ? Theme.faint : Theme.muted; font-family: Theme.body; font-size: 14px;
             vertical-alignment: center; overflow: elide;
@@ -111,18 +111,18 @@ export component BrowserApp inherits Rectangle {
             Icon { d: Icons.globe; size: 44px; tint: Theme.on-primary-container; weight: 1.6px; }
         }
         Text {
-            y: 128px; width: parent.width; text: "Browse the web";
+            y: 128px; width: parent.width; text: @tr("Browse the web");
             color: Theme.on-surface; font-family: Theme.display; font-size: 26px; font-weight: 500; horizontal-alignment: center;
         }
         Rectangle {
             x: 20px; y: 176px; width: parent.width - 40px; height: 56px; border-radius: 28px;
             background: big-ta.pressed ? Theme.container-highest : Theme.container-high;
             Icon { x: 20px; d: Icons.search; size: 20px; tint: Theme.on-surface-variant; }
-            Text { x: 52px; text: "Search or type a URL"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px; vertical-alignment: center; height: parent.height; }
+            Text { x: 52px; text: @tr("Search or type a URL"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px; vertical-alignment: center; height: parent.height; }
             big-ta := TouchArea { clicked => { addr.focus(); } }
         }
         if Web.bookmarks.length > 0: Text {
-            x: 24px; y: 256px; text: "Shortcuts";
+            x: 24px; y: 256px; text: @tr("Shortcuts");
             color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; font-weight: 600;
         }
         for bm[i] in Web.bookmarks: Rectangle {
@@ -159,7 +159,7 @@ export component BrowserApp inherits Rectangle {
         background: Theme.surface;
         TouchArea { }
         StatusBar { y: 0; width: parent.width; }
-        Title { x: 16px; y: 34px; text: Web.tabs.length + (Web.tabs.length == 1 ? " tab" : " tabs"); }
+        Title { x: 16px; y: 34px; text: Web.tabs.length + (Web.tabs.length == 1 ? @tr(" tab") : @tr(" tabs")); }
         RoundButton {
             x: parent.width - 60px; y: 32px; icon: Icons.plus; fill: Theme.accent; tint: Theme.on-primary; outlined: false;
             clicked => { Web.new-tab(); root.show-tabs = false; }
@@ -173,7 +173,7 @@ export component BrowserApp inherits Rectangle {
                 border-width: 1px; border-color: i == Web.current-tab ? Theme.accent : Theme.line;
                 VerticalLayout {
                     x: 16px; width: parent.width - 72px; alignment: center; spacing: 2px;
-                    Text { text: tb.title == "" ? "New tab" : tb.title; color: Theme.text; font-family: Theme.body; font-size: 14px; overflow: elide; }
+                    Text { text: tb.title == "" ? @tr("New tab") : tb.title; color: Theme.text; font-family: Theme.body; font-size: 14px; overflow: elide; }
                     Text { text: tb.url; color: Theme.muted; font-family: Theme.body; font-size: 11px; overflow: elide; }
                 }
                 TouchArea { clicked => { Web.select-tab(i); root.show-tabs = false; } }

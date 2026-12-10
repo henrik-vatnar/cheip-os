@@ -1,0 +1,26 @@
+#!/bin/sh
+# The interface used to run as root (root came first in the wheel group).
+# From 0.6.35 it runs as the phone's normal user: this moves what it kept
+# in /root to that user's home, once. Usage: cheip-user-migrate USER
+U="$1"
+[ -n "$U" ] && [ "$U" != root ] || exit 0
+H=$(getent passwd "$U" | cut -d: -f6)
+[ -d "$H" ] || exit 0
+[ -e /var/lib/cheip/user-migrated ] && exit 0
+mkdir -p /var/lib/cheip
+for d in .config .local/share .local/state .cache Pictures Music Downloads Documents Movies Videos; do
+	[ -d "/root/$d" ] || continue
+	mkdir -p "$H/$d"
+	# every entry: moved when the user has none of that name (same disk, instant)
+	for e in "/root/$d"/* "/root/$d"/.[!.]*; do
+		[ -e "$e" ] || continue
+		n=$(basename "$e")
+		[ -e "$H/$d/$n" ] && continue
+		mv "$e" "$H/$d/$n" 2>/dev/null
+	done
+done
+# the user owns its files; Android's data keeps the owners Android gave it
+find "$H" -xdev -path "$H/.local/share/waydroid" -prune -o -user root -exec chown -h "$U:$U" {} + 2>/dev/null
+chown "$U:$U" "$H/.local/share/waydroid" 2>/dev/null
+date > /var/lib/cheip/user-migrated
+exit 0

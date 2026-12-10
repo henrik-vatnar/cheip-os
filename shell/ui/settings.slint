@@ -262,7 +262,7 @@ export component SettingsApp inherits Rectangle {
     if root.wide && root.main: Rectangle {
         x: root.lw; width: root.pane-w;
         Icon { y: parent.height / 2 - 60px; d: Icons.gear-f; size: 56px; tint: Theme.container-highest; }
-        Text { y: parent.height / 2 + 10px; width: parent.width; text: "Pick a setting on the left"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; horizontal-alignment: center; }
+        Text { y: parent.height / 2 + 10px; width: parent.width; text: @tr("Pick a setting on the left"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; horizontal-alignment: center; }
     }
     if root.wide: Rectangle { x: root.lw - 1px; width: 1px; background: Theme.container-high; }
 
@@ -279,7 +279,7 @@ export component SettingsApp inherits Rectangle {
             content-height: list.preferred-height + 24px;
             list := VerticalLayout {
                 padding-left: 12px; padding-right: 12px; alignment: start; spacing: 2px;
-                Text { height: root.wide ? 64px : 96px; text: "Settings"; color: Theme.on-surface; font-family: Theme.display; font-weight: 500; font-size: root.wide ? 28px : 40px; vertical-alignment: center; horizontal-alignment: root.wide ? left : center; }
+                Text { height: root.wide ? 64px : 96px; text: @tr("Settings"); color: Theme.on-surface; font-family: Theme.display; font-weight: 500; font-size: root.wide ? 28px : 40px; vertical-alignment: center; horizontal-alignment: root.wide ? left : center; }
                 // Search: every setting, also inside the sub pages (results from Rust)
                 Rectangle {
                     height: 56px; border-radius: 28px; background: Theme.container-high;
@@ -287,7 +287,7 @@ export component SettingsApp inherits Rectangle {
                     sf := Field {
                         x: 44px; width: parent.width - 44px - (Settings.query != "" ? 48px : 8px); height: parent.height;
                         background: transparent; border-width: 0px;
-                        placeholder: "Search settings";
+                        placeholder: @tr("Search settings");
                         text <=> Settings.query;
                         changed text => { Settings.search(self.text); }
                     }
@@ -305,7 +305,7 @@ export component SettingsApp inherits Rectangle {
                         picked => { Settings.row-clicked(r.key); }
                     }
                     if Settings.hits.length == 0: Text {
-                        height: 120px; text: "No settings match \"" + Settings.query + "\"";
+                        height: 120px; text: @tr("No settings match \"") + Settings.query + "\"";
                         color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px;
                         horizontal-alignment: center; vertical-alignment: center;
                     }
@@ -313,31 +313,31 @@ export component SettingsApp inherits Rectangle {
                 if Settings.query == "": VerticalLayout {
                     spacing: 2px;
                     Rectangle { height: 14px; }
-                    MainRow { first: true; icon: Icons.wifi-f; hue: 0; label: "Network & internet"; detail: !Sys.has-wifi ? "No Wi-Fi hardware found" : (Sys.wifi-on ? "Wi-Fi, mobile data" : "Wi-Fi off"); clicked => { Settings.open-page("network"); } }
-                    MainRow { last: true; icon: Icons.devices; hue: 0; label: "Connected devices"; detail: "Bluetooth, USB file transfer"; clicked => { Settings.open-page("devices"); } }
+                    MainRow { first: true; icon: Icons.wifi-f; hue: 0; label: @tr("Network & internet"); detail: !Sys.has-wifi ? @tr("No Wi-Fi hardware found") : (Sys.wifi-on ? @tr("Wi-Fi, mobile data") : @tr("Wi-Fi off")); clicked => { Settings.open-page("network"); } }
+                    MainRow { last: true; icon: Icons.devices; hue: 0; label: @tr("Connected devices"); detail: @tr("Bluetooth, USB file transfer"); clicked => { Settings.open-page("devices"); } }
                     Rectangle { height: 14px; }
-                    MainRow { first: true; icon: Icons.apps; hue: 1; label: "Apps"; detail: "Recent apps, all apps, Android"; clicked => { Settings.open-page("apps"); } }
-                    MainRow { icon: Icons.bell-f; hue: 1; label: "Notifications"; detail: "Do Not Disturb"; clicked => { Settings.open-page("notifications"); } }
-                    MainRow { icon: Icons.battery-f; hue: 1; label: "Battery"; detail: !Sys.has-battery ? "Level not available" : Sys.battery + "%" + (Sys.charging ? " · Charging" : ""); clicked => { Settings.open-page("battery"); } }
-                    MainRow { last: true; icon: Icons.storage; hue: 1; label: "Storage"; detail: Settings.storage-used + " used of " + Settings.storage-total; clicked => { Settings.open-page("storage"); } }
+                    MainRow { first: true; icon: Icons.apps; hue: 1; label: @tr("Apps"); detail: @tr("Recent apps, all apps, Android"); clicked => { Settings.open-page("apps"); } }
+                    MainRow { icon: Icons.bell-f; hue: 1; label: @tr("Notifications"); detail: @tr("Do Not Disturb"); clicked => { Settings.open-page("notifications"); } }
+                    MainRow { icon: Icons.battery-f; hue: 1; label: @tr("Battery"); detail: !Sys.has-battery ? @tr("Level not available") : Sys.battery + "%" + (Sys.charging ? @tr(" · Charging") : ""); clicked => { Settings.open-page("battery"); } }
+                    MainRow { last: true; icon: Icons.storage; hue: 1; label: @tr("Storage"); detail: Settings.storage-used + @tr(" used of ") + Settings.storage-total; clicked => { Settings.open-page("storage"); } }
                     Rectangle { height: 14px; }
-                    MainRow { first: true; icon: Sys.ringer == 0 ? Icons.speaker-f : (Sys.ringer == 1 ? Icons.vibrate-f : Icons.bell-off-f); hue: 2; label: "Sound & vibration"; detail: (Sys.ringer == 0 ? "Ring" : (Sys.ringer == 1 ? "Vibrate" : "Silent")) + " · Volume " + round(Sys.volume * 100) + "%"; clicked => { Settings.open-page("sound"); } }
-                    MainRow { icon: Icons.brightness; hue: 2; label: "Display & touch"; detail: "Brightness, navigation, screen timeout"; clicked => { Settings.open-page("display"); } }
-                    MainRow { icon: Icons.palette-f; hue: 2; label: "Wallpaper & home"; detail: "Style, app names, widget, icons"; clicked => { Settings.open-page("style"); } }
-                    MainRow { last: true; icon: Icons.a11y; hue: 2; label: "Accessibility"; detail: "Remove animations"; clicked => { Settings.open-page("a11y"); } }
+                    MainRow { first: true; icon: Sys.ringer == 0 ? Icons.speaker-f : (Sys.ringer == 1 ? Icons.vibrate-f : Icons.bell-off-f); hue: 2; label: @tr("Sound & vibration"); detail: (Sys.ringer == 0 ? @tr("Ring") : (Sys.ringer == 1 ? @tr("Vibrate") : @tr("Silent"))) + @tr(" · Volume ") + round(Sys.volume * 100) + "%"; clicked => { Settings.open-page("sound"); } }
+                    MainRow { icon: Icons.brightness; hue: 2; label: @tr("Display & touch"); detail: @tr("Brightness, navigation, screen timeout"); clicked => { Settings.open-page("display"); } }
+                    MainRow { icon: Icons.palette-f; hue: 2; label: @tr("Wallpaper & home"); detail: @tr("Style, app names, widget, icons"); clicked => { Settings.open-page("style"); } }
+                    MainRow { last: true; icon: Icons.a11y; hue: 2; label: @tr("Accessibility"); detail: @tr("Remove animations"); clicked => { Settings.open-page("a11y"); } }
                     Rectangle { height: 14px; }
-                    MainRow { first: true; icon: Icons.lock-f; hue: 0; label: "Security & lock screen"; detail: "PIN, pattern, lock screen shortcuts"; clicked => { Settings.open-page("security"); } }
-                    MainRow { last: true; icon: Icons.location-f; hue: 0; label: "Location"; detail: "GPS"; clicked => { Settings.open-page("location"); } }
+                    MainRow { first: true; icon: Icons.lock-f; hue: 0; label: @tr("Security & lock screen"); detail: @tr("PIN, pattern, lock screen shortcuts"); clicked => { Settings.open-page("security"); } }
+                    MainRow { last: true; icon: Icons.location-f; hue: 0; label: @tr("Location"); detail: @tr("GPS"); clicked => { Settings.open-page("location"); } }
                     Rectangle { height: 14px; }
-                    MainRow { first: true; icon: Icons.android-f; hue: 1; label: "Android apps"; detail: Sys.android-phase == "download" ? "Downloading" : Sys.android-phase == "setup" ? "Setting up" : Sys.android-phase == "starting" ? "Starting" : Sys.android-running ? "Running" : Sys.android-ready ? "Suspended" : "Not set up"; clicked => { Settings.open-page("android"); } }
-                    MainRow { icon: Icons.phone-device; hue: 1; label: "System"; detail: "Languages, time, reset"; clicked => { Settings.open-page("system"); } }
-                    MainRow { icon: Icons.update-f; hue: 1; label: "System update"; detail: Sys.update-available ? "Update available: " + Sys.update-version : "Cheip OS " + Sys.version; clicked => { Settings.open-page("update"); } }
-                    MainRow { last: true; icon: Icons.info-f; hue: 1; label: "About phone"; detail: Sys.model; clicked => { Settings.open-page("about"); } }
+                    MainRow { first: true; icon: Icons.android-f; hue: 1; label: @tr("Android apps"); detail: Sys.android-phase == "download" ? @tr("Downloading") : Sys.android-phase == "setup" ? @tr("Setting up") : Sys.android-phase == "starting" ? @tr("Starting") : Sys.android-running ? @tr("Running") : Sys.android-ready ? @tr("Suspended") : @tr("Not set up"); clicked => { Settings.open-page("android"); } }
+                    MainRow { icon: Icons.phone-device; hue: 1; label: @tr("System"); detail: @tr("Languages, time, reset"); clicked => { Settings.open-page("system"); } }
+                    MainRow { icon: Icons.update-f; hue: 1; label: @tr("System update"); detail: Sys.update-available ? @tr("Update available: ") + Sys.update-version : @tr("Cheip OS ") + Sys.version; clicked => { Settings.open-page("update"); } }
+                    MainRow { last: true; icon: Icons.info-f; hue: 1; label: @tr("About ") + Sys.dev; detail: Sys.model; clicked => { Settings.open-page("about"); } }
                 }
-                if Sys.demo && Settings.query == "": Header { text: "   Try it (demo only)"; }
-                if Sys.demo && Settings.query == "": MainRow { first: true; icon: Icons.phone-f; hue: 2; label: "Simulate incoming call"; detail: "Rings in 2 seconds"; clicked => { Shell.demo-call(); } }
-                if Sys.demo && Settings.query == "": MainRow { icon: Icons.message-f; hue: 2; label: "Simulate new message"; detail: "Arrives in 2 seconds"; clicked => { Shell.demo-message(); } }
-                if Sys.demo && Settings.query == "": MainRow { last: true; icon: Icons.speaker-f; hue: 2; label: "Show volume panel"; detail: "Like pressing a volume key"; clicked => { Shell.volume-step(1); } }
+                if Sys.demo && Settings.query == "": Header { text: @tr("   Try it (demo only)"); }
+                if Sys.demo && Settings.query == "": MainRow { first: true; icon: Icons.phone-f; hue: 2; label: @tr("Simulate incoming call"); detail: @tr("Rings in 2 seconds"); clicked => { Shell.demo-call(); } }
+                if Sys.demo && Settings.query == "": MainRow { icon: Icons.message-f; hue: 2; label: @tr("Simulate new message"); detail: @tr("Arrives in 2 seconds"); clicked => { Shell.demo-message(); } }
+                if Sys.demo && Settings.query == "": MainRow { last: true; icon: Icons.speaker-f; hue: 2; label: @tr("Show volume panel"); detail: @tr("Like pressing a volume key"); clicked => { Shell.volume-step(1); } }
             }
         }
     }
@@ -350,6 +350,22 @@ export component SettingsApp inherits Rectangle {
         visible: self.x < root.width;
         animate x { duration: Theme.spatial; easing: Theme.ease; }
         title: Settings.title;
+        // About: the Cheip OS mark, the version, then what this device is
+        if Settings.title == "About " + Sys.dev: Rectangle {
+            height: 250px;
+            Rectangle {
+                x: (parent.width - 112px) / 2; y: 8px; width: 112px; height: 112px; border-radius: 36px;
+                background: Theme.primary-container;
+                CheipLoader { size: 84px; running: false; tint: Theme.on-primary-container; }
+            }
+            Text { y: 134px; width: parent.width; text: @tr("Cheip OS"); color: Theme.on-surface; font-family: Theme.display; font-size: 34px; font-weight: 500; horizontal-alignment: center; }
+            Rectangle {
+                y: 182px; height: 30px; width: vt.preferred-width + 28px; x: (parent.width - self.width) / 2; border-radius: 15px;
+                background: Theme.secondary-container;
+                vt := Text { text: @tr("Version ") + Sys.version; color: Theme.on-secondary-container; font-family: Theme.body; font-size: 14px; font-weight: 600; }
+            }
+            Text { y: 220px; width: parent.width; text: Sys.model; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; horizontal-alignment: center; overflow: elide; }
+        }
         for r[i] in Settings.rows: Rectangle {
             height: r.kind == 0 ? 48px : g.height;
             property <bool> first: i == 0 || Settings.rows[i - 1].kind == 0 || Settings.rows[i - 1].kind == 8;
@@ -369,11 +385,11 @@ export component SettingsApp inherits Rectangle {
         width: root.pane-w; pane: root.wide;
         visible: self.x < root.width;
         animate x { duration: Theme.spatial; easing: Theme.ease; }
-        title: "Internet";
+        title: @tr("Internet");
         Rectangle {
             height: 72px; border-radius: 36px; background: Sys.wifi-on ? Theme.primary-container : Theme.container-high;
             animate background { duration: 240ms; }
-            Text { x: 24px; height: parent.height; text: "Use Wi-Fi"; color: Sys.wifi-on ? Theme.on-primary-container : Theme.on-surface; font-family: Theme.body; font-size: 19px; font-weight: 500; vertical-alignment: center; }
+            Text { x: 24px; height: parent.height; text: @tr("Use Wi-Fi"); color: Sys.wifi-on ? Theme.on-primary-container : Theme.on-surface; font-family: Theme.body; font-size: 19px; font-weight: 500; vertical-alignment: center; }
             Switch { x: parent.width - 76px; on: Sys.wifi-on; toggled(v) => { Sys.toggle("wifi"); if (v) { Settings.wifi-scan(); } } }
         }
         HorizontalLayout {
@@ -381,8 +397,8 @@ export component SettingsApp inherits Rectangle {
             // Busy: the Cheip star turning, and the message (Connecting to …)
             if Sys.wifi-on && Settings.wifi-busy: CheipLoader { size: 22px; y: 13px; }
             Text {
-                text: !Sys.wifi-on ? "Wi-Fi is off" : Settings.wifi-busy ? (Settings.wifi-msg != "" ? Settings.wifi-msg : "Looking for networks")
-                    : (Settings.wifi-msg != "" ? Settings.wifi-msg : "Available networks");
+                text: !Sys.wifi-on ? @tr("Wi-Fi is off") : Settings.wifi-busy ? (Settings.wifi-msg != "" ? Settings.wifi-msg : @tr("Looking for networks"))
+                    : (Settings.wifi-msg != "" ? Settings.wifi-msg : @tr("Available networks"));
                 color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 600; vertical-alignment: center;
                 horizontal-stretch: 1; overflow: elide;
             }
@@ -403,7 +419,7 @@ export component SettingsApp inherits Rectangle {
             VerticalLayout {
                 x: 72px; y: 0; width: parent.width - 120px; height: 68px; alignment: center; spacing: 2px;
                 Text { text: n.ssid; color: Theme.on-surface; font-family: Theme.body; font-size: 17px; overflow: elide; }
-                if n.active: Text { text: "Connected"; color: Theme.primary; font-family: Theme.body; font-size: 14px; }
+                if n.active: Text { text: @tr("Connected"); color: Theme.primary; font-family: Theme.body; font-size: 14px; }
             }
             if n.secure: Icon { x: parent.width - 40px; y: 24px; d: Icons.lock-f; size: 20px; tint: Theme.on-surface-variant; }
             TouchArea {
@@ -416,10 +432,10 @@ export component SettingsApp inherits Rectangle {
             }
             if root.pw-ssid == n.ssid: VerticalLayout {
                 x: 14px; y: 72px; width: parent.width - 28px; height: 104px; spacing: 10px;
-                Field { placeholder: "Password"; kind: InputType.password; text <=> root.pw; }
+                Field { placeholder: @tr("Password"); kind: InputType.password; text <=> root.pw; }
                 HorizontalLayout {
                     alignment: end;
-                    PillButton { label: "Connect"; solid: true; clicked => { Settings.wifi-connect(n.ssid, root.pw); root.pw = ""; root.pw-ssid = ""; } }
+                    PillButton { label: @tr("Connect"); solid: true; clicked => { Settings.wifi-connect(n.ssid, root.pw); root.pw = ""; root.pw-ssid = ""; } }
                 }
             }
         }
@@ -431,7 +447,7 @@ export component SettingsApp inherits Rectangle {
         width: root.pane-w; pane: root.wide;
         visible: self.x < root.width;
         animate x { duration: Theme.spatial; easing: Theme.ease; }
-        title: "Sound & vibration";
+        title: @tr("Sound & vibration");
         // ring mode: the same three as the volume panel, with their icons,
         // always showing what is on (no copy of the state inside)
         HorizontalLayout {
@@ -452,49 +468,49 @@ export component SettingsApp inherits Rectangle {
                 }
             }
         }
-        Header { text: "   Volume"; }
+        Header { text: @tr("   Volume"); }
         GroupItem {
             first: true; height: 112px;
-            Text { x: 20px; y: 14px; width: parent.width - 150px; overflow: elide; text: "Ring and notifications"; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; }
-            Text { x: parent.width - 120px; y: 14px; width: 100px; horizontal-alignment: right; text: Sys.ringer == 0 ? round(Sys.volume * 100) + "%" : (Sys.ringer == 1 ? "Vibrate" : "Silent"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; }
+            Text { x: 20px; y: 14px; width: parent.width - 150px; overflow: elide; text: @tr("Ring and notifications"); color: Theme.on-surface; font-family: Theme.body; font-size: 16px; }
+            Text { x: parent.width - 120px; y: 14px; width: 100px; horizontal-alignment: right; text: Sys.ringer == 0 ? round(Sys.volume * 100) + "%" : (Sys.ringer == 1 ? @tr("Vibrate") : @tr("Silent")); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; }
             Slider { x: 16px; y: 44px; width: parent.width - 32px; track: 48px; icon: Sys.ringer == 0 ? Icons.bell-f : (Sys.ringer == 1 ? Icons.vibrate-f : Icons.bell-off-f); value <=> Sys.volume; changed(v) => { Sys.volume-changed(v); } }
         }
         GroupItem {
             height: 112px;
-            Text { x: 20px; y: 14px; width: parent.width - 150px; overflow: elide; text: "Music, videos and apps"; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; }
+            Text { x: 20px; y: 14px; width: parent.width - 150px; overflow: elide; text: @tr("Music, videos and apps"); color: Theme.on-surface; font-family: Theme.body; font-size: 16px; }
             Text { x: parent.width - 100px; y: 14px; width: 80px; horizontal-alignment: right; text: round(Sys.media-volume * 100) + "%"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; }
             Slider { x: 16px; y: 44px; width: parent.width - 32px; track: 48px; icon: Icons.music-f; value <=> Sys.media-volume; changed(v) => { Sys.media-volume-changed(v); } }
         }
         GroupItem {
             last: true; height: 112px;
-            Text { x: 20px; y: 14px; width: parent.width - 150px; overflow: elide; text: "Alarms and timers"; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; }
+            Text { x: 20px; y: 14px; width: parent.width - 150px; overflow: elide; text: @tr("Alarms and timers"); color: Theme.on-surface; font-family: Theme.body; font-size: 16px; }
             Text { x: parent.width - 100px; y: 14px; width: 80px; horizontal-alignment: right; text: round(Sys.alarm-volume * 100) + "%"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; }
             Slider { x: 16px; y: 44px; width: parent.width - 32px; track: 48px; icon: Icons.alarm-f; value <=> Sys.alarm-volume; changed(v) => { Sys.pref("alarm_vol", round(v * 100)); } }
         }
-        Header { text: "   Alarm sound"; }
+        Header { text: @tr("   Alarm sound"); }
         for r[i] in ["Sunrise", "Bells", "Wake up"]: RadioRow {
             first: i == 0; last: i == 2;
             label: r; on: Sys.alarm-tone == i;
             clicked => { Sys.alarm-tone = i; Sys.pref("alarm_tone", i); Sys.preview-alarm(i); }
         }
-        Header { text: "   Phone ringtone"; }
+        Header { text: @tr("   Phone ringtone"); }
         for r[i] in ["Lakeside", "Overtake", "Lumen"]: RadioRow {
             first: i == 0; last: i == 2;
             label: r; on: Sys.ringtone == i;
             clicked => { Sys.set-ringtone(i); }
         }
-        Header { text: "   Notification sound"; }
+        Header { text: @tr("   Notification sound"); }
         for r[i] in ["Pop", "Chime", "Drop"]: RadioRow {
             first: i == 0; last: i == 2;
             label: r; on: Sys.notif-tone == i;
             clicked => { Sys.pref("notif_tone", i); Sys.preview-tone(i); }
         }
         Rectangle { height: 14px; }
-        SwitchItem { first: true; label: "Vibrate when ringing"; detail: "Also vibrate for calls"; on: Sys.vibrate-on-ring; toggled(v) => { Sys.vibrate-on-ring = v; Sys.pref("vibrate_ring", v ? 1 : 0); } }
-        SwitchItem { label: "Charging sound"; detail: "When you plug in the charger"; on: Sys.snd-charge; toggled(v) => { Sys.pref("snd_charge", v ? 1 : 0); } }
-        SwitchItem { label: "Low battery alert"; detail: "A sound with the low battery warning"; on: Sys.snd-lowbat; toggled(v) => { Sys.pref("snd_lowbat", v ? 1 : 0); } }
-        SwitchItem { label: "Screen lock sound"; detail: "Power key on and off"; on: Sys.snd-lock; toggled(v) => { Sys.pref("snd_lock", v ? 1 : 0); } }
-        SwitchItem { last: true; label: "Touch vibration"; detail: "A light buzz on buttons and switches"; on: Sys.touch-vib; toggled(v) => { Sys.touch-vib = v; Sys.pref("touchvib", v ? 1 : 0); } }
+        SwitchItem { first: true; label: @tr("Vibrate when ringing"); detail: @tr("Also vibrate for calls"); on: Sys.vibrate-on-ring; toggled(v) => { Sys.vibrate-on-ring = v; Sys.pref("vibrate_ring", v ? 1 : 0); } }
+        SwitchItem { label: @tr("Charging sound"); detail: @tr("When you plug in the charger"); on: Sys.snd-charge; toggled(v) => { Sys.pref("snd_charge", v ? 1 : 0); } }
+        SwitchItem { label: @tr("Low battery alert"); detail: @tr("A sound with the low battery warning"); on: Sys.snd-lowbat; toggled(v) => { Sys.pref("snd_lowbat", v ? 1 : 0); } }
+        SwitchItem { label: @tr("Screen lock sound"); detail: @tr("Power key on and off"); on: Sys.snd-lock; toggled(v) => { Sys.pref("snd_lock", v ? 1 : 0); } }
+        SwitchItem { last: true; label: @tr("Touch vibration"); detail: @tr("A light buzz on buttons and switches"); on: Sys.touch-vib; toggled(v) => { Sys.touch-vib = v; Sys.pref("touchvib", v ? 1 : 0); } }
     }
 
     Page {
@@ -503,10 +519,10 @@ export component SettingsApp inherits Rectangle {
         width: root.pane-w; pane: root.wide;
         visible: self.x < root.width;
         animate x { duration: Theme.spatial; easing: Theme.ease; }
-        title: "Keyboard";
-        Header { text: "   Typing"; }
-        SwitchItem { first: true; label: "Vibrate on keypress"; detail: "A light tick on every key"; on: Sys.kbd-vibrate; toggled(v) => { Sys.pref("kbd_vibrate", v ? 1 : 0); } }
-        SwitchItem { last: true; label: "Popup on keypress"; detail: "Show the letter above your finger"; on: Kbd.preview; toggled(v) => { Sys.pref("kbd_preview", v ? 1 : 0); } }
+        title: @tr("Keyboard");
+        Header { text: @tr("   Typing"); }
+        SwitchItem { first: true; label: @tr("Vibrate on keypress"); detail: @tr("A light tick on every key"); on: Sys.kbd-vibrate; toggled(v) => { Sys.pref("kbd_vibrate", v ? 1 : 0); } }
+        SwitchItem { last: true; label: @tr("Popup on keypress"); detail: @tr("Show the letter above your finger"); on: Kbd.preview; toggled(v) => { Sys.pref("kbd_preview", v ? 1 : 0); } }
     }
 
     Page {
@@ -515,34 +531,41 @@ export component SettingsApp inherits Rectangle {
         width: root.pane-w; pane: root.wide;
         visible: self.x < root.width;
         animate x { duration: Theme.spatial; easing: Theme.ease; }
-        title: "Display & touch";
-        Header { text: "   Brightness"; }
+        title: @tr("Display & touch");
+        Header { text: @tr("   Brightness"); }
         GroupItem {
             first: true; height: 84px;
             Slider { x: 16px; width: parent.width - 32px; track: 52px; icon: Icons.brightness; value <=> Sys.brightness; changed(v) => { Sys.brightness = v; Sys.brightness-changed(v); } }
         }
-        SwitchItem { last: true; label: "Adaptive brightness"; detail: Sys.has-light ? "Follows the light around you" : "Bright by day, dim at night"; on: Sys.auto-bright; toggled(v) => { Settings.row-toggled("x:autobright", v); } }
-        Header { text: "   Rotation"; }
+        SwitchItem { last: true; label: @tr("Adaptive brightness"); detail: Sys.has-light ? @tr("Follows the light around you") : @tr("Bright by day, dim at night"); on: Sys.auto-bright; toggled(v) => { Settings.row-toggled("x:autobright", v); } }
+        Header { text: @tr("   Rotation"); }
         SwitchItem {
-            first: true; last: true; label: "Auto-rotate screen";
+            first: true; last: true; label: @tr("Auto-rotate screen");
             enabled: Sys.has-accel;
-            detail: Sys.has-accel ? "Apps turn with the phone, the home stays upright" : "Needs a sensor driver";
+            detail: Sys.has-accel ? @tr("Apps turn with the ") + Sys.dev + @tr(", the home stays upright") : @tr("Needs a sensor driver");
             on: Sys.auto-rotate; toggled(v) => { Settings.row-toggled("x:autorotate", v); }
         }
-        Header { text: "   Night Light"; }
-        SwitchItem { first: true; label: "Night Light"; detail: "Tints the screen amber, easier on the eyes"; on: Sys.night-alpha > 0.001; toggled(v) => { Settings.row-toggled("p:nightlight", v); } }
-        MainRow { last: true; icon: Icons.nightlight-f; hue: 1; label: "Night Light settings"; detail: "Intensity and schedule"; clicked => { Settings.row-clicked("nav:nightlight"); } }
-        Header { text: "   System navigation"; }
-        RadioRow { first: true; label: "3-button navigation"; on: Sys.nav-buttons; clicked => { Sys.pref("nav_buttons", 1); } }
-        RadioRow { label: "Gesture navigation"; on: !Sys.nav-buttons; clicked => { Sys.pref("nav_buttons", 0); } }
-        MainRow { last: true; icon: Icons.gesture-f; hue: 3; label: "Gestures"; detail: "What pressing power twice opens"; clicked => { Settings.row-clicked("nav:gestures"); } }
-        Header { text: "   Screen timeout"; }
+        Header { text: @tr("   Night Light"); }
+        SwitchItem { first: true; label: @tr("Night Light"); detail: @tr("Tints the screen amber, easier on the eyes"); on: Sys.night-alpha > 0.001; toggled(v) => { Settings.row-toggled("p:nightlight", v); } }
+        MainRow { last: true; icon: Icons.nightlight-f; hue: 1; label: @tr("Night Light settings"); detail: @tr("Intensity and schedule"); clicked => { Settings.row-clicked("nav:nightlight"); } }
+        Header { text: @tr("   System navigation"); }
+        RadioRow { first: true; label: @tr("3-button navigation"); on: Sys.nav-buttons; clicked => { Sys.pref("nav_buttons", 1); } }
+        RadioRow { label: @tr("Gesture navigation"); on: !Sys.nav-buttons; clicked => { Sys.pref("nav_buttons", 0); } }
+        MainRow { last: true; icon: Icons.gesture-f; hue: 3; label: @tr("Gestures"); detail: @tr("What pressing power twice opens"); clicked => { Settings.row-clicked("nav:gestures"); } }
+        Header { text: @tr("   Display size"); }
+        // everything on the screen smaller or larger: a step of this screen's own scale
+        for r[i] in ["Small", "Default", "Large"]: RadioRow {
+            first: i == 0; last: i == 2;
+            label: r; on: Sys.display-size == i;
+            clicked => { Sys.set-display-size(i); }
+        }
+        Header { text: @tr("   Screen timeout"); }
         for r[i] in ["15 seconds", "30 seconds", "1 minute", "2 minutes", "5 minutes", "Never"]: RadioRow {
             first: i == 0; last: i == 5;
             label: r; on: Sys.screen-timeout == i;
             clicked => { Sys.set-screen-timeout(i); }
         }
-        Header { text: "   Frame rate"; }
+        Header { text: @tr("   Frame rate"); }
         // Dynamic: the panel's full rate while touched, 30 fps when idle
         for r[i] in Settings.fps-choices: RadioRow {
             first: i == 0; last: i == Settings.fps-choices.length - 1;
@@ -557,7 +580,7 @@ export component SettingsApp inherits Rectangle {
         width: root.pane-w; pane: root.wide;
         visible: self.x < root.width;
         animate x { duration: Theme.spatial; easing: Theme.ease; }
-        title: "Battery";
+        title: @tr("Battery");
         GroupItem {
             first: true; last: true; height: 206px;
             Text { x: 24px; y: 14px; text: Sys.has-battery ? Sys.battery + "%" : "--"; color: Theme.on-surface; font-family: Theme.display; font-weight: 500; font-size: 64px; }
@@ -572,7 +595,7 @@ export component SettingsApp inherits Rectangle {
             Text { x: 26px; y: 92px; width: parent.width - 52px; text: Sys.bat-time; color: Theme.on-surface; font-family: Theme.body; font-size: 17px; font-weight: 500; overflow: elide; }
             Text {
                 x: 26px; y: 118px; width: parent.width - 52px;
-                text: (Sys.charging ? "Charging" : Sys.eco-on ? "Battery Saver on" : "On battery") + (Sys.bat-current != "" ? "  ·  " + Sys.bat-current : "");
+                text: (Sys.charging ? @tr("Charging") : Sys.eco-on ? @tr("Battery Saver on") : @tr("On battery")) + (Sys.bat-current != "" ? "  ·  " + Sys.bat-current : "");
                 color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; overflow: elide;
             }
             Rectangle {
@@ -584,7 +607,7 @@ export component SettingsApp inherits Rectangle {
                 }
             }
         }
-        Header { text: "   Since last charge"; }
+        Header { text: @tr("   Since last charge"); }
         GroupItem {
             first: true; last: true; height: 84px + max(1, Sys.bat-apps.length) * 52px;
             Text { x: 20px; y: 14px; width: parent.width - 40px; height: 48px; opacity: Sys.bat-ready ? 1 : 0; animate opacity { duration: 260ms; } text: Sys.screen-on-time; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; font-weight: 500; wrap: word-wrap; vertical-alignment: top; }
@@ -593,7 +616,7 @@ export component SettingsApp inherits Rectangle {
                 x: (parent.width - 32px) / 2; y: 90px; width: 32px; height: 32px;
                 CheipLoader { size: 28px; }
             }
-            if Sys.bat-ready && Sys.bat-apps.length == 0: Text { x: 20px; y: 70px; width: parent.width - 40px; text: "Use the phone on battery for a while to see the apps here"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; wrap: word-wrap; }
+            if Sys.bat-ready && Sys.bat-apps.length == 0: Text { x: 20px; y: 70px; width: parent.width - 40px; text: @tr("Use the ") + Sys.dev + @tr(" on battery for a while to see the apps here"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; wrap: word-wrap; }
             for b[i] in Sys.bat-apps: Rectangle {
                 opacity: Sys.bat-ready ? 1 : 0;
                 animate opacity { duration: 300ms; delay: i * 40ms; }
@@ -610,18 +633,18 @@ export component SettingsApp inherits Rectangle {
                 }
             }
         }
-        Header { text: "   Battery Saver"; }
+        Header { text: @tr("   Battery Saver"); }
         SwitchItem {
-            first: true; label: "Battery Saver";
-            detail: "2 cores, a lower top speed, slower graphics";
+            first: true; label: @tr("Battery Saver");
+            detail: @tr("2 cores, a lower top speed, slower graphics");
             on: Sys.eco-on; toggled => { Sys.toggle("eco"); }
         }
         GroupItem {
             last: true; height: 112px;
-            Text { x: 20px; y: 16px; text: "Turn on automatically"; color: Theme.on-surface; font-family: Theme.body; font-size: 17px; }
+            Text { x: 20px; y: 16px; text: @tr("Turn on automatically"); color: Theme.on-surface; font-family: Theme.body; font-size: 17px; }
             Text {
                 x: 20px; y: 40px; width: parent.width - 40px;
-                text: Sys.saver-auto == 0 ? "Never" : "At " + Sys.saver-auto + "%, off again on the charger";
+                text: Sys.saver-auto == 0 ? @tr("Never") : @tr("At ") + Sys.saver-auto + @tr("%, off again on the charger");
                 color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; overflow: elide;
             }
             Slider {
@@ -630,13 +653,13 @@ export component SettingsApp inherits Rectangle {
                 changed(v) => { Sys.pref("saver_auto", round(v * 10) * 5); }
             }
         }
-        Header { text: "   Alerts"; }
+        Header { text: @tr("   Alerts"); }
         GroupItem {
             first: true; last: true; height: 112px;
-            Text { x: 20px; y: 16px; text: "Low battery warning"; color: Theme.on-surface; font-family: Theme.body; font-size: 17px; }
+            Text { x: 20px; y: 16px; text: @tr("Low battery warning"); color: Theme.on-surface; font-family: Theme.body; font-size: 17px; }
             Text {
                 x: 20px; y: 40px; width: parent.width - 40px;
-                text: "A notification at " + Sys.low-warn + "%";
+                text: @tr("A notification at ") + Sys.low-warn + "%";
                 color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; overflow: elide;
             }
             Slider {
@@ -645,15 +668,15 @@ export component SettingsApp inherits Rectangle {
                 changed(v) => { Sys.pref("low_warn", 5 + round(v * 9) * 5); }
             }
         }
-        Header { text: "   Standby"; }
+        Header { text: @tr("   Standby"); }
         SwitchItem {
-            first: true; last: !Sys.standby-clean; label: "Close apps in standby";
-            detail: "A minute after the screen goes off";
+            first: true; last: !Sys.standby-clean; label: @tr("Close apps in standby");
+            detail: @tr("A minute after the screen goes off");
             on: Sys.standby-clean; toggled(v) => { Sys.pref("standby_clean", v ? 1 : 0); }
         }
         if Sys.standby-clean: GroupItem {
             last: true; height: 76px;
-            Text { x: 20px; y: 14px; text: "Keep running"; color: Theme.on-surface; font-family: Theme.body; font-size: 17px; }
+            Text { x: 20px; y: 14px; text: @tr("Keep running"); color: Theme.on-surface; font-family: Theme.body; font-size: 17px; }
             Text {
                 x: 20px; y: 40px; width: parent.width - 70px;
                 text: root.kept-label; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; overflow: elide;
@@ -661,9 +684,9 @@ export component SettingsApp inherits Rectangle {
             Icon { x: parent.width - 44px; d: Icons.expand-more; size: 24px; tint: Theme.on-surface-variant; }
             TouchArea { clicked => { Sys.standby-sheet = true; } }
         }
-        Header { text: "   Battery health"; }
-        InfoItem { first: true; last: Sys.bat-cycles == ""; label: "Health"; value: Sys.bat-health; }
-        if Sys.bat-cycles != "": InfoItem { last: true; label: "Charge cycles"; value: Sys.bat-cycles; }
+        Header { text: @tr("   Battery health"); }
+        InfoItem { first: true; last: Sys.bat-cycles == ""; label: @tr("Health"); value: Sys.bat-health; }
+        if Sys.bat-cycles != "": InfoItem { last: true; label: @tr("Charge cycles"); value: Sys.bat-cycles; }
     }
 
     Page {
@@ -672,7 +695,7 @@ export component SettingsApp inherits Rectangle {
         width: root.pane-w; pane: root.wide;
         visible: self.x < root.width;
         animate x { duration: Theme.spatial; easing: Theme.ease; }
-        title: "Storage";
+        title: @tr("Storage");
         // the used space as one bar, split by kind of data
         sg := GroupItem {
             first: true; last: true; height: 152px;
@@ -682,7 +705,7 @@ export component SettingsApp inherits Rectangle {
             }
             Text {
                 x: 26px; y: 74px; width: sg.width - 52px; overflow: elide;
-                text: "used of " + Settings.storage-total + (Settings.storage-free != "" ? "  ·  " + Settings.storage-free : "");
+                text: @tr("used of ") + Settings.storage-total + (Settings.storage-free != "" ? "  ·  " + Settings.storage-free : "");
                 color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px;
             }
             if !Settings.storage-busy: RoundButton {
@@ -699,22 +722,22 @@ export component SettingsApp inherits Rectangle {
                 }
             }
         }
-        Header { text: "   What uses the space"; }
+        Header { text: @tr("   What uses the space"); }
         if Settings.storage-busy && Settings.storage-rows.length == 0: GroupItem {
             first: true; last: true; height: 120px;
             CheipLoader { y: 18px; size: 48px; }
             Text {
                 x: 20px; y: 80px; width: parent.width - 40px; horizontal-alignment: center; overflow: elide;
-                text: "Measuring apps and files"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px;
+                text: @tr("Measuring apps and files"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px;
             }
         }
         for r[i] in Settings.storage-rows: StorageItem {
             item: r; first: i == 0; last: i == Settings.storage-rows.length - 1;
             max-frac: Settings.storage-rows.length > 0 ? max(0.0001, Settings.storage-top) : 1;
         }
-        Header { text: "   Memory"; }
-        InfoItem { first: true; label: "Memory (RAM)"; value: Sys.mem-used + " of " + Sys.mem-total + " MB in use"; }
-        InfoItem { last: true; label: "Android apps"; value: Sys.mem-android + " MB"; }
+        Header { text: @tr("   Memory"); }
+        InfoItem { first: true; label: @tr("Memory (RAM)"); value: Sys.mem-used + " of " + Sys.mem-total + " MB in use"; }
+        InfoItem { last: true; label: @tr("Android apps"); value: Sys.mem-android + " MB"; }
     }
 
     ap := Page {
@@ -723,7 +746,7 @@ export component SettingsApp inherits Rectangle {
         width: root.pane-w; pane: root.wide;
         visible: self.x < root.width;
         animate x { duration: Theme.spatial; easing: Theme.ease; }
-        title: "Android apps";
+        title: @tr("Android apps");
         property <string> ph: Sys.android-phase;
         property <bool> busy: self.ph == "download" || self.ph == "setup" || self.ph == "starting" || self.ph == "stopping";
         GroupItem {
@@ -735,7 +758,7 @@ export component SettingsApp inherits Rectangle {
             }
             Text {
                 x: 92px; y: 22px; width: parent.width - 110px;
-                text: ap.ph == "download" ? "Downloading" : ap.ph == "setup" ? "Setting up" : ap.ph == "starting" ? "Starting" : ap.ph == "stopping" ? "Suspending" : ap.ph == "running" ? "Running" : ap.ph == "suspended" ? "Suspended" : ap.ph == "failed" ? "Set up failed" : "Not set up";
+                text: ap.ph == "download" ? @tr("Downloading") : ap.ph == "setup" ? @tr("Setting up") : ap.ph == "starting" ? @tr("Starting") : ap.ph == "stopping" ? @tr("Suspending") : ap.ph == "running" ? @tr("Running") : ap.ph == "suspended" ? @tr("Suspended") : ap.ph == "failed" ? @tr("Set up failed") : @tr("Not set up");
                 color: Theme.on-surface; font-family: Theme.display; font-size: 24px; font-weight: 500;
             }
             Text { x: 92px; y: 54px; width: parent.width - 110px; height: 44px; text: Sys.android-state; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; wrap: word-wrap; overflow: elide; }
@@ -752,7 +775,7 @@ export component SettingsApp inherits Rectangle {
             }
             PillButton {
                 x: 20px; y: ap.busy ? 140px : 116px;
-                label: ap.busy ? "Please wait…" : ap.ph == "none" || ap.ph == "failed" ? "Set up" : ap.ph == "running" ? "Suspend" : "Start";
+                label: ap.busy ? @tr("Please wait…") : ap.ph == "none" || ap.ph == "failed" ? @tr("Set up") : ap.ph == "running" ? @tr("Suspend") : @tr("Start");
                 solid: !ap.busy; active: ap.busy;
                 clicked => { Sys.android-toggle(); }
             }
@@ -760,8 +783,8 @@ export component SettingsApp inherits Rectangle {
         Rectangle { height: 12px; }
         SwitchItem {
             first: true; last: true;
-            label: "Ready at start";
-            detail: "Android starts by itself after the phone turns on, then sleeps. The first Android app opens in seconds instead of about a minute, but Android keeps memory busy";
+            label: @tr("Ready at start");
+            detail: @tr("Android starts by itself after the ") + Sys.dev + @tr(" turns on, then sleeps. The first Android app opens in seconds instead of about a minute, but Android keeps memory busy");
             on: Sys.android-warm;
             toggled(v) => { Sys.android-warm-set(v); }
         }
@@ -773,7 +796,7 @@ export component SettingsApp inherits Rectangle {
         width: root.pane-w; pane: root.wide;
         visible: self.x < root.width;
         animate x { duration: Theme.spatial; easing: Theme.ease; }
-        title: "System update";
+        title: @tr("System update");
         GroupItem {
             // grows with the release notes, the button always below them
             first: true; last: true; height: max(190px, notes.y + notes.height + 84px);
@@ -783,13 +806,13 @@ export component SettingsApp inherits Rectangle {
                 fill: Sys.update-available ? Theme.primary : Theme.secondary-container;
             }
             Icon { x: 36px; y: 36px; d: Icons.update-f; size: 32px; tint: Sys.update-available ? Theme.on-primary : Theme.on-secondary-container; }
-            Text { x: 100px; y: 26px; text: "Cheip OS " + (Sys.update-available ? Sys.update-version : Sys.version); color: Theme.on-surface; font-family: Theme.display; font-size: 24px; font-weight: 500; }
+            Text { x: 100px; y: 26px; text: @tr("Cheip OS ") + (Sys.update-available ? Sys.update-version : Sys.version); color: Theme.on-surface; font-family: Theme.display; font-size: 24px; font-weight: 500; }
             notes := Text { x: 100px; y: 58px; width: parent.width - 120px; height: self.preferred-height; text: Sys.update-state; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; wrap: word-wrap; }
             // checking: the Cheip star turns where the button was
             if Sys.update-progress < 0 && Sys.update-state == "Checking…": CheipLoader { x: parent.width - 56px; y: parent.height - 60px; size: 36px; }
             if Sys.update-progress < 0 && Sys.update-state != "Checking…": PillButton {
                 x: parent.width - self.width - 20px; y: parent.height - 64px;
-                label: Sys.update-ready ? "Restart now" : Sys.update-available ? "Download and install" : "Check for update";
+                label: Sys.update-ready ? @tr("Restart now") : Sys.update-available ? @tr("Download and install") : @tr("Check for update");
                 solid: true;
                 clicked => {
                     if (Sys.update-ready) { Sys.reboot-now(); }
@@ -813,7 +836,7 @@ export component SettingsApp inherits Rectangle {
         width: root.pane-w; pane: root.wide;
         visible: self.x < root.width;
         animate x { duration: Theme.spatial; easing: Theme.ease; }
-        title: "App info";
+        title: @tr("App info");
         Rectangle {
             height: 170px;
             Path {
@@ -827,11 +850,34 @@ export component SettingsApp inherits Rectangle {
         }
         HorizontalLayout {
             alignment: center; spacing: 10px; height: 64px; padding-bottom: 14px;
-            PillButton { label: "Open"; icon: Icons.play-f; solid: true; clicked => { Shell.open-app(Settings.info-id, root.width / 2 - 28px, 300px, 56px); } }
-            if Settings.info-android || Settings.info-kind == "Linux app": PillButton { label: "Uninstall"; icon: Icons.trash; active: true; clicked => { Shell.uninstall(Settings.info-id); } }
+            PillButton { label: @tr("Open"); icon: Icons.play-f; solid: true; clicked => { Shell.open-app(Settings.info-id, root.width / 2 - 28px, 300px, 56px); } }
+            if Settings.info-android || Settings.info-kind == "Linux app": PillButton { label: @tr("Uninstall"); icon: Icons.trash; active: true; clicked => { Shell.uninstall(Settings.info-id); } }
         }
-        InfoItem { first: true; label: "Storage"; value: Settings.info-android ? "Managed by Android" : Settings.info-kind == "Linux app" ? "Installed from the Linux repositories" : "Part of Cheip OS"; }
-        InfoItem { last: true; label: "Version"; value: Settings.info-android ? "From Android" : Settings.info-kind == "Linux app" ? "Updated with the system" : Sys.version; }
+        InfoItem { first: true; label: @tr("Storage"); value: Settings.info-android ? "Managed by Android" : Settings.info-kind == "Linux app" ? "Installed from the Linux repositories" : "Part of Cheip OS"; }
+        InfoItem { last: true; label: @tr("Version"); value: Settings.info-android ? "From Android" : Settings.info-kind == "Linux app" ? "Updated with the system" : Sys.version; }
+        // what the app may use, each with its switch
+        if Settings.info-perms.length > 0 || Settings.info-perm-note != "": Text {
+            height: 44px; text: @tr("      Permissions"); color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 600; vertical-alignment: bottom;
+        }
+        for p[i] in Settings.info-perms: Rectangle {
+            height: 68px;
+            Rectangle {
+                x: 16px; y: 2px; width: parent.width - 32px; height: 64px;
+                border-top-left-radius: i == 0 ? 24px : 6px; border-top-right-radius: i == 0 ? 24px : 6px;
+                border-bottom-left-radius: i == Settings.info-perms.length - 1 ? 24px : 6px; border-bottom-right-radius: i == Settings.info-perms.length - 1 ? 24px : 6px;
+                background: Theme.container;
+                VerticalLayout {
+                    x: 20px; width: parent.width - 20px - 84px; alignment: center; spacing: 2px;
+                    Text { text: p.label; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; overflow: elide; }
+                    if p.hint != "": Text { text: p.hint; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
+                }
+                Switch { x: parent.width - 68px; y: 16px; on: p.on; toggled(v) => { Settings.info-perm(p.key, v); } }
+            }
+        }
+        if Settings.info-perm-note != "": Text {
+            x: 24px; width: parent.width - 48px; height: self.preferred-height + 16px;
+            text: Settings.info-perm-note; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; wrap: word-wrap; vertical-alignment: center;
+        }
     }
 
     // Sfondo e stile, come sui Pixel
@@ -841,9 +887,91 @@ export component SettingsApp inherits Rectangle {
         width: root.pane-w; pane: root.wide;
         visible: self.x < root.width;
         animate x { duration: Theme.spatial; easing: Theme.ease; }
-        title: "Wallpaper & home";
+        title: @tr("Wallpaper & home");
         // Anteprima: blocco e home affiancati
-        HorizontalLayout {
+        // A tablet gets its own two pictures, the screen's shape and the
+        // real sideways layout drawn to scale: lock with the clock on the
+        // left half; home with the big clock panel on the left (when it is
+        // on), the apps on the right in the columns and rows the home
+        // really uses, the dock as a pill centred on the screen
+        if Sys.tablet: HorizontalLayout {
+            height: tp.ph + 2px; spacing: 12px; alignment: center;
+            tp := Rectangle {
+                property <length> pw: min(260px, (parent.width - 36px) / 2);
+                // one screen pixel in the picture
+                property <float> f: self.pw / root.width;
+                property <length> ph: root.height * self.f;
+                width: self.pw; height: self.ph; border-radius: 14px; clip: true;
+                border-width: 1px; border-color: Theme.outline-variant;
+                Image { width: parent.width; height: parent.height; source: Style.wp-image; image-fit: cover; }
+                property <length> fs: max(56px, min(132px, (root.height - 208px) / 1.83)) * self.f;
+                property <length> cy: (28px + (root.height - 148px - (max(56px, min(132px, (root.height - 208px) / 1.83)) * 1.83 + 60px)) / 2) * self.f;
+                Text { x: 0; y: tp.cy; width: tp.pw / 2; height: tp.fs; text: Sys.hours; color: Style.wp-accent; font-family: Theme.display; font-weight: 500; font-size: tp.fs; horizontal-alignment: center; vertical-alignment: center; }
+                Text { x: 0; y: tp.cy + tp.fs * 0.83; width: tp.pw / 2; height: tp.fs; text: Sys.minutes; color: Style.wp-accent; font-family: Theme.display; font-weight: 500; font-size: tp.fs; horizontal-alignment: center; vertical-alignment: center; }
+                Text { x: 0; y: tp.cy + tp.fs * 1.83 + 6px * tp.f; width: tp.pw / 2; text: Sys.date; color: Style.wp-ink; font-family: Theme.body; font-size: max(5px, 17px * tp.f); font-weight: 500; horizontal-alignment: center; }
+                Icon { x: tp.pw * 0.75 - 6px; y: tp.ph - 20px; d: Icons.lock-f; size: 12px; tint: Style.wp-ink; }
+            }
+            th := Rectangle {
+                property <float> f: tp.f;
+                property <bool> hero: Sys.w-hero;
+                property <int> pcols: Style.grid-cols == 2 ? 2 : Style.grid-cols == 3 ? 3 : 4;
+                property <length> lw: self.hero ? floor(root.width * 0.4 / 1px) * 1px : 0px;
+                property <length> gw: root.width - 24px - self.lw;
+                property <int> cols: Style.grid-land > 0 ? Style.grid-land : self.pcols == 2 ? (self.hero ? 3 : 4) : self.pcols == 3 ? (self.hero ? 4 : 5) : max(4, min(7, floor(self.gw / 96px)));
+                property <length> base-icon: (self.pcols == 2 ? 62px : self.pcols == 3 ? 56px : 50px) * (Style.icon-size == 0 ? 0.9 : Style.icon-size == 2 ? 1.1 : 1);
+                property <length> row-h: max(80px, self.base-icon + 28px);
+                property <length> grid-y: self.hero ? 40px : 80px;
+                property <length> dock-y: root.height - 76px;
+                property <int> rows: max(1, min(4, floor((self.dock-y - self.grid-y - 8px) / self.row-h)));
+                property <length> row-step: (self.dock-y - self.grid-y - 8px) / self.rows;
+                property <length> col-w: self.gw / self.cols;
+                property <length> icon: max(28px, min(self.base-icon, self.row-step - (Style.labels ? 34px : 16px), self.col-w - 20px));
+                property <length> dicon: min(44px * (Style.icon-size == 0 ? 0.9 : Style.icon-size == 2 ? 1.1 : 1), 64px);
+                property <int> dn: Shell.dock.length;
+                width: tp.pw; height: tp.ph; border-radius: 14px; clip: true;
+                border-width: 1px; border-color: Theme.outline-variant;
+                Image { width: parent.width; height: parent.height; source: Style.wp-image; image-fit: cover; }
+                // the big clock panel
+                if th.hero: Rectangle {
+                    property <length> bw: (th.lw - 12px) * th.f;
+                    property <length> bh: min((th.dock-y - th.grid-y - 20px) * th.f, self.bw * 0.95);
+                    x: 12px * th.f; y: (th.grid-y + 6px) * th.f + ((th.dock-y - th.grid-y - 20px) * th.f - self.bh) / 2;
+                    width: self.bw; height: self.bh; border-radius: 28px * th.f; clip: true;
+                    background: Theme.primary-container.with-alpha(0.72);
+                    Text { x: parent.width * 0.09; y: parent.height * 0.17; text: Sys.hours; color: Style.wp-accent; font-family: Theme.display; font-weight: 700; font-size: parent.height * 0.27; }
+                    Text { x: parent.width * 0.09; y: parent.height * 0.49; text: Sys.minutes; color: Style.wp-accent.with-alpha(0.8); font-family: Theme.display; font-weight: 700; font-size: parent.height * 0.27; }
+                    Text { x: parent.width * 0.48; y: parent.height * 0.31; width: parent.width * 0.5; text: Sys.date; color: Theme.on-primary-container; font-family: Theme.body; font-size: max(4px, 13px * th.f); font-weight: 600; overflow: elide; }
+                    for r in 3: Rectangle { x: parent.width * 0.48; y: parent.height * (0.38 + r * 0.1); width: parent.height * 0.075; height: self.width; border-radius: self.width / 2; background: Style.wp-accent.with-alpha(0.85); }
+                    for r in 3: Rectangle { x: parent.width * 0.58; y: parent.height * (0.40 + r * 0.1); width: parent.width * (r == 1 ? 0.2 : 0.26); height: max(2px, parent.height * 0.022); border-radius: self.height / 2; background: Theme.on-primary-container.with-alpha(0.7); }
+                }
+                // without it the date is one line at the top
+                if !th.hero: Text { x: 24px * th.f; y: 44px * th.f; text: Sys.date; color: Style.wp-ink; font-family: Theme.display; font-size: max(5px, 22px * th.f); font-weight: 500; }
+                // the apps of the first page, where the home puts them
+                for a[k] in Shell.apps: Rectangle {
+                    visible: k < th.rows * th.cols;
+                    property <length> isz: th.icon * th.f;
+                    x: (12px + th.lw + mod(k, th.cols) * th.col-w + (th.col-w - th.icon) / 2) * th.f;
+                    y: (th.grid-y + floor(k / th.cols) * th.row-step + (th.row-step - th.icon - (Style.labels ? 18px : 0px)) / 2) * th.f;
+                    width: self.isz; height: self.isz;
+                    AppIcon { app: a; size: parent.isz; interactive: false; }
+                    if Style.labels: Text { x: -self.width / 2 + parent.isz / 2; y: parent.isz + 1px; width: th.col-w * th.f; text: a.name; color: Style.wp-ink; font-family: Theme.body; font-size: max(3px, 12px * th.f); horizontal-alignment: center; overflow: elide; }
+                }
+                if th.dn > 0: tdock := Rectangle {
+                    property <length> step: (th.dicon + 36px) * th.f;
+                    width: th.dn * self.step + 40px * th.f; height: 64px * th.f;
+                    x: (parent.width - self.width) / 2; y: th.dock-y * th.f;
+                    border-radius: self.height / 2;
+                    background: Theme.dark ? Theme.surface.with-alpha(0.55) : Theme.surface-bright.with-alpha(0.6);
+                    for a[k] in Shell.dock: Rectangle {
+                        property <length> isz: th.dicon * th.f;
+                        x: 20px * th.f + k * tdock.step + (tdock.step - self.isz) / 2; y: (parent.height - self.isz) / 2;
+                        width: self.isz; height: self.isz;
+                        AppIcon { app: a; size: parent.isz; interactive: false; }
+                    }
+                }
+            }
+        }
+        if !Sys.tablet: HorizontalLayout {
             height: 280px; spacing: 12px; alignment: center;
             for k[i] in 2: Rectangle {
                 width: 138px; border-radius: 22px; clip: true;
@@ -856,9 +984,10 @@ export component SettingsApp inherits Rectangle {
                 // names, the dock pill as it is
                 if i == 1: mh := Rectangle {
                     Text { x: 10px; y: 22px; text: Sys.date; color: Style.wp-ink; font-family: Theme.display; font-size: 12px; font-weight: 500; }
+                    property <int> cols: 4;
                     for a[k] in Shell.apps: Rectangle {
                         visible: k < 12;
-                        x: 8px + mod(k, 4) * 31px; y: 52px + floor(k / 4) * (Style.labels ? 40px : 34px);
+                        x: 8px + mod(k, mh.cols) * 31px; y: 52px + floor(k / mh.cols) * (Style.labels ? 40px : 34px);
                         width: 29px; height: 38px;
                         AppIcon { x: 2px; y: 0; app: a; size: 25px; interactive: false; }
                         if Style.labels: Text { y: 27px; width: 29px; text: a.name; color: Style.wp-ink; font-family: Theme.body; font-size: 6px; horizontal-alignment: center; overflow: elide; }
@@ -880,16 +1009,20 @@ export component SettingsApp inherits Rectangle {
                 }
             }
         }
-        Header { text: "   Home screen"; }
-        SwitchItem { first: true; label: "App names"; detail: "Show the name under each app"; on: Style.labels; toggled(v) => { Settings.row-toggled("p:labels", v); } }
-        SwitchItem { label: "Home widgets"; detail: "Hold an empty spot on the home to add or move them"; on: Sys.w-show; toggled(v) => { Sys.pref("w_show", v ? 1 : 0); } }
-        ChoiceItem { label: "Home grid"; value: Style.grid-rows > 0 ? Style.grid-cols + " x " + Style.grid-rows + " (columns x rows)" : Style.grid-cols + " columns"; clicked => { Settings.row-clicked("opt:gridcols"); } }
-        ChoiceItem { last: true; label: "Icon size"; value: Style.icon-size == 0 ? "Small" : Style.icon-size == 2 ? "Large" : "Normal"; clicked => { Settings.row-clicked("opt:iconsize"); } }
-        Header { text: "   Wallpaper"; }
+        Header { text: @tr("   Home screen"); }
+        SwitchItem { first: true; label: @tr("App names"); detail: @tr("Show the name under each app"); on: Style.labels; toggled(v) => { Settings.row-toggled("p:labels", v); } }
+        SwitchItem { label: @tr("Home widgets"); detail: @tr("Hold an empty spot on the home to add or move them"); on: Sys.w-show; toggled(v) => { Sys.pref("w_show", v ? 1 : 0); } }
+        // a tablet's home is sideways: its own choice of columns, and the
+        // line says what the home really shows
+        if !Sys.tablet: ChoiceItem { label: @tr("Home grid"); value: Style.grid-rows > 0 ? Style.grid-cols + " x " + Style.grid-rows + " (columns x rows)" : Style.grid-cols + " columns"; clicked => { Settings.row-clicked("opt:gridcols"); } }
+        if Sys.tablet: ChoiceItem { label: @tr("Home grid"); value: (Style.grid-land > 0 ? Style.grid-land + " columns" : "As many columns as fit") + (Sys.w-hero ? ", next to the big clock" : ""); clicked => { Settings.row-clicked("opt:gridtab"); } }
+        ChoiceItem { last: true; label: @tr("Icon size"); value: Style.icon-size == 0 ? "Small" : Style.icon-size == 2 ? "Large" : "Normal"; clicked => { Settings.row-clicked("opt:iconsize"); } }
+        Header { text: @tr("   Wallpaper"); }
         Flickable {
-            height: 132px; content-width: Style.wallpapers.length * 92px + 8px;
+            property <length> tw: Sys.tablet ? 132px : 84px;
+            height: (Sys.tablet ? 84px : 124px) + 8px; content-width: Style.wallpapers.length * (self.tw + 8px) + 8px;
             for w[i] in Style.wallpapers: Rectangle {
-                x: 4px + i * 92px; y: 4px; width: 84px; height: 124px;
+                x: 4px + i * (parent.tw + 8px); y: 4px; width: parent.tw; height: Sys.tablet ? 84px : 124px;
                 border-radius: i == Style.wallpaper ? 28px : 16px; clip: true;
                 border-width: i == Style.wallpaper ? 3px : 0px; border-color: Theme.primary;
                 animate border-radius { duration: 380ms; easing: spring(0.3); }
@@ -897,7 +1030,7 @@ export component SettingsApp inherits Rectangle {
                 TouchArea { clicked => { Style.set-wallpaper(i); } }
             }
         }
-        Header { text: "   Color palette"; }
+        Header { text: @tr("   Color palette"); }
         Flickable {
             height: 84px; content-width: Style.swatches.length * 76px + 8px;
             for s[i] in Style.swatches: Rectangle {
@@ -918,19 +1051,19 @@ export component SettingsApp inherits Rectangle {
                 TouchArea { clicked => { Style.set-palette(s.id); } }
             }
         }
-        Header { text: "   Color style"; }
+        Header { text: @tr("   Color style"); }
         Segmented { items: ["Tonal", "Vibrant", "Expressive", "Neutral", "Mono"]; selected: Style.scheme; height: 48px; picked(i) => { Style.set-scheme(i); } }
         Rectangle { height: 8px; }
         // AMOLED: black everywhere (wallpaper too), the Lumia colours above
         SwitchItem {
             first: true; last: true;
-            label: "AMOLED black"; detail: "Black everywhere, wallpaper included, with Lumia colours";
+            label: @tr("AMOLED black"); detail: @tr("Black everywhere, wallpaper included, with Lumia colours");
             on: Style.scheme == 5;
             toggled(v) => { Style.set-palette(0); Style.set-scheme(v ? 5 : 0); }
         }
-        Header { text: "   Theme"; }
+        Header { text: @tr("   Theme"); }
         Segmented { items: ["Dark", "Light", "Auto"]; selected: Style.theme-mode; height: 48px; picked(i) => { Style.set-theme(i); } }
-        Header { text: "   Icon shape"; }
+        Header { text: @tr("   Icon shape"); }
         HorizontalLayout {
             height: 72px; spacing: 8px;
             for sh[i] in [Shapes.circle, Shapes.squircle, Shapes.cookie, Shapes.clover, Shapes.sunny]: Rectangle {
@@ -946,7 +1079,7 @@ export component SettingsApp inherits Rectangle {
                 TouchArea { clicked => { Style.set-icon-shape(i); } }
             }
         }
-        Header { text: "   Icon pack"; }
+        Header { text: @tr("   Icon pack"); }
         for p[i] in [{ l: "Themed", d: "Icons follow your wallpaper colors" }, { l: "Colorful", d: "Each app with its own color" }, { l: "Monochrome", d: "Neutral icons, no color" }, { l: "Outline", d: "Thin outline, transparent" }]: RadioRow {
             first: i == 0; last: i == 3;
             label: p.l; on: Style.icon-pack == i;
@@ -984,8 +1117,8 @@ export component SettingsApp inherits Rectangle {
         background: Theme.container-low;
         TouchArea { }
         Rectangle { y: 10px; x: (parent.width - 36px) / 2; width: 36px; height: 4px; border-radius: 2px; background: Theme.outline-variant; }
-        Text { x: 24px; y: 28px; width: parent.width - 48px; text: "Keep running in standby"; color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; overflow: elide; }
-        Text { x: 24px; y: 60px; width: parent.width - 48px; text: "The others close a minute after the screen goes off"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; overflow: elide; }
+        Text { x: 24px; y: 28px; width: parent.width - 48px; text: @tr("Keep running in standby"); color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; overflow: elide; }
+        Text { x: 24px; y: 60px; width: parent.width - 48px; text: @tr("The others close a minute after the screen goes off"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; overflow: elide; }
         ListView {
             y: 92px; height: parent.height - 160px;
             for a[i] in Sys.standby-apps: Rectangle {
@@ -998,7 +1131,7 @@ export component SettingsApp inherits Rectangle {
                 }
                 Text {
                     x: 74px; width: parent.width - 140px;
-                    text: a.name + (parent.fixed ? "  ·  always" : "");
+                    text: a.name + (parent.fixed ? @tr("  ·  always") : "");
                     color: Theme.on-surface; font-family: Theme.body; font-size: 16px; vertical-alignment: center; overflow: elide;
                 }
                 Rectangle {
@@ -1014,13 +1147,40 @@ export component SettingsApp inherits Rectangle {
         Rectangle {
             x: parent.width - 120px; y: parent.height - 60px; width: 96px; height: 44px; border-radius: 22px;
             background: sd.pressed ? Theme.primary.darker(0.1) : Theme.primary;
-            Text { text: "Done"; color: Theme.on-primary; font-family: Theme.body; font-size: 15px; font-weight: 600; }
+            Text { text: @tr("Done"); color: Theme.on-primary; font-family: Theme.body; font-size: 15px; font-weight: 600; }
             sd := TouchArea { clicked => { Sys.standby-sheet = false; } }
+        }
+    }
+    // A name asked from a row: the same dialog as naming a folder in Files
+    if Settings.name-open: Rectangle {
+        background: Theme.scrim.with-alpha(0.45);
+        TouchArea { clicked => { Settings.name-open = false; } }
+        Rectangle {
+            x: 24px; width: root.width - 48px; height: 196px;
+            y: max(40px, (root.height - self.height) / 2 - 80px);
+            border-radius: 28px; background: Theme.container-high;
+            TouchArea { }
+            Text {
+                x: 24px; y: 22px; width: parent.width - 48px;
+                text: Settings.name-title; overflow: elide;
+                color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500;
+            }
+            nf := Field {
+                x: 20px; y: 66px; width: parent.width - 40px;
+                text: Settings.name-text; placeholder: @tr("Name");
+                accepted(t) => { if (t != "") { Settings.name-done(t); } }
+            }
+            HorizontalLayout {
+                x: 20px; y: 132px; width: parent.width - 40px; height: 44px; spacing: 8px; alignment: end;
+                PillButton { label: @tr("Cancel"); clicked => { Settings.name-open = false; } }
+                PillButton { label: @tr("Save"); solid: true; clicked => { if (nf.text != "") { Settings.name-done(nf.text); } } }
+            }
+            init => { nf.focus-it(); nf.select-all-text(); }
         }
     }
     // Choice sheet: the options of a list row, the current one marked
     Rectangle {
-        background: #000000.with-alpha(Settings.choice-open ? 0.5 : 0);
+        background: #000000.with-alpha(Settings.choice-open ? 0.45 : 0);
         animate background { duration: 200ms; }
         visible: Settings.choice-open || self.background.alpha > 0.01;
         TouchArea { clicked => { Settings.choice-open = false; } }
@@ -1050,5 +1210,12 @@ export component SettingsApp inherits Rectangle {
                 ct := TouchArea { clicked => { Settings.choice-picked(Settings.choice-key, i); } }
             }
         }
+    }
+    // changing the language: every word changes in place, a moment of this first
+    if Settings.lang-busy: Rectangle {
+        background: Theme.surface;
+        TouchArea { }
+        CheipLoader { size: 64px; }
+        Text { y: parent.height / 2 + 56px; width: parent.width; horizontal-alignment: center; text: @tr("Changing language…"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; }
     }
 }

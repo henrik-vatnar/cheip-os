@@ -1,0 +1,274 @@
+#!/usr/bin/python3
+"""Make slot a or b the active boot slot, the way crDroid's IBootControl HAL does it.
+
+For every _a/_b partition pair on the same UFS LUN: swap the two type GUIDs, set the
+new active side's attribute byte to 0x3f (priority 3, active, 7 retries) and clear only
+the active bit on the other side. Both GPT copies are rewritten with fresh CRCs. Then the
+UFS boot LUN (bBootLunEn) is set to match: 1 for slot a, 2 for slot b.
+Rule taken from GPT dumps before/after the HAL switch (see tools/gpt-slots.py).
+Never use `qbootctl -s` on this phone: it swaps only a fixed sdm845 list, leaves the
+GUIDs mixed and ABL then refuses both slots (ValidateSlotGuids).
+
+usage: xiaomi-sky-set-slot a|b            switch the phone
+       xiaomi-sky-set-slot --lun          print the UFS boot LUN (read only)
+       xiaomi-sky-set-slot --test DIR     offline check against GPT dumps
+"""
+import glob, os, struct, sys, uuid, zlib
+
+INACTIVE = uuid.UUID("77036cd4-03d5-42bb-8ed1-37e5a88baa34").bytes_le
+ATTR = 54            # byte of the 64-bit attributes holding bits 48..55
+ACTIVE_BIT = 0x04
+ACTIVE_VAL = 0x3f    # priority 3 | active | retry 7, not successful, not unbootable
+
+
+class Gpt:
+    """One disk's GPT: primary header/entries and backup header/entries as bytes."""
+
+    def __init__(self, bs, phdr, pent, bhdr, bent):
+        self.bs, self.phdr, self.pent, self.bhdr, self.bent = bs, phdr, pent, bhdr, bent
+        n, esz = struct.unpack("<II", phdr[80:88])
+        self.n, self.esz = n, esz
+        for hdr, ent in ((phdr, pent), (bhdr, bent)):
+            if hdr[:8] != b"EFI PART":
+                raise ValueError("no GPT signature")
+            size = struct.unpack("<I", hdr[12:16])[0]
+            h = bytearray(hdr[:size])
+            h[16:20] = b"\0\0\0\0"
+            if zlib.crc32(h) != struct.unpack("<I", hdr[16:20])[0]:
+                raise ValueError("bad header CRC")
+            if zlib.crc32(ent[:n * esz]) != struct.unpack("<I", hdr[88:92])[0]:
+                raise ValueError("bad entries CRC")
+        if pent[:n * esz] != bent[:n * esz]:
+            raise ValueError("primary and backup entries differ")
+
+    def names(self):
+        out = {}
+        for i in range(self.n):
+            e = self.pent[i * self.esz:(i + 1) * self.esz]
+            name = e[56:128].decode("utf-16le").rstrip("\0")
+            if name:
+                out[name] = i
+        return out
+
+    def pairs(self):
+        names = self.names()
+        return [(names[a], names[a[:-1] + "b"]) for a in names
+                if a.endswith("_a") and a[:-1] + "b" in names]
+
+    def entry(self, i):
+        return self.pent[i * self.esz:(i + 1) * self.esz]
+
+
+def active_side(gpts):
+    """'a' or 'b' from the generic-inactive GUID pattern; refuses a mixed table."""
+    sides = set()
+    for g in gpts:
+        for ia, ib in g.pairs():
+            ta, tb = g.entry(ia)[:16], g.entry(ib)[:16]
+            if ta == INACTIVE and tb != INACTIVE:
+                sides.add("b")
+            elif tb == INACTIVE and ta != INACTIVE:
+                sides.add("a")
+            elif ta == INACTIVE and tb == INACTIVE:
+                raise ValueError("both sides of a pair are inactive")
+    if len(sides) != 1:
+        raise ValueError(f"partition GUIDs are mixed between slots: {sorted(sides)}")
+    return sides.pop()
+
+
+def switched(g, target):
+    """New (phdr, pent, bhdr, bent) for this disk with `target` active."""
+    ent = bytearray(g.pent)
+    for ia, ib in g.pairs():
+        new, old = (ia, ib) if target == "a" else (ib, ia)
+        pn, po = new * g.esz, old * g.esz
+        tn, to = bytes(ent[pn:pn + 16]), bytes(ent[po:po + 16])
+        ent[pn:pn + 16], ent[po:po + 16] = to, tn
+        ent[pn + ATTR] = ACTIVE_VAL
+        ent[po + ATTR] &= ~ACTIVE_BIT & 0xff
+    ent = bytes(ent)
+    crc = zlib.crc32(ent[:g.n * g.esz])
+    out = []
+    for hdr in (g.phdr, g.bhdr):
+        size = struct.unpack("<I", hdr[12:16])[0]
+        h = bytearray(hdr)
+        h[88:92] = struct.pack("<I", crc)
+        h[16:20] = b"\0\0\0\0"
+        h[16:20] = struct.pack("<I", zlib.crc32(bytes(h[:size])))
+        out.append(bytes(h))
+    return out[0], ent, out[1], ent
+
+
+# --- UFS boot LUN -------------------------------------------------------------
+# ABL refuses to boot when bBootLunEn does not match the slot ("Boot lun: %x and
+# BootableSlot: %s do not match"): 1 = LUN A (xbl_a) for slot a, 2 = LUN B for slot b.
+# Same UFS query qbootctl's ufs-bsg.c sends, through the kernel's UFS BSG node.
+
+BSG = "/dev/bsg/ufs-bsg0"
+SG_IO = 0x2285
+QUERY_REQ = 0x16          # UTP_UPIU_QUERY_REQ
+READ_ATTR, WRITE_ATTR = 0x03, 0x04
+FUNC_READ, FUNC_WRITE = 0x01, 0x81
+IDN_BOOT_LUN_EN = 0x00
+SG_IO_V4 = "<iIIIQQIIIIQIIIIQQIIQIIIIIIIIiiQII"   # struct sg_io_v4, 160 bytes
+
+
+def query_req(func, opcode, value=0):
+    """struct ufs_bsg_request: msgcode, 12-byte UPIU header, 20-byte query."""
+    hdr = struct.pack(">III", QUERY_REQ << 24, func << 16, 0)
+    qr = struct.pack(">BBBBHHI8x", opcode, IDN_BOOT_LUN_EN, 0, 0, 0, 0, value)
+    return struct.pack("<I", QUERY_REQ) + hdr + qr
+
+
+def boot_lun(value=None):
+    """Read bBootLunEn, or write it when value is given; returns the value read."""
+    import ctypes, fcntl
+    write = value is not None
+    q = query_req(FUNC_WRITE if write else FUNC_READ, WRITE_ATTR if write else READ_ATTR, value or 0)
+    req = ctypes.create_string_buffer(q, len(q))   # explicit size: no trailing NUL
+    rsp = ctypes.create_string_buffer(40)   # struct ufs_bsg_reply
+    sg = ctypes.create_string_buffer(160)
+    sg.raw = (struct.pack(
+        SG_IO_V4, ord("Q"), 0, 2, len(req.raw), ctypes.addressof(req), 0, 0, 0, 0,
+        len(rsp.raw), ctypes.addressof(rsp), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0))
+    fd = os.open(BSG, os.O_RDWR)
+    try:
+        fcntl.ioctl(fd, SG_IO, sg)
+    finally:
+        os.close(fd)
+    out = struct.unpack(SG_IO_V4, sg.raw)
+    result = struct.unpack("<i", rsp.raw[:4])[0]
+    if out[25] or result:   # sg_io_v4.info, LLD result
+        raise OSError(f"UFS query failed: info={out[25]} result={result}")
+    return struct.unpack(">I", rsp.raw[28:32])[0] if not write else value
+
+
+# --- real disks -------------------------------------------------------------
+
+def ufs_disks():
+    """UFS LUNs (sdX) that hold A/B partitions; never the microSD (mmcblk)."""
+    out = []
+    for sysdir in sorted(glob.glob("/sys/block/sd?")):
+        dev = "/dev/" + os.path.basename(sysdir)
+        bs = int(open(sysdir + "/queue/logical_block_size").read())
+        out.append((dev, bs))
+    return out
+
+
+def read_gpt(dev, bs):
+    with open(dev, "rb") as f:
+        f.seek(bs)
+        phdr = f.read(bs)
+        n, esz = struct.unpack("<II", phdr[80:88])
+        pent_lba, = struct.unpack("<Q", phdr[72:80])
+        bak_lba, = struct.unpack("<Q", phdr[32:40])
+        arr = -(-n * esz // bs) * bs
+        f.seek(pent_lba * bs)
+        pent = f.read(arr)
+        f.seek(bak_lba * bs)
+        bhdr = f.read(bs)
+        bent_lba, = struct.unpack("<Q", bhdr[72:80])
+        f.seek(bent_lba * bs)
+        bent = f.read(arr)
+    return Gpt(bs, phdr, pent, bhdr, bent)
+
+
+def write_gpt(dev, g, parts):
+    """Write backup copy first, then primary (the copy ABL reads first)."""
+    phdr, pent, bhdr, bent = parts
+    pent_lba, = struct.unpack("<Q", g.phdr[72:80])
+    bent_lba, = struct.unpack("<Q", g.bhdr[72:80])
+    bak_lba, = struct.unpack("<Q", g.phdr[32:40])
+    fd = os.open(dev, os.O_WRONLY | os.O_SYNC)
+    try:
+        for lba, data in ((bent_lba, bent), (bak_lba, bhdr), (pent_lba, pent), (1, phdr)):
+            os.pwrite(fd, data, lba * g.bs)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def switch(target):
+    disks = [(dev, bs, read_gpt(dev, bs)) for dev, bs in ufs_disks()]
+    disks = [d for d in disks if d[2].pairs()]
+    if not disks:
+        sys.exit("no A/B partitions found")
+    current = active_side([g for _, _, g in disks])
+    lun_want = 1 if target == "a" else 2
+    lun_now = boot_lun()
+    if lun_now not in (1, 2):
+        sys.exit(f"unexpected boot LUN {lun_now}, not touching anything")
+    if current == target:
+        if lun_now != lun_want:
+            boot_lun(lun_want)
+        print(f"slot {target} is already active (boot LUN {boot_lun()})")
+        return
+    plans = [(dev, bs, g, switched(g, target)) for dev, bs, g in disks]
+    done = []
+    try:
+        for dev, bs, g, parts in plans:
+            write_gpt(dev, g, parts)
+            done.append((dev, bs, g))
+        # re-read from disk and check the result before anyone reboots
+        os.system("blockdev --flushbufs " + " ".join(d for d, _, _ in done) + " 2>/dev/null")
+        if active_side([read_gpt(dev, bs) for dev, bs, _ in done]) != target:
+            raise RuntimeError("read-back does not show the new slot")
+        boot_lun(lun_want)
+        if boot_lun() != lun_want:
+            raise RuntimeError("boot LUN did not change")
+    except Exception as e:
+        for dev, bs, g in done:
+            write_gpt(dev, g, (g.phdr, g.pent, g.bhdr, g.bent))
+        boot_lun(lun_now)
+        sys.exit(f"switch failed, original partition tables and boot LUN written back: {e}")
+    print(f"slot {target} active, boot LUN {lun_want}")
+
+
+# --- offline test against dumps ------------------------------------------------
+
+def dump_gpt(head, tail, bs=4096):
+    """Build a Gpt from 1 MiB head/tail dumps (tail = last 1 MiB of the disk)."""
+    h = open(head, "rb").read()
+    phdr = h[bs:2 * bs]
+    n, esz = struct.unpack("<II", phdr[80:88])
+    arr = -(-n * esz // bs) * bs
+    pent = h[2 * bs:2 * bs + arr]
+    if tail is None:   # only a head dump: use the primary copy for both
+        return Gpt(bs, phdr, pent, phdr, pent)
+    t = open(tail, "rb").read()
+    bak_lba, = struct.unpack("<Q", phdr[32:40])
+    base = bak_lba + 1 - len(t) // bs
+    bhdr = t[-bs:]
+    bent_lba, = struct.unpack("<Q", bhdr[72:80])
+    bent = t[(bent_lba - base) * bs:(bent_lba - base) * bs + arr]
+    return Gpt(bs, phdr, pent, bhdr, bent)
+
+
+def test(root):
+    """before = gpt-all-1 (slot b), after = gpt-after-a (written by the HAL)."""
+    ok = True
+    for lun in "abcdef":
+        before = dump_gpt(f"{root}/gpt-all-1/gpt-sd{lun}-head.bin", f"{root}/gpt-all-1/gpt-sd{lun}-tail.bin")
+        hal = open(f"{root}/gpt-after-a/gpt-sd{lun}-head.bin", "rb").read()
+        phdr, pent, bhdr, bent = switched(before, "a")
+        same = phdr[:92] == hal[4096:4096 + 92] and pent == hal[8192:8192 + len(pent)]
+        back = switched(Gpt(4096, phdr, pent, bhdr, bent), "b")[1]
+        guids_back = all(back[i * 128:i * 128 + 16] == before.pent[i * 128:i * 128 + 16] for i in range(before.n))
+        print(f"sd{lun}: pairs={len(before.pairs())} same-as-HAL={same} b-GUIDs-restored={guids_back}")
+        ok &= same and guids_back
+    print("active side before:", active_side([dump_gpt(f"{root}/gpt-all-1/gpt-sd{l}-head.bin", None) for l in "abcdef"]))
+    print("PASS" if ok else "FAIL")
+    return ok
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--test":
+        sys.exit(0 if test(sys.argv[2]) else 1)
+    if sys.argv[1:] == ["--lun"]:
+        sys.exit(print(boot_lun()))
+    if len(sys.argv) != 2 or sys.argv[1] not in ("a", "b"):
+        sys.exit(__doc__)
+    if os.geteuid() != 0:
+        sys.exit("run as root")
+    switch(sys.argv[1])

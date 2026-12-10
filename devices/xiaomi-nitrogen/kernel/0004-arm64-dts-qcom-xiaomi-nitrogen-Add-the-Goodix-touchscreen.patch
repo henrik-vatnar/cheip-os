@@ -1,0 +1,80 @@
+Subject: [PATCH] arm64: dts: qcom: xiaomi-nitrogen: Add the Goodix touchscreen
+
+Goodix GT9xx on i2c4 at 0x5d, interrupt on GPIO 67, reset on GPIO 66,
+1080x2160 (the Y axis is inverted), 1.8 V from L14 and a 2.8 V analog supply switched by GPIO 73.
+All values are from the stock device tree. The driver identifies the exact
+chip by itself, so the generic gt911 compatible is used.
+
+---
+diff --git a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+index 1fe0ddf..01d467f 100644
+--- a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
++++ b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+@@ -135,6 +135,18 @@
+ 		regulator-always-on;
+ 		regulator-boot-on;
+ 	};
++
++	/* 2.8 V analog supply of the touchscreen, switched by GPIO 73 */
++	vdd_ts: regulator-ts {
++		compatible = "regulator-fixed";
++		regulator-name = "disp_vddts_vreg";
++		regulator-min-microvolt = <2800000>;
++		regulator-max-microvolt = <2800000>;
++		gpios = <&tlmm 73 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		startup-delay-us = <4000>;
++		regulator-boot-on;
++	};
+ };
+ 
+ &blsp1_uart2 {
+@@ -151,6 +163,26 @@
+ 	};
+ };
+ 
++&blsp_i2c4 {
++	status = "okay";
++
++	touchscreen@5d {
++		compatible = "goodix,gt911";
++		reg = <0x5d>;
++		interrupt-parent = <&tlmm>;
++		interrupts = <67 IRQ_TYPE_EDGE_FALLING>;
++		irq-gpios = <&tlmm 67 GPIO_ACTIVE_HIGH>;
++		reset-gpios = <&tlmm 66 GPIO_ACTIVE_HIGH>;
++		AVDD28-supply = <&vdd_ts>;
++		VDDIO-supply = <&vreg_l14a_1p8>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&ts_int_default &ts_rst_default>;
++		touchscreen-size-x = <1080>;
++		touchscreen-size-y = <2160>;
++		touchscreen-inverted-y;
++	};
++};
++
+ &mdss {
+ 	status = "okay";
+ };
+@@ -532,6 +564,21 @@
+ &tlmm {
+ 	gpio-reserved-ranges = <8 4>;
+ 
++	ts_int_default: ts-int-default-state {
++		pins = "gpio67";
++		function = "gpio";
++		drive-strength = <16>;
++		input-enable;
++		bias-disable;
++	};
++
++	ts_rst_default: ts-rst-default-state {
++		pins = "gpio66";
++		function = "gpio";
++		drive-strength = <16>;
++		bias-disable;
++	};
++
+ 	mdss_dsi_active: mdss-dsi-active-state {
+ 		function = "gpio";
+ 		pins = "gpio53";

@@ -1,0 +1,20 @@
+{
+  "method": "fastboot",
+  "before": [
+    "Unlock the bootloader with Mi Unlock (the waiting period applies)",
+    "Keep Android on slot b: Cheip OS uses slot a and boots from the microSD card",
+    "Write the Cheip OS image to a microSD card of 16 GB or more and put it in the phone",
+    "Charge to at least 50%"
+  ],
+  "flash": [
+    {
+      "partition": "boot_a",
+      "file": "boot.img"
+    }
+  ],
+  "after": [
+    "fastboot erase dtbo_a (the vendor dtbo overlay does not apply on top of mainline)",
+    "fastboot --set-active=a",
+    "fastboot reboot"
+  ]
+}

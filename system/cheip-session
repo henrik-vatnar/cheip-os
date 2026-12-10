@@ -48,18 +48,32 @@ for v in 3.0 4.0; do
 	fi
 done
 
-# The Pixel 2 uses the DRM driver for both scanout and rendering. The
-# Lumia-specific MDP backends program a different display controller.
-dt=/sys/firmware/devicetree/base/compatible
-if [ -r "$dt" ] && tr '\000' '\n' < "$dt" | grep -Fxq google,walleye; then
-	export SLINT_SCALE_FACTOR="${SLINT_SCALE_FACTOR:-3}"
-	if [ -z "$SLINT_BACKEND" ] && [ ! -e /var/lib/cheip/gpu-ui-off ] && [ -e /dev/dri/renderD128 ]; then
+# The GPU-to-MDP path below is the Lumia's (msm8226/msm8926 on simpledrm).
+# Other phones' kernels drive the panel themselves (a DSI connector on the
+# DRM card): plain KMS, on the GPU when there is one, the CPU otherwise or
+# after two crashes in a row
+if [ -z "$SLINT_BACKEND" ] && ! grep -qaE 'qcom,msm8(2|9)26' /proc/device-tree/compatible 2>/dev/null; then
+	F="$XDG_RUNTIME_DIR/gpu-ui-fails"; T="$XDG_RUNTIME_DIR/gpu-ui-started"
+	now=$(cut -d. -f1 /proc/uptime)
+	last=$(cat "$T" 2>/dev/null || echo 0)
+	n=$(cat "$F" 2>/dev/null || echo 0)
+	if [ -e "$T" ] && [ $((now - last)) -lt 120 ]; then n=$((n + 1)); else n=0; fi
+	echo "$n" > "$F"; echo "$now" > "$T"
+	if [ ! -e /var/lib/cheip/gpu-ui-off ] && [ -e /dev/dri/renderD128 ] && [ "$n" -lt 2 ]; then
 		export SLINT_BACKEND=linuxkms-femtovg
+	else
+		export SLINT_BACKEND=linuxkms-software
 	fi
+fi
+
+# Pixel 2 scale and buffer sharing for the KMS renderer chosen above.
+if tr '\000' '\n' </sys/firmware/devicetree/base/compatible 2>/dev/null | grep -Fxq google,walleye; then
+	export SLINT_SCALE_FACTOR="${SLINT_SCALE_FACTOR:-3}"
 	if [ "$SLINT_BACKEND" = linuxkms-femtovg ]; then
 		export CHEIP_WL_DMABUF_V4="${CHEIP_WL_DMABUF_V4:-all}"
 	fi
 fi
+
 if [ -z "$SLINT_BACKEND" ]; then
 	if [ ! -e /var/lib/cheip/gpu-ui-off ] && [ -e /dev/dri/renderD128 ]; then
 		# GPU (Adreno 305B) straight to the display pipe, see mdpdisplay.rs
@@ -93,7 +107,12 @@ fi
 # (permessi dati da cheip-shell start_pre). Senza questo libseat fallisce con ENOSYS.
 export LIBSEAT_BACKEND="${LIBSEAT_BACKEND:-noop}"
 
-# 720x1280 a densità 2x: 360x640 punti logici come nel design
+# 360 logical points across, as designed: 720x1280 at 2x (Lumia), 1080
+# wide at 3x (LG G8X). Taken from the panel's mode when the kernel drives it
+if [ -z "$SLINT_SCALE_FACTOR" ]; then
+	w=$(cat /sys/class/drm/card*-DSI-*/modes 2>/dev/null | head -n 1 | cut -dx -f1)
+	[ "${w:-0}" -ge 720 ] 2>/dev/null && SLINT_SCALE_FACTOR=$(awk "BEGIN { print $w / 360 }")
+fi
 export SLINT_SCALE_FACTOR="${SLINT_SCALE_FACTOR:-2}"
 
 # App Android preinstallate, appena Waydroid è pronto

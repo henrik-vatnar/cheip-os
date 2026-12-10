@@ -1,0 +1,460 @@
+Subject: [PATCH] media: i2c: Add the Xiaomi Mi MAX 3 camera sensors
+
+One small driver for the main rear (S5K2L7) and front (S5K4H7) sensors. The
+mode settings are not in the kernel: they are loaded from
+qcom/nitrogen/<name>.regs, which the device creates on first boot.
+
+---
+diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+index 5d173e0..c071e82 100644
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -1788,6 +1788,16 @@ config VIDEO_MAX96717
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called max96717.
+ 
++config VIDEO_NITROGEN_SENSOR
++	tristate "Xiaomi Mi MAX 3 camera sensors"
++	depends on I2C && VIDEO_DEV && OF
++	select MEDIA_CONTROLLER
++	select VIDEO_V4L2_SUBDEV_API
++	select V4L2_FWNODE
++	help
++	  The S5K2L7 and S5K4H7 sensors of the Xiaomi Mi MAX 3. The mode
++	  settings are loaded as firmware files.
++
+ endmenu
+ 
+ endif # VIDEO_DEV
+diff --git a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
+index e45359e..188b43c 100644
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -172,3 +172,4 @@ obj-$(CONFIG_VIDEO_VPX3220) += vpx3220.o
+ obj-$(CONFIG_VIDEO_WM8739) += wm8739.o
+ obj-$(CONFIG_VIDEO_WM8775) += wm8775.o
+ obj-$(CONFIG_VIDEO_INTEL_CVS) += cvs/
++obj-$(CONFIG_VIDEO_NITROGEN_SENSOR) += nitrogen-sensor.o
+diff --git a/drivers/media/i2c/nitrogen-sensor.c b/drivers/media/i2c/nitrogen-sensor.c
+new file mode 100644
+index 0000000..b81c47a
+--- /dev/null
++++ b/drivers/media/i2c/nitrogen-sensor.c
+@@ -0,0 +1,417 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Camera sensors of the Xiaomi Mi MAX 3.
++ *
++ * One driver for the three sensors: they all use the standard SMIA register
++ * numbers for streaming, exposure and gain. What differs (the mode settings)
++ * is loaded from a firmware file, qcom/nitrogen/<name>.regs, which is not
++ * part of this repository. Without the file the driver only identifies the
++ * sensor.
++ */
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/firmware.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regulator/consumer.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-fwnode.h>
++#include <media/v4l2-subdev.h>
++
++#define REG_STREAM	0x0100
++#define REG_EXPOSURE	0x0202
++#define REG_GAIN	0x0204
++
++struct regs_header {
++	char magic[4];		/* "NCAM" */
++	__le32 width, height;
++	__le32 code;		/* media bus code */
++	__le32 link_freq;	/* Hz */
++	__le32 pixel_rate;	/* pixels per second */
++	__le32 count;
++} __packed;
++
++struct regs_entry {
++	__le16 addr;
++	__le16 val;
++	u8 len;			/* 1 or 2 bytes */
++	u8 delay_ms;		/* after the write */
++} __packed;
++
++struct nsensor {
++	struct i2c_client *client;
++	struct v4l2_subdev sd;
++	struct media_pad pad;
++	struct v4l2_ctrl_handler ctrls;
++	struct clk *mclk;
++	struct gpio_desc *reset;
++	struct regulator_bulk_data supplies[3];
++	const struct firmware *fw;
++	const struct regs_header *hdr;
++	s64 link_freq;
++	const char *name;
++	bool powered;
++};
++
++static const char * const supply_names[] = { "vio", "vana", "vdig" };
++
++static inline struct nsensor *to_nsensor(struct v4l2_subdev *sd)
++{
++	return container_of(sd, struct nsensor, sd);
++}
++
++static int nsensor_write(struct nsensor *s, u16 addr, u16 val, int len)
++{
++	u8 buf[4] = { addr >> 8, addr & 0xff };
++	int ret;
++
++	if (len == 2) {
++		buf[2] = val >> 8;
++		buf[3] = val & 0xff;
++	} else {
++		buf[2] = val & 0xff;
++	}
++	ret = i2c_master_send(s->client, buf, 2 + len);
++	if (ret != 2 + len)
++		return ret < 0 ? ret : -EIO;
++	return 0;
++}
++
++static int nsensor_read16(struct i2c_client *client, u16 i2c_addr, u16 reg, u16 *val)
++{
++	u8 a[2] = { reg >> 8, reg & 0xff }, d[2];
++	struct i2c_msg msg[2] = {
++		{ .addr = i2c_addr, .len = 2, .buf = a },
++		{ .addr = i2c_addr, .flags = I2C_M_RD, .len = 2, .buf = d },
++	};
++	int ret = i2c_transfer(client->adapter, msg, 2);
++
++	if (ret != 2)
++		return ret < 0 ? ret : -EIO;
++	*val = d[0] << 8 | d[1];
++	return 0;
++}
++
++static int nsensor_power_on(struct nsensor *s)
++{
++	int ret, i;
++
++	/* in order: I/O, analog, digital */
++	for (i = 0; i < ARRAY_SIZE(s->supplies); i++) {
++		ret = regulator_enable(s->supplies[i].consumer);
++		if (ret)
++			goto err;
++		usleep_range(500, 1000);
++	}
++	ret = clk_prepare_enable(s->mclk);
++	if (ret)
++		goto err;
++	usleep_range(1000, 2000);
++	gpiod_set_value_cansleep(s->reset, 0);
++	usleep_range(10000, 12000);
++	s->powered = true;
++	return 0;
++err:
++	while (--i >= 0)
++		regulator_disable(s->supplies[i].consumer);
++	return ret;
++}
++
++static void nsensor_power_off(struct nsensor *s)
++{
++	int i;
++
++	s->powered = false;
++	gpiod_set_value_cansleep(s->reset, 1);
++	clk_disable_unprepare(s->mclk);
++	for (i = ARRAY_SIZE(s->supplies) - 1; i >= 0; i--)
++		regulator_disable(s->supplies[i].consumer);
++}
++
++/* Log every address that answers, with the two usual ID registers */
++static void nsensor_identify(struct nsensor *s)
++{
++	static const u16 addrs[] = { 0x10, 0x1a, 0x2d, 0x37, 0x20, 0x36 };
++	struct device *dev = &s->client->dev;
++	bool found = false;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(addrs); i++) {
++		u16 id0 = 0, id16 = 0;
++
++		if (nsensor_read16(s->client, addrs[i], 0x0000, &id0))
++			continue;
++		nsensor_read16(s->client, addrs[i], 0x0016, &id16);
++		dev_info(dev, "%s: address 0x%02x answers, id[0x0000]=0x%04x id[0x0016]=0x%04x\n",
++			 s->name, addrs[i], id0, id16);
++		found = true;
++	}
++	if (!found)
++		dev_info(dev, "%s: no sensor answers on this bus\n", s->name);
++}
++
++static int nsensor_enable_streams(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *state, u32 pad,
++				  u64 streams_mask)
++{
++	struct nsensor *s = to_nsensor(sd);
++	const struct regs_entry *e = (const void *)(s->hdr + 1);
++	u32 i, n = le32_to_cpu(s->hdr->count);
++	int ret;
++
++	ret = nsensor_power_on(s);
++	if (ret)
++		return ret;
++	for (i = 0; i < n; i++, e++) {
++		ret = nsensor_write(s, le16_to_cpu(e->addr), le16_to_cpu(e->val), e->len);
++		if (ret) {
++			dev_err(&s->client->dev, "write %u (0x%04x) failed: %d\n",
++				i, le16_to_cpu(e->addr), ret);
++			goto err;
++		}
++		if (e->delay_ms)
++			msleep(e->delay_ms);
++	}
++	ret = __v4l2_ctrl_handler_setup(&s->ctrls);
++	if (ret)
++		goto err;
++	ret = nsensor_write(s, REG_STREAM, 1, 1);
++	if (ret)
++		goto err;
++	return 0;
++err:
++	nsensor_power_off(s);
++	return ret;
++}
++
++static int nsensor_disable_streams(struct v4l2_subdev *sd,
++				   struct v4l2_subdev_state *state, u32 pad,
++				   u64 streams_mask)
++{
++	struct nsensor *s = to_nsensor(sd);
++
++	nsensor_write(s, REG_STREAM, 0, 1);
++	msleep(40);
++	nsensor_power_off(s);
++	return 0;
++}
++
++static int nsensor_s_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct nsensor *s = container_of(ctrl->handler, struct nsensor, ctrls);
++
++	/* while off, the value is applied when streaming starts */
++	if (!s->powered)
++		return 0;
++
++	switch (ctrl->id) {
++	case V4L2_CID_EXPOSURE:
++		return nsensor_write(s, REG_EXPOSURE, ctrl->val, 2);
++	case V4L2_CID_ANALOGUE_GAIN:
++		return nsensor_write(s, REG_GAIN, ctrl->val, 2);
++	}
++	return 0;
++}
++
++static const struct v4l2_ctrl_ops nsensor_ctrl_ops = {
++	.s_ctrl = nsensor_s_ctrl,
++};
++
++static void nsensor_fill_format(struct nsensor *s, struct v4l2_mbus_framefmt *f)
++{
++	f->width = le32_to_cpu(s->hdr->width);
++	f->height = le32_to_cpu(s->hdr->height);
++	f->code = le32_to_cpu(s->hdr->code);
++	f->field = V4L2_FIELD_NONE;
++	f->colorspace = V4L2_COLORSPACE_RAW;
++}
++
++static int nsensor_init_state(struct v4l2_subdev *sd,
++			      struct v4l2_subdev_state *state)
++{
++	nsensor_fill_format(to_nsensor(sd), v4l2_subdev_state_get_format(state, 0));
++	return 0;
++}
++
++static int nsensor_set_fmt(struct v4l2_subdev *sd,
++			   struct v4l2_subdev_state *state,
++			   struct v4l2_subdev_format *fmt)
++{
++	/* one mode only */
++	nsensor_fill_format(to_nsensor(sd), &fmt->format);
++	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
++	return 0;
++}
++
++static int nsensor_enum_mbus_code(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *state,
++				  struct v4l2_subdev_mbus_code_enum *code)
++{
++	if (code->index)
++		return -EINVAL;
++	code->code = le32_to_cpu(to_nsensor(sd)->hdr->code);
++	return 0;
++}
++
++static const struct v4l2_subdev_video_ops nsensor_video_ops = {
++	.s_stream = v4l2_subdev_s_stream_helper,
++};
++
++static const struct v4l2_subdev_pad_ops nsensor_pad_ops = {
++	.enum_mbus_code = nsensor_enum_mbus_code,
++	.get_fmt = v4l2_subdev_get_fmt,
++	.set_fmt = nsensor_set_fmt,
++	.enable_streams = nsensor_enable_streams,
++	.disable_streams = nsensor_disable_streams,
++};
++
++static const struct v4l2_subdev_ops nsensor_ops = {
++	.video = &nsensor_video_ops,
++	.pad = &nsensor_pad_ops,
++};
++
++static const struct v4l2_subdev_internal_ops nsensor_internal_ops = {
++	.init_state = nsensor_init_state,
++};
++
++static int nsensor_load_regs(struct nsensor *s)
++{
++	struct device *dev = &s->client->dev;
++	char path[64];
++	int ret;
++
++	snprintf(path, sizeof(path), "qcom/nitrogen/%s.regs", s->name);
++	ret = firmware_request_nowarn(&s->fw, path, dev);
++	if (ret)
++		return ret;
++	s->hdr = (const void *)s->fw->data;
++	if (s->fw->size < sizeof(*s->hdr) || memcmp(s->hdr->magic, "NCAM", 4) ||
++	    s->fw->size < sizeof(*s->hdr) +
++	    (size_t)le32_to_cpu(s->hdr->count) * sizeof(struct regs_entry)) {
++		release_firmware(s->fw);
++		s->fw = NULL;
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static int nsensor_register(struct nsensor *s)
++{
++	struct device *dev = &s->client->dev;
++	struct v4l2_ctrl *c;
++	int ret;
++
++	v4l2_i2c_subdev_init(&s->sd, s->client, &nsensor_ops);
++	v4l2_i2c_subdev_set_name(&s->sd, s->client, s->name, NULL);
++	s->sd.internal_ops = &nsensor_internal_ops;
++	s->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	s->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
++
++	s->link_freq = le32_to_cpu(s->hdr->link_freq);
++	v4l2_ctrl_handler_init(&s->ctrls, 4);
++	c = v4l2_ctrl_new_int_menu(&s->ctrls, &nsensor_ctrl_ops, V4L2_CID_LINK_FREQ,
++				   0, 0, &s->link_freq);
++	if (c)
++		c->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++	v4l2_ctrl_new_std(&s->ctrls, &nsensor_ctrl_ops, V4L2_CID_PIXEL_RATE,
++			  le32_to_cpu(s->hdr->pixel_rate), le32_to_cpu(s->hdr->pixel_rate),
++			  1, le32_to_cpu(s->hdr->pixel_rate));
++	v4l2_ctrl_new_std(&s->ctrls, &nsensor_ctrl_ops, V4L2_CID_EXPOSURE,
++			  4, 65000, 1, 1000);
++	v4l2_ctrl_new_std(&s->ctrls, &nsensor_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
++			  0x20, 0x200, 1, 0x40);
++	if (s->ctrls.error)
++		return s->ctrls.error;
++	s->sd.ctrl_handler = &s->ctrls;
++
++	s->pad.flags = MEDIA_PAD_FL_SOURCE;
++	ret = media_entity_pads_init(&s->sd.entity, 1, &s->pad);
++	if (ret)
++		return ret;
++	s->sd.state_lock = s->ctrls.lock;
++	ret = v4l2_subdev_init_finalize(&s->sd);
++	if (ret)
++		return ret;
++	ret = v4l2_async_register_subdev_sensor(&s->sd);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to register the sensor\n");
++	return 0;
++}
++
++static int nsensor_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct nsensor *s;
++	int ret, i;
++
++	s = devm_kzalloc(dev, sizeof(*s), GFP_KERNEL);
++	if (!s)
++		return -ENOMEM;
++	s->client = client;
++	if (of_property_read_string(dev->of_node, "xiaomi,sensor-name", &s->name))
++		return -EINVAL;
++
++	for (i = 0; i < ARRAY_SIZE(s->supplies); i++)
++		s->supplies[i].supply = supply_names[i];
++	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(s->supplies), s->supplies);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get the supplies\n");
++	s->mclk = devm_clk_get(dev, NULL);
++	if (IS_ERR(s->mclk))
++		return dev_err_probe(dev, PTR_ERR(s->mclk), "failed to get the clock\n");
++	ret = clk_set_rate(s->mclk, 24000000);
++	if (ret)
++		return ret;
++	s->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(s->reset))
++		return dev_err_probe(dev, PTR_ERR(s->reset), "failed to get the reset line\n");
++
++	ret = nsensor_power_on(s);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to power on\n");
++	nsensor_identify(s);
++	nsensor_power_off(s);
++
++	if (nsensor_load_regs(s)) {
++		dev_info(dev, "%s: no settings file, sensor only identified\n", s->name);
++		return 0;
++	}
++	i2c_set_clientdata(client, &s->sd);
++	return nsensor_register(s);
++}
++
++static void nsensor_remove(struct i2c_client *client)
++{
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct nsensor *s;
++
++	if (!sd)
++		return;
++	s = to_nsensor(sd);
++	v4l2_async_unregister_subdev(sd);
++	v4l2_subdev_cleanup(sd);
++	media_entity_cleanup(&sd->entity);
++	v4l2_ctrl_handler_free(&s->ctrls);
++	release_firmware(s->fw);
++}
++
++static const struct of_device_id nsensor_of_match[] = {
++	{ .compatible = "xiaomi,nitrogen-sensor" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, nsensor_of_match);
++
++static struct i2c_driver nsensor_driver = {
++	.probe = nsensor_probe,
++	.remove = nsensor_remove,
++	.driver = {
++		.name = "nitrogen-sensor",
++		.of_match_table = nsensor_of_match,
++	},
++};
++module_i2c_driver(nsensor_driver);
++
++MODULE_DESCRIPTION("Xiaomi Mi MAX 3 camera sensors");
++MODULE_LICENSE("GPL");

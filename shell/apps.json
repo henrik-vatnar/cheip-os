@@ -16,5 +16,7 @@
   "weather": {"version": "1.1", "about": "Forecast by the hour and for the week, in any city.", "new": "Units can be changed here."},
   "music": {"version": "1.0", "about": "Every song on the phone, shuffle and a full player.", "new": "First version."},
   "radio": {"version": "1.0", "about": "Live radio from all over the world and podcasts, played in the background.", "new": "First version."},
-  "mail": {"version": "1.0", "about": "Your mailbox: Gmail, iCloud, Yahoo, Libero and any IMAP mailbox. It talks only to your mail server, only while it is open.", "new": "First version."}
+  "mail": {"version": "1.1", "about": "Your mailbox: Gmail, iCloud, Yahoo, Libero, Aruba and any IMAP mailbox. Read, write, search, star and move mail between folders. It talks only to your mail server.", "new": "Search in a folder, stars, move to a folder, Cc and Bcc, drafts kept when you close, and a notification for new mail if you turn it on in the app's settings."},
+  "novagram": {"version": "0.2", "about": "Telegram, the Novagram way: calm, dark, amber. Your chats, groups and channels, messages and photos, written in Rust for small phones. It talks only to Telegram.", "new": "Voice messages, photos and files, choosing messages to reply, copy, forward or delete, bots' buttons, new chats with contacts or an @name, files saved to Downloads, sharing into a chat."},
+  "maps": {"version": "1.0", "about": "The map of the world from OpenStreetMap, drawn on the phone. Places and addresses, the way by car, on foot or by bike, and a voice that guides you turn by turn.", "new": "First version: the map, search, directions and guidance with voice."}
 }

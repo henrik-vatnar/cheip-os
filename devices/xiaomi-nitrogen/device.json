@@ -1,0 +1,39 @@
+{
+  "name": "Mi MAX 3",
+  "codename": "xiaomi-nitrogen",
+  "arch": "aarch64",
+  "chip": "Snapdragon 636 (SDM636)",
+  "ram": "4 GB",
+  "pmos_device": "xiaomi-nitrogen",
+  "status": "port",
+  "maintainer": "XerlB",
+  "works": [
+    "display",
+    "touch",
+    "gpu",
+    "charging",
+    "battery",
+    "usb",
+    "storage",
+    "sensors",
+    "rotation",
+    "flashlight",
+    "power-key",
+    "volume-keys",
+    "bluetooth",
+    "vibration",
+    "audio",
+    "camera",
+    "suspend",
+    "gps"
+  ],
+  "missing": [
+    "wifi",
+    "modem",
+    "cpufreq",
+    "fingerprint",
+    "fm-radio"
+  ],
+  "install": "fastboot",
+  "notes": "Cheip OS starts by itself from the boot partition, root filesystem on userdata. Skia on the Adreno 509. No CPU frequency scaling for this chip in mainline yet, so it is a bit slow. Wi-Fi is not working. See README.md."
+}

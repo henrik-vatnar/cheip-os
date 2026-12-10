@@ -1,0 +1,2 @@
+# Public half of the key that signs this build's updates. Empty: none. A build
+# with its own update channel puts it here. Never a private key.

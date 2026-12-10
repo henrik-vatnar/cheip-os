@@ -1,0 +1,26 @@
+#!/bin/sh
+# The PMIC clock keeps running while the phone is off, but TrustZone makes it
+# read-only. Like stock Android, keep "real time minus clock" in a file:
+#   restore  set the system time from the clock plus the saved offset
+#   save     store the offset, only when the time came from the network
+F=/var/lib/xiaomi-sky-rtc/offset
+R=/sys/class/rtc/rtc0/since_epoch
+i=0
+while [ ! -r "$R" ] && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
+[ -r "$R" ] || { echo "no rtc0" >&2; exit 0; }
+# the kernel sets the time from the bare clock (1970) when rtc0 registers;
+# restore only after that, hctosys turns 1 right after it
+while [ "$(cat /sys/class/rtc/rtc0/hctosys 2>/dev/null)" != 1 ] && [ $i -lt 40 ]; do sleep 0.5; i=$((i + 1)); done
+
+case "$1" in
+restore)
+	[ -r "$F" ] || exit 0
+	date -s "@$(( $(cat "$R") + $(cat "$F") ))" >/dev/null
+	;;
+save)
+	# timesyncd creates this file once it has synced
+	[ -e /run/systemd/timesync/synchronized ] || exit 0
+	mkdir -p "${F%/*}"
+	echo $(( $(date +%s) - $(cat "$R") )) > "$F.tmp" && mv "$F.tmp" "$F"
+	;;
+esac
