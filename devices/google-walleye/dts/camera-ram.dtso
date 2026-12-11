@@ -1,0 +1,730 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * SoC nodes from the MSM8998 reference DTS.
+ * Copyright (c) 2016, The Linux Foundation. All rights reserved.
+ * Board wiring and reference annotations: jasiek/pixel2-ubuntu c858cfd7.
+ * Keep the stock overlay's cci label on its stub. CAMSS uses camera_cci.
+ */
+/dts-v1/;
+/plugin/;
+#include <dt-bindings/clock/qcom,gcc-msm8998.h>
+#include <dt-bindings/clock/qcom,mmcc-msm8998.h>
+#include <dt-bindings/clock/qcom,rpmcc.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+
+&tlmm {
+	cci0_default: cci0-default-state {
+		pins = "gpio17", "gpio18";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+	cci1_default: cci1-default-state {
+		pins = "gpio19", "gpio20";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+	cam_mclk0_default: cam-mclk0-default-state {
+		pins = "gpio13";
+		function = "cam_mclk";
+		drive-strength = <2>;
+		bias-disable;
+	};
+	cam_mclk1_default: cam-mclk1-default-state {
+		pins = "gpio14";
+		function = "cam_mclk";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&soc {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	camss: camss@ca00000 {
+		compatible = "qcom,msm8998-camss";
+
+		reg = <0x0ca00020 0x10>,
+		      <0x0ca30000 0x100>,
+		      <0x0ca30400 0x100>,
+		      <0x0ca30800 0x100>,
+		      <0x0ca30c00 0x100>,
+		      <0x0ca34000 0x1000>,
+		      <0x0ca35000 0x1000>,
+		      <0x0ca36000 0x1000>,
+		      <0x0ca31000 0x500>,
+		      <0x0ca10000 0x1000>,
+		      <0x0ca14000 0x1000>;
+		reg-names = "csi_clk_mux",
+			    "csid0", "csid1", "csid2", "csid3",
+			    "csiphy0", "csiphy1", "csiphy2",
+			    "ispif",
+			    "vfe0", "vfe1";
+
+		interrupts = <GIC_SPI 296 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 297 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 298 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 299 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 78 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 79 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 80 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 309 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 314 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 315 IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "csid0", "csid1", "csid2", "csid3",
+				  "csiphy0", "csiphy1", "csiphy2",
+				  "ispif",
+				  "vfe0", "vfe1";
+
+		clocks = <&mmcc CAMSS_AHB_CLK>,
+			 <&mmcc CAMSS_CPHY_CSID0_CLK>,
+			 <&mmcc CAMSS_CPHY_CSID1_CLK>,
+			 <&mmcc CAMSS_CPHY_CSID2_CLK>,
+			 <&mmcc CAMSS_CPHY_CSID3_CLK>,
+			 <&mmcc CAMSS_CSI0_AHB_CLK>,
+			 <&mmcc CAMSS_CSI0_CLK>,
+			 <&mmcc CAMSS_CPHY_CSID0_CLK>,
+			 <&mmcc CAMSS_CSI0PIX_CLK>,
+			 <&mmcc CAMSS_CSI0RDI_CLK>,
+			 <&mmcc CAMSS_CSI1_AHB_CLK>,
+			 <&mmcc CAMSS_CSI1_CLK>,
+			 <&mmcc CAMSS_CPHY_CSID1_CLK>,
+			 <&mmcc CAMSS_CSI1PIX_CLK>,
+			 <&mmcc CAMSS_CSI1RDI_CLK>,
+			 <&mmcc CAMSS_CSI2_AHB_CLK>,
+			 <&mmcc CAMSS_CSI2_CLK>,
+			 <&mmcc CAMSS_CPHY_CSID2_CLK>,
+			 <&mmcc CAMSS_CSI2PIX_CLK>,
+			 <&mmcc CAMSS_CSI2RDI_CLK>,
+			 <&mmcc CAMSS_CSI3_AHB_CLK>,
+			 <&mmcc CAMSS_CSI3_CLK>,
+			 <&mmcc CAMSS_CPHY_CSID3_CLK>,
+			 <&mmcc CAMSS_CSI3PIX_CLK>,
+			 <&mmcc CAMSS_CSI3RDI_CLK>,
+			 <&mmcc CAMSS_CSI0PHYTIMER_CLK>,
+			 <&mmcc CAMSS_CSI1PHYTIMER_CLK>,
+			 <&mmcc CAMSS_CSI2PHYTIMER_CLK>,
+			 <&mmcc CAMSS_CSIPHY0_CLK>,
+			 <&mmcc CAMSS_CSIPHY1_CLK>,
+			 <&mmcc CAMSS_CSIPHY2_CLK>,
+			 <&mmcc CAMSS_CSI_VFE0_CLK>,
+			 <&mmcc CAMSS_CSI_VFE1_CLK>,
+			 <&mmcc CAMSS_ISPIF_AHB_CLK>,
+			 <&mmcc CAMSS_TOP_AHB_CLK>,
+			 <&mmcc CAMSS_VFE0_AHB_CLK>,
+			 <&mmcc CAMSS_VFE0_CLK>,
+			 <&mmcc CAMSS_VFE0_STREAM_CLK>,
+			 <&mmcc CAMSS_VFE1_AHB_CLK>,
+			 <&mmcc CAMSS_VFE1_CLK>,
+			 <&mmcc CAMSS_VFE1_STREAM_CLK>,
+			 <&mmcc CAMSS_VFE_VBIF_AHB_CLK>,
+			 <&mmcc CAMSS_VFE_VBIF_AXI_CLK>;
+		clock-names = "ahb",
+			      "cphy_csid0", "cphy_csid1",
+			      "cphy_csid2", "cphy_csid3",
+			      "csi0_ahb", "csi0", "csi0_phy",
+			      "csi0_pix", "csi0_rdi",
+			      "csi1_ahb", "csi1", "csi1_phy",
+			      "csi1_pix", "csi1_rdi",
+			      "csi2_ahb", "csi2", "csi2_phy",
+			      "csi2_pix", "csi2_rdi",
+			      "csi3_ahb", "csi3", "csi3_phy",
+			      "csi3_pix", "csi3_rdi",
+			      "csiphy0_timer", "csiphy1_timer",
+			      "csiphy2_timer",
+			      "csiphy0", "csiphy1", "csiphy2",
+			      "csi_vfe0", "csi_vfe1",
+			      "ispif_ahb",
+			      "top_ahb",
+			      "vfe0_ahb", "vfe0", "vfe0_stream",
+			      "vfe1_ahb", "vfe1", "vfe1_stream",
+			      "vfe_ahb", "vfe_axi";
+
+		/* Stream IDs of the four CAMSS masters behind mmss_smmu */
+		iommus = <&mmss_smmu 0xc00>,
+			 <&mmss_smmu 0xc01>,
+			 <&mmss_smmu 0xc02>,
+			 <&mmss_smmu 0xc03>;
+
+		power-domains = <&mmcc CAMSS_VFE0_GDSC>,
+				<&mmcc CAMSS_VFE1_GDSC>,
+				<&mmcc CAMSS_TOP_GDSC>;
+
+		status = "disabled";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+	};
+
+	camera_cci: camera-control@ca0c000 {
+		compatible = "qcom,msm8996-cci";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		reg = <0x0ca0c000 0x1000>;
+		interrupts = <GIC_SPI 295 IRQ_TYPE_EDGE_RISING>;
+		power-domains = <&mmcc CAMSS_TOP_GDSC>;
+
+		clocks = <&mmcc CAMSS_TOP_AHB_CLK>,
+			 <&mmcc CAMSS_CCI_AHB_CLK>,
+			 <&mmcc CAMSS_CCI_CLK>,
+			 <&mmcc CAMSS_AHB_CLK>;
+		clock-names = "camss_top_ahb",
+			      "cci_ahb",
+			      "cci",
+			      "camss_ahb";
+
+		assigned-clocks = <&mmcc CAMSS_CCI_CLK>;
+		assigned-clock-rates = <37500000>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&cci0_default &cci1_default>;
+
+		status = "disabled";
+
+		cci_i2c0: i2c-bus@0 {
+			reg = <0>;
+			clock-frequency = <400000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		cci_i2c1: i2c-bus@1 {
+			reg = <1>;
+			clock-frequency = <400000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+	};
+
+	camera_pcie: pci@1c00000 {
+		compatible = "qcom,pcie-msm8998", "qcom,pcie-msm8996";
+		reg = <0x01c00000 0x2000>,
+		      <0x1b000000 0xf1d>,
+		      <0x1b000f20 0xa8>,
+		      <0x1b100000 0x100000>;
+		reg-names = "parf", "dbi", "elbi", "config";
+		device_type = "pci";
+		linux,pci-domain = <0>;
+		bus-range = <0x00 0xff>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		num-lanes = <1>;
+		status = "disabled";
+
+		ranges = <0x01000000 0x0 0x00000000 0x1b200000 0x0 0x100000>,
+			 <0x02000000 0x0 0x1b300000 0x1b300000 0x0 0xd00000>;
+
+		#interrupt-cells = <1>;
+		interrupts = <GIC_SPI 405 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 406 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 407 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 408 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 409 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 410 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 411 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 412 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 278 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "msi0",
+				  "msi1",
+				  "msi2",
+				  "msi3",
+				  "msi4",
+				  "msi5",
+				  "msi6",
+				  "msi7",
+				  "global";
+		interrupt-map-mask = <0 0 0 0x7>;
+		interrupt-map = <0 0 0 1 &intc 0 GIC_SPI 135 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 2 &intc 0 GIC_SPI 136 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 3 &intc 0 GIC_SPI 138 IRQ_TYPE_LEVEL_HIGH>,
+				<0 0 0 4 &intc 0 GIC_SPI 139 IRQ_TYPE_LEVEL_HIGH>;
+
+		clocks = <&gcc GCC_PCIE_0_PIPE_CLK>,
+			 <&gcc GCC_PCIE_0_AUX_CLK>,
+			 <&gcc GCC_PCIE_0_CFG_AHB_CLK>,
+			 <&gcc GCC_PCIE_0_MSTR_AXI_CLK>,
+			 <&gcc GCC_PCIE_0_SLV_AXI_CLK>;
+		clock-names = "pipe", "aux", "cfg", "bus_master", "bus_slave";
+
+		power-domains = <&gcc PCIE_0_GDSC>;
+		iommu-map = <0x100 &anoc1_smmu 0x1480 1>;
+
+		pcie@0 {
+			device_type = "pci";
+			reg = <0x0 0x0 0x0 0x0 0x0>;
+			bus-range = <0x01 0xff>;
+
+			phys = <&pcie_phy>;
+			reset-gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
+
+			#address-cells = <3>;
+			#size-cells = <2>;
+			ranges;
+		};
+	};
+};
+
+&{/remoteproc/glink-edge/rpm-requests/regulators-0} {
+	vreg_lvs1a_1p8: lvs1 {
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+	};
+};
+
+&camera_cci {
+	status = "okay";
+};
+
+&camss {
+	status = "okay";
+	vdda-supply = <&vreg_l2a_1p2>;
+	vdd_sec-supply = <&vreg_l1a_0p875>;
+};
+
+&cam_mclk0_default {
+	drive-strength = <8>;
+};
+
+&cam_mclk1_default {
+	drive-strength = <8>;
+};
+
+/* Camera M4 before M3 (Easel): the sensor probe (chip ID over CCI) needs
+ * no Easel; only streaming does (imx179.c easel_mipi_set_rate/kick). */
+/* =====================================================================
+ * CAMERA M4 -- front sensor IMX179 + its EEPROM.
+ * Rails are PMIC-GPIO-switched (1-based numbering, as TDTS:977-983).
+ * Enables are active-high: the vendor lib drives them HIGH to power up
+ * (VEND libmmcamera_imx179.so @0x7f0/@0x800, config 2 = GPIO_OUT_HIGH).
+ * The vendor DTBO only sets their BOOT level high (invert=1, DTBO:4624,
+ * :4634); here they start low -- see risks.
+ * ===================================================================== */
+&{/} {
+	cam1_dvdd: regulator-cam1-dvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam1_dvdd_1v2";	/* DTBO:4532 */
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		gpios = <&pmi8998_gpios 6 GPIO_ACTIVE_HIGH>;	/* DTBO:4528 */
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam1_dvdd_en>;
+	};
+
+	cam1_avdd: regulator-cam1-avdd {
+		compatible = "regulator-fixed";
+		/* 2.85 V per walleye (DTBO:4532, XA:426); taimen said 2.7 V.
+		 * Informational only: imx179.c never sets a voltage. */
+		regulator-name = "cam1_avdd_2v85";
+		regulator-min-microvolt = <2850000>;
+		regulator-max-microvolt = <2850000>;
+		gpios = <&pmi8998_gpios 3 GPIO_ACTIVE_HIGH>;	/* DTBO:4530 */
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam1_avdd_en>;
+	};
+};
+
+&pmi8998_gpios {
+	/* DTBO:4629-4636 gpio@c500: mode out, no pull, vin-sel 0 */
+	cam1_dvdd_en: cam1-dvdd-en-state {
+		pins = "gpio6";
+		function = "normal";
+		bias-disable;
+		drive-push-pull;
+		output-low;
+		power-source = <0>;
+		qcom,drive-strength = <1>;	/* UNCONFIRMED: copied from TDTS */
+	};
+
+	/* DTBO:4619-4626 gpio@c200: same */
+	cam1_avdd_en: cam1-avdd-en-state {
+		pins = "gpio3";
+		function = "normal";
+		bias-disable;
+		drive-push-pull;
+		output-low;
+		power-source = <0>;
+		qcom,drive-strength = <1>;	/* UNCONFIRMED: copied from TDTS */
+	};
+};
+
+&camss {
+	ports {
+		/* CSIPHY1/CSID1 (DTBO:4524-4525), 4 lanes (camera_config.xml:126) */
+		port@1 {
+			reg = <1>;
+			camss_ep_front: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&imx179_ep>;
+			};
+		};
+	};
+};
+
+&cci_i2c1 {
+	/* VEND libmmcamera_sony_imx179_eeprom.so @0x17b4: 0xA2 -> 0x51,
+	 * 16-bit addressed, 0x758 bytes. Same as taimen (TDTS:1229). */
+	eeprom@51 {
+		compatible = "atmel,24c32";
+		reg = <0x51>;
+		vcc-supply = <&vreg_lvs1a_1p8>;
+		read-only;
+	};
+
+	/* VEND libmmcamera_imx179.so @0x7c8: 0x20 -> 0x10 */
+	imx179: camera@10 {
+		compatible = "sony,imx179";
+		reg = <0x10>;
+
+		orientation = <0>;
+		/*
+		 * UNCONFIRMED. Vendor mount angle is 270 here (DTBO:4526,
+		 * camera_config.xml:123) vs 90 on taimen (TCAM:209), whose
+		 * owner-verified mainline value is 90 (TDTS:1250-1256). The
+		 * module is turned 180 deg relative to taimen, hence 270.
+		 * Verify on the live viewfinder (mind the selfie mirror).
+		 */
+		rotation = <270>;
+
+		clocks = <&mmcc CAMSS_MCLK1_CLK>;	/* no assigned-clocks: TDTS:1270-1278 */
+		power-domains = <&mmcc CAMSS_TOP_GDSC>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_mclk1_default>;
+
+		reset-gpios = <&tlmm 23 GPIO_ACTIVE_LOW>;	/* DTBO:4539 */
+
+		vio-supply = <&vreg_lvs1a_1p8>;			/* DTBO:4529 */
+		vdig-supply = <&cam1_dvdd>;
+		vana-supply = <&cam1_avdd>;
+
+		port {
+			imx179_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				/* same op_pixel_clk table as taimen
+				 * (VEND @0xa8be0 / @0xa8ca0) */
+				link-frequencies = /bits/ 64 <170000000 270000000 324000000>;
+				remote-endpoint = <&camss_ep_front>;
+			};
+		};
+	};
+};
+
+/* Camera M3: Easel. bcm15602-easel and easel-mipi are modules (ubuntu.config),
+ * so PCIe waits for easel_vddpe until bcm15602-easel is loaded. */
+/* =====================================================================
+ * CAMERA M3 -- Easel MIPI bridge (needed for any frame; CCI chip-ID reads
+ * work without it). Copied from TDTS:711-878; every walleye value
+ * confirmed against DTBO:3875-4093 / HEASEL. Easel enumerates on this
+ * phone under 4.4 (DMESG: 8086:3140, BAR 4K/8M/4M).
+ * RAM-BOOT ONLY: a mis-sized BAR window hung taimen's fabric (TDTS:727-729).
+ * ===================================================================== */
+&pcie_phy {
+	status = "okay";
+};
+
+&camera_pcie {
+	status = "okay";
+
+	/* Same windows as walleye's DTBO fragment@121 (DTBO:3879-3880). */
+	reg = <0x01c00000 0x2000>,
+	      <0x1b000000 0xf1d>,
+	      <0x1b000f20 0xa8>,
+	      <0x1b010000 0x20000>;
+	reg-names = "parf", "dbi", "elbi", "config";
+
+	ranges = <0x01000000 0x0 0x1b030000 0x1b030000 0x0 0x20000>,
+		 <0x02000000 0x0 0x1b100000 0x1b100000 0x0 0xf00000>;
+
+	vddpe-3v3-supply = <&easel_vddpe>;
+
+	pcie@0 {
+		endpoint-powered-off-in-suspend;
+	};
+
+	/*
+	 * NOT EXPRESSIBLE: walleye's vendor PHY sequence ends with an extra
+	 * TX_DRV_LVL = 0x2d (DTBO:3881 last triple; HEASEL:106) that
+	 * taimen and the SoC table lack. If link training is flaky on
+	 * walleye, that is a driver-table change, not a DT one.
+	 */
+};
+
+&blsp2_i2c3 {	/* downstream i2c_9 (DTBO fixup i2c_9, :5359) */
+	status = "okay";
+
+	bcm15602: pmic@8 {	/* DTBO:4020-4030; HEASEL:218-246 */
+		compatible = "brcm,bcm15602";
+		reg = <0x08>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <26 IRQ_TYPE_EDGE_FALLING>;
+		interrupt-names = "bcm15602_intb";
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&bcm15602_default>;
+
+		pon-gpios = <&tlmm 25 GPIO_ACTIVE_HIGH>;
+		resetb-gpios = <&tlmm 91 GPIO_ACTIVE_HIGH>;
+
+		/* mnh-sm ref_clk / sleep_clk (DTBO:4085-4087; HEASEL:278-280) */
+		clocks = <&rpmcc RPM_SMD_LN_BB_CLK2>,
+			 <&rpmcc RPM_SMD_DIV_CLK3>;
+		clock-names = "ref", "sleep";
+
+		regulators {
+			easel_vddpe: easel_vddpe {
+				regulator-name = "easel_vddpe";
+			};
+		};
+	};
+};
+
+&tlmm {
+	bcm15602_default: bcm15602-default-state {	/* DTBO:3890-3943 */
+		pon-pins {
+			pins = "gpio25";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		intb-pins {
+			pins = "gpio26";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		resetb-pins {
+			pins = "gpio91";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	/* Unreferenced, as on taimen (TDTS:863); DTBO:3946-3976. */
+	easel_default: easel-default-state {
+		ready-pins {
+			pins = "gpio27";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		boot-mode-pins {
+			pins = "gpio28";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+};
+
+/* =====================================================================
+ * CAMERA M5 -- rear sensor IMX362.
+ * ===================================================================== */
+&{/} {
+	cam0_dvdd: regulator-cam0-dvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam0_dvdd_1v05";		/* DTBO:4494 */
+		regulator-min-microvolt = <1050000>;
+		regulator-max-microvolt = <1050000>;
+		gpios = <&pm8998_gpios 20 GPIO_ACTIVE_HIGH>;	/* DTBO:4492 */
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam0_dvdd_en>;
+	};
+
+	cam0_avdd: regulator-cam0-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam0_avdd_2v85";		/* DTBO:4494, XA:369 */
+		regulator-min-microvolt = <2850000>;
+		regulator-max-microvolt = <2850000>;
+		gpios = <&pm8998_gpios 15 GPIO_ACTIVE_HIGH>;	/* DTBO:4491 */
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam0_avdd_en>;
+	};
+
+	cam0_avdd2: regulator-cam0-avdd2 {
+		compatible = "regulator-fixed";
+		regulator-name = "cam0_avdd2_1v8";		/* "CAM1_A1V8", DTBO:4510 */
+		regulator-min-microvolt = <1800000>;		/* UNCONFIRMED (name only) */
+		regulator-max-microvolt = <1800000>;
+		gpios = <&pm8998_gpios 19 GPIO_ACTIVE_HIGH>;	/* DTBO:4501 #6 */
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam0_avdd2_en>;
+	};
+
+	cam0_drv: regulator-cam0-drv {
+		compatible = "regulator-fixed";
+		regulator-name = "cam0_ois_drv";		/* "CAM1_DRV", DTBO:4510 */
+		regulator-min-microvolt = <2800000>;		/* UNCONFIRMED (taimen label) */
+		regulator-max-microvolt = <2800000>;
+		gpios = <&pm8998_gpios 9 GPIO_ACTIVE_HIGH>;	/* DTBO:4501 #7 */
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam0_drv_en>;
+	};
+
+	cam0_vaf: regulator-cam0-vaf {
+		compatible = "regulator-fixed";
+		regulator-name = "cam0_vaf";			/* "CAM1_VAF", DTBO:4510 */
+		regulator-min-microvolt = <2850000>;		/* UNCONFIRMED (taimen label) */
+		regulator-max-microvolt = <2850000>;
+		gpios = <&pm8998_gpios 10 GPIO_ACTIVE_HIGH>;	/* DTBO:4501 #5 */
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam0_vaf_en>;
+	};
+};
+
+&pm8998_gpios {
+	/* WALLEYE DIFFERENCE: vin-sel 1 (DTBO:4605 gpio@d300; XA:504).
+	 * taimen uses 0 (TCAM:313, TDTS:1081). */
+	cam0_dvdd_en: cam0-dvdd-en-state {
+		pins = "gpio20";
+		function = "normal";
+		bias-disable;
+		drive-push-pull;
+		output-low;
+		power-source = <1>;	/* walleye DTBO vin-sel 1; taimen's 0 changed nothing (tests 39/40) */
+		qcom,drive-strength = <1>;	/* UNCONFIRMED: copied from TDTS */
+	};
+
+	cam0_avdd_en: cam0-avdd-en-state {	/* DTBO:4582-4589, vin-sel 0 */
+		pins = "gpio15";
+		function = "normal";
+		bias-disable;
+		drive-push-pull;
+		output-low;
+		power-source = <0>;
+		qcom,drive-strength = <1>;
+	};
+
+	cam0_avdd2_en: cam0-avdd2-en-state {	/* DTBO:4592-4599, vin-sel 0 */
+		pins = "gpio19";
+		function = "normal";
+		bias-disable;
+		drive-push-pull;
+		output-low;
+		power-source = <0>;
+		qcom,drive-strength = <1>;
+	};
+
+	cam0_drv_en: cam0-drv-en-state {	/* DTBO:4562-4569, vin-sel 0 */
+		pins = "gpio9";
+		function = "normal";
+		bias-disable;
+		drive-push-pull;
+		output-low;
+		power-source = <0>;
+		qcom,drive-strength = <1>;
+	};
+
+	cam0_vaf_en: cam0-vaf-en-state {	/* DTBO:4572-4579, vin-sel 0 */
+		pins = "gpio10";
+		function = "normal";
+		bias-disable;
+		drive-push-pull;
+		output-low;
+		power-source = <0>;
+		qcom,drive-strength = <1>;
+	};
+};
+
+&camss {
+	ports {
+		/* CSIPHY0/CSID0 (DTBO:4483-4484), 4 lanes (camera_config.xml:103) */
+		port@0 {
+			reg = <0>;
+			camss_ep_rear: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&imx362_ep>;
+			};
+		};
+	};
+};
+
+&cci_i2c0 {
+	/* VEND libmmcamera_imx362.so @0x1080: 0x34 -> 0x1a */
+	imx362: camera@1a {
+		compatible = "sony,imx362";
+		reg = <0x1a>;
+
+		orientation = <1>;
+		/*
+		 * Vendor mount angle 90 (DTBO:4485, camera_config.xml:100) vs
+		 * 270 on taimen (TCAM:155), where mainline uses 90 (TDTS:1168-
+		 * 1169), so rotated 180 deg -> 270. CONFIRMED 2026-11-18: with
+		 * the phone upright the frame needs 90 deg counter-clockwise
+		 * (desk and letter trays upright), as for the front (270).
+		 */
+		rotation = <270>;
+
+		clocks = <&mmcc CAMSS_MCLK0_CLK>;
+		power-domains = <&mmcc CAMSS_TOP_GDSC>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_mclk0_default>;
+
+		reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;	/* DTBO:4501 #2 */
+
+		vdrv-supply = <&cam0_drv>;
+		vaf-supply = <&cam0_vaf>;
+		vdig-supply = <&cam0_dvdd>;
+		vio-supply = <&vreg_lvs1a_1p8>;			/* DTBO:4490 */
+		vana-supply = <&cam0_avdd>;
+		vana2-supply = <&cam0_avdd2>;
+
+		port {
+			imx362_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				/* op_pixel_clk 548 MHz (VEND @0xa9498) * 10 / 8 */
+				link-frequencies = /bits/ 64 <685000000>;
+				remote-endpoint = <&camss_ep_rear>;
+			};
+		};
+	};
+};
+
+/*
+ * Camera M6 (part): AF actuator + OIS on the rear CCI bus (docs/camera-walleye.md).
+ * Both answer without MCLK, so they also show whether CCI0 + the rear rails work.
+ */
+&cci_i2c0 {
+	/* VEND libactuator_lc898214xd.so @0x48c: 0xE4 -> 0x72 */
+	af_lens: lens@72 {
+		compatible = "onnn,lc898214xd";
+		reg = <0x72>;
+	};
+
+	/* VEND libois_lc898123f40.so @0x43c: 0x7C -> 0x3e. Also holds the
+	 * rear calibration (VEND libmmcamera_sony_imx362_eeprom.so @0x3a78). */
+	ois: ois@3e {
+		compatible = "onnn,lc898123f40";
+		reg = <0x3e>;
+		vdd-supply = <&vreg_lvs1a_1p8>;
+		vdrv-supply = <&cam0_drv>;
+	};
+};
+
+&imx362 {
+	lens-focus = <&af_lens>;
+	/* runtime-PM link: the OIS is powered (and stabilises) only while
+	 * the sensor is, patch 0004 */
+	google,ois = <&ois>;
+};

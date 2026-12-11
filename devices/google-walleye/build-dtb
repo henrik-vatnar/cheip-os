@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Build the unmerged tree: the Pixel bootloader applies stock DTBO entry 3.
+set -euo pipefail
+kernel=$(realpath "$1")
+out=$(realpath "$2")
+dt=$(cd "$(dirname "$0")/dts" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cpp=(cpp -P -nostdinc -undef -D__DTS__ -x assembler-with-cpp
+     -I "$kernel/include" -I "$kernel/arch/arm64/boot/dts/qcom")
+"${cpp[@]}" "$dt/msm8998-google-walleye-composed.dts" > "$tmp/base.dts"
+# Preserve names expected in the vendor overlay's symbols and fixups.
+sed -i 's/blsp1_i2c5: i2c@c179000 {/blsp1_i2c5: qup@c179000 {/;s/pmi8998_fg: fuel-gauge@4000/pixel2_fg: fuel-gauge@4000/' "$tmp/base.dts"
+{
+    echo '&{/vendor-overlay-stubs} { s1_mdss_dsi0: mdss_dsi0 {}; };'
+    echo '&pixel2_fg { monitored-battery = <&battery>; power-supplies = <&pmi8998_charger>; status = "okay"; };'
+    "${cpp[@]}" "$dt/gpu-power.dtsi"
+    cat "$dt/gpu-id.dtsi" "$dt/ipa-layout.dtsi"
+    "${cpp[@]}" "$dt/ipa.dtsi"
+    echo '&remoteproc_mss { status = "okay"; };'
+    "${cpp[@]}" "$dt/wifi-trial.dtsi"
+    "${cpp[@]}" "$dt/audio.dtsi"
+} >> "$tmp/base.dts"
+cd "$tmp"
+dtc -q -@ -I dts -O dtb -o audio.dtb base.dts
+fdtput -t s audio.dtb /__symbols__ clock_gcc /soc@0/clock-controller@100000
+fdtput -t s audio.dtb /__symbols__ mdss_dsi0 /vendor-overlay-stubs/mdss_dsi0
+for name in flash peripherals hardware-ram venus-ram camera-ram range-ram; do
+    "${cpp[@]}" "$dt/$name.dtso" > "$name.dts"
+    dtc -q -@ -I dts -O dtb -o "$name.dtbo" "$name.dts"
+done
+fdtoverlay -i audio.dtb -o flash.dtb flash.dtbo
+fdtput -c flash.dtb /aliases
+fdtoverlay -i flash.dtb -o peripherals.dtb peripherals.dtbo
+fdtoverlay -i peripherals.dtb -o board.dtb hardware-ram.dtbo venus-ram.dtbo camera-ram.dtbo range-ram.dtbo
+echo 'aa92c1499b674a696d9a95ca85bf6f10dac5cd3f494641305b4395e03adfc1c8  board.dtb' | sha256sum -c
+cp board.dtb "$out/"

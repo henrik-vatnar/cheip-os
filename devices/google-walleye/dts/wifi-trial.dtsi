@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Stock icnss allocates 1 MiB before attaching its WLAN SMMU mapping.
+// ath10k's DMA fallback after SMMU attachment can instead return an IOVA.
+// Let memblock allocate reserved physical RAM within the range previously
+// used by Linux CMA on this handset. Keep the entire stock SLPI reservation.
+&{/reserved-memory} {
+	walleye_wlan_msa: wlan-msa {
+		size = <0 0x100000>;
+		alignment = <0 0x100000>;
+		alloc-ranges = <0 0xfe000000 0 0x2000000>;
+		no-map;
+	};
+};
+
+&rpm_requests {
+	regulators-0 {
+		vdd_l4_l5-supply = <&vreg_s7a_1p025>;
+		vdd_l10_l23_l25-supply = <&vreg_bob>;
+
+		wlan_l5: l5 {
+			regulator-min-microvolt = <800000>;
+			regulator-max-microvolt = <800000>;
+		};
+
+		wlan_l7: l7 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		wlan_l17: l17 {
+			regulator-min-microvolt = <1304000>;
+			regulator-max-microvolt = <1304000>;
+		};
+
+		wlan_l25: l25 {
+			regulator-min-microvolt = <3104000>;
+			regulator-max-microvolt = <3312000>;
+		};
+	};
+};
+
+&wifi {
+	status = "okay";
+	memory-region = <&walleye_wlan_msa>;
+	vdd-0.8-cx-mx-supply = <&wlan_l5>;
+	vdd-1.8-xo-supply = <&wlan_l7>;
+	vdd-1.3-rfa-supply = <&wlan_l17>;
+	vdd-3.3-ch0-supply = <&wlan_l25>;
+	ieee80211-freq-limit = <2400000 2500000>, <5150000 5835000>;
+};

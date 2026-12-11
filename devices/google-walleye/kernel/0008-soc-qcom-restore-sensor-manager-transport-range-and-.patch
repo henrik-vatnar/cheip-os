@@ -1,0 +1,3929 @@
+From bc7a2dc2ac6debc5c1c46f4d2979d8c3b1b0203f Mon Sep 17 00:00:00 2001
+From: Henrik Vatnar <1126010+henrik-vatnar@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 21:11:58 +0100
+Subject: [PATCH 08/10] soc: qcom: restore sensor-manager transport, range and
+ haptics
+
+Expose the QRTR sensor manager, IIO sensors and haptic device used in the system24 build. Physical rotation, proximity and haptic trials are recorded in the walleye bring-up log.
+---
+ drivers/iio/common/Kconfig                    |    1 +
+ drivers/iio/common/Makefile                   |    1 +
+ drivers/iio/common/qcom_smgr/Kconfig          |   17 +
+ drivers/iio/common/qcom_smgr/Makefile         |    8 +
+ drivers/iio/common/qcom_smgr/qcom_smgr.c      | 1864 +++++++++++++++++
+ drivers/iio/common/qcom_smgr/qmi/Makefile     |    3 +
+ .../iio/common/qcom_smgr/qmi/qmi_sns_smgr.c   |  713 +++++++
+ .../iio/common/qcom_smgr/qmi/qmi_sns_smgr.h   |  161 ++
+ drivers/iio/proximity/vl53l0x-i2c.c           |   14 +-
+ drivers/input/misc/Kconfig                    |   13 +
+ drivers/input/misc/Makefile                   |    2 +
+ drivers/input/misc/drv2624.c                  |  287 +++
+ include/linux/device-id/qrtr.h                |   23 +
+ include/linux/iio/common/qcom_smgr.h          |  155 ++
+ include/linux/mod_devicetable.h               |    1 +
+ include/linux/soc/qcom/qrtr.h                 |   46 +
+ net/qrtr/af_qrtr.c                            |   28 +-
+ net/qrtr/qrtr.h                               |    3 +
+ net/qrtr/smd.c                                |  252 ++-
+ scripts/mod/devicetable-offsets.c             |    4 +
+ scripts/mod/file2alias.c                      |   10 +
+ 21 files changed, 3576 insertions(+), 30 deletions(-)
+ create mode 100644 drivers/iio/common/qcom_smgr/Kconfig
+ create mode 100644 drivers/iio/common/qcom_smgr/Makefile
+ create mode 100644 drivers/iio/common/qcom_smgr/qcom_smgr.c
+ create mode 100644 drivers/iio/common/qcom_smgr/qmi/Makefile
+ create mode 100644 drivers/iio/common/qcom_smgr/qmi/qmi_sns_smgr.c
+ create mode 100644 drivers/iio/common/qcom_smgr/qmi/qmi_sns_smgr.h
+ create mode 100644 drivers/input/misc/drv2624.c
+ create mode 100644 include/linux/device-id/qrtr.h
+ create mode 100644 include/linux/iio/common/qcom_smgr.h
+ create mode 100644 include/linux/soc/qcom/qrtr.h
+
+diff --git a/drivers/iio/common/Kconfig b/drivers/iio/common/Kconfig
+index 1ccb5ccf3..dcdef4df9 100644
+--- a/drivers/iio/common/Kconfig
++++ b/drivers/iio/common/Kconfig
+@@ -7,6 +7,7 @@ source "drivers/iio/common/cros_ec_sensors/Kconfig"
+ source "drivers/iio/common/hid-sensors/Kconfig"
+ source "drivers/iio/common/inv_sensors/Kconfig"
+ source "drivers/iio/common/ms_sensors/Kconfig"
++source "drivers/iio/common/qcom_smgr/Kconfig"
+ source "drivers/iio/common/scmi_sensors/Kconfig"
+ source "drivers/iio/common/ssp_sensors/Kconfig"
+ source "drivers/iio/common/st_sensors/Kconfig"
+diff --git a/drivers/iio/common/Makefile b/drivers/iio/common/Makefile
+index d3e952239..947bc9214 100644
+--- a/drivers/iio/common/Makefile
++++ b/drivers/iio/common/Makefile
+@@ -12,6 +12,7 @@ obj-y += cros_ec_sensors/
+ obj-y += hid-sensors/
+ obj-y += inv_sensors/
+ obj-y += ms_sensors/
++obj-y += qcom_smgr/
+ obj-y += scmi_sensors/
+ obj-y += ssp_sensors/
+ obj-y += st_sensors/
+diff --git a/drivers/iio/common/qcom_smgr/Kconfig b/drivers/iio/common/qcom_smgr/Kconfig
+new file mode 100644
+index 000000000..8147118e9
+--- /dev/null
++++ b/drivers/iio/common/qcom_smgr/Kconfig
+@@ -0,0 +1,17 @@
++#
++# Qualcomm Sensor Manager IIO
++#
++
++config IIO_QCOM_SMGR
++	tristate "Qualcomm SSC Sensor Manager"
++	depends on ARCH_QCOM
++	depends on QRTR_SMD
++	select QCOM_QMI_HELPERS
++	select IIO_BUFFER
++	select IIO_KFIFO_BUF
++	help
++	  Say yes here to build support for the Sensor Manager (SMGR)
++	  service provided by the Qualcomm Snapdragon Sensor Core (SSC).
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called smgr.
+diff --git a/drivers/iio/common/qcom_smgr/Makefile b/drivers/iio/common/qcom_smgr/Makefile
+new file mode 100644
+index 000000000..84554cedd
+--- /dev/null
++++ b/drivers/iio/common/qcom_smgr/Makefile
+@@ -0,0 +1,8 @@
++# SPDX-License-Identifier: GPL-2.0
++#
++# Makefile for Qualcomm Sensor Manager driver
++#
++
++obj-y += qmi/
++
++obj-$(CONFIG_IIO_QCOM_SMGR)	+= qcom_smgr.o
+diff --git a/drivers/iio/common/qcom_smgr/qcom_smgr.c b/drivers/iio/common/qcom_smgr/qcom_smgr.c
+new file mode 100644
+index 000000000..d1b59d2b8
+--- /dev/null
++++ b/drivers/iio/common/qcom_smgr/qcom_smgr.c
+@@ -0,0 +1,1864 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Qualcomm Sensor Manager driver
++ *
++ * Copyright (c) 2021-2025, Yassine Oudjana <y.oudjana@protonmail.com>
++ */
++
++#include <linux/iio/buffer.h>
++#include <linux/iio/common/qcom_smgr.h>
++#include <linux/iio/events.h>
++#include <linux/input.h>
++#include <linux/iio/iio.h>
++#include <linux/iio/kfifo_buf.h>
++#include <linux/math64.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/remoteproc/qcom_rproc.h>
++#include <linux/soc/qcom/qmi.h>
++#include <linux/soc/qcom/qrtr.h>
++#include <linux/types.h>
++#include <net/sock.h>
++
++#include "qmi/qmi_sns_smgr.h"
++
++MODULE_IMPORT_NS("QRTR");
++
++#define SMGR_TICKS_PER_SECOND		32768
++#define SMGR_REPORT_RATE_HZ		(SMGR_TICKS_PER_SECOND * 2)
++#define SMGR_VALUE_DECIMAL_OFFSET	16
++
++/*
++ * Several parts are ONE sensor id with TWO data types: the prox/ALS part
++ * carries the ambient light as its SECONDARY, and the IMU and barometer carry
++ * their die thermometers there. Reports are dispatched by report id, so the
++ * second subscription needs an id of its own. Sensor ids are all below 0x80
++ * here except the Google 0xf0-0xf9 block, which has no secondary, so setting
++ * bit 7 cannot collide.
++ */
++#define SMGR_SECONDARY_REPORT_ID(id)	((id) | 0x80)
++
++/* scan index of the magnetometer's synthesised heading channel */
++#define QCOM_SMGR_MAG_SCAN_ROT		3
++
++static int qcom_smgr_request_all_sensor_info(struct qcom_smgr *smgr,
++					     struct qcom_smgr_sensor **sensors)
++{
++	struct sns_smgr_all_sensor_info_resp resp = {};
++	struct qmi_txn txn;
++	u8 i, d;
++	int ret;
++
++	dev_dbg(smgr->dev, "Getting available sensors\n");
++
++	ret = qmi_txn_init(&smgr->sns_smgr_hdl, &txn,
++			   sns_smgr_all_sensor_info_resp_ei, &resp);
++	if (ret < 0) {
++		dev_err(smgr->dev, "Failed to initialize QMI TXN: %d\n", ret);
++		return ret;
++	}
++
++	ret = qmi_send_request(&smgr->sns_smgr_hdl, &smgr->sns_smgr_info, &txn,
++			       SNS_SMGR_ALL_SENSOR_INFO_MSG_ID,
++			       SNS_SMGR_ALL_SENSOR_INFO_REQ_MAX_LEN, NULL,
++			       NULL);
++	if (ret) {
++		dev_err(smgr->dev,
++			"Failed to send available sensors request: %d\n", ret);
++		qmi_txn_cancel(&txn);
++		return ret;
++	}
++
++	ret = qmi_txn_wait(&txn, 5 * HZ);
++	if (ret < 0)
++		return ret;
++
++	/* Check the response */
++	if (resp.result) {
++		dev_err(smgr->dev, "Available sensors request failed: 0x%x\n",
++			resp.result);
++		return -EREMOTEIO;
++	}
++
++	*sensors = devm_kzalloc(smgr->dev,
++				sizeof(struct qcom_smgr_sensor) * resp.item_len,
++				GFP_KERNEL);
++
++	for (i = 0; i < resp.item_len; ++i) {
++		(*sensors)[i].id = resp.items[i].id;
++		(*sensors)[i].type =
++			sns_smgr_sensor_type_from_str(resp.items[i].type);
++
++		/*
++		 * Worth keeping: this is how it was established that the SLPI
++		 * offers no fused orientation over SMGR, only raw sensors --
++		 * which is why the compass is synthesised below.
++		 */
++		dev_dbg(smgr->dev, "sensor id=0x%02x type='%s' mapped=%d\n",
++			 resp.items[i].id, resp.items[i].type,
++			 (*sensors)[i].type);
++
++		mutex_init(&(*sensors)[i].lock);
++		for (d = 0; d < SNS_SMGR_DATA_TYPE_COUNT; d++)
++			init_completion(&(*sensors)[i].report[d]);
++	}
++
++	return resp.item_len;
++}
++
++static int qcom_smgr_request_single_sensor_info(struct qcom_smgr *smgr,
++						struct qcom_smgr_sensor *sensor)
++{
++	struct sns_smgr_single_sensor_info_req req = {
++		.sensor_id = sensor->id,
++	};
++	struct sns_smgr_single_sensor_info_resp resp = {};
++	struct qmi_txn txn;
++	u8 i;
++	int ret;
++
++	dev_vdbg(smgr->dev, "Getting single sensor info for ID 0x%02x\n",
++		 sensor->id);
++
++	ret = qmi_txn_init(&smgr->sns_smgr_hdl, &txn,
++			   sns_smgr_single_sensor_info_resp_ei, &resp);
++	if (ret < 0) {
++		dev_err(smgr->dev, "Failed to initialize QMI transaction: %d\n",
++			ret);
++		return ret;
++	}
++
++	ret = qmi_send_request(&smgr->sns_smgr_hdl, &smgr->sns_smgr_info, &txn,
++			       SNS_SMGR_SINGLE_SENSOR_INFO_MSG_ID,
++			       SNS_SMGR_SINGLE_SENSOR_INFO_REQ_MAX_LEN,
++			       sns_smgr_single_sensor_info_req_ei, &req);
++	if (ret < 0) {
++		dev_err(smgr->dev, "Failed to send sensor data request: %d\n",
++			ret);
++		qmi_txn_cancel(&txn);
++		return ret;
++	}
++
++	ret = qmi_txn_wait(&txn, 5 * HZ);
++	if (ret < 0)
++		return ret;
++
++	/* Check the response */
++	if (resp.result) {
++		dev_err(smgr->dev, "Single sensor info request failed: 0x%x\n",
++			resp.result);
++		return -EREMOTEIO;
++	}
++
++	sensor->data_type_count = resp.data_type_len;
++	sensor->data_types =
++		devm_kzalloc(smgr->dev,
++			     sizeof(struct qcom_smgr_data_type_item) *
++				     sensor->data_type_count,
++			     GFP_KERNEL);
++	if (!sensor->data_types)
++		return -ENOMEM;
++
++	for (i = 0; i < sensor->data_type_count; ++i) {
++		sensor->data_types[i].name = devm_kstrdup_const(
++			smgr->dev, resp.data_types[i].name, GFP_KERNEL);
++		sensor->data_types[i].vendor = devm_kstrdup_const(
++			smgr->dev, resp.data_types[i].vendor, GFP_KERNEL);
++
++		sensor->data_types[i].range = resp.data_types[i].range;
++
++		sensor->data_types[i].native_sample_rate_count =
++			resp.native_sample_rates[i].rate_count;
++		if (sensor->data_types[i].native_sample_rate_count) {
++			sensor->data_types[i]
++				.native_sample_rates = devm_kmemdup(
++				smgr->dev, resp.native_sample_rates[i].rates,
++				array_size(sensor->data_types[i]
++						   .native_sample_rate_count,
++					   sizeof(u16)),
++				GFP_KERNEL);
++			if (!sensor->data_types[i].native_sample_rates)
++				return -ENOMEM;
++		}
++
++		sensor->data_types[i].max_sample_rate =
++			resp.data_types[i].max_sample_rate_hz;
++	}
++
++	return 0;
++}
++
++/*
++ * Where a sensor's SECONDARY data type lands in its scan, or -1 if it has none
++ * worth exposing. A secondary report carries a single value, and it has to be
++ * merged into the scan position its channel spec declares rather than the
++ * position it arrives in.
++ */
++static int qcom_smgr_secondary_scan_index(enum qcom_smgr_sensor_type type)
++{
++	switch (type) {
++	case SNS_SMGR_SENSOR_TYPE_PROX_LIGHT:	/* ambient light */
++	case SNS_SMGR_SENSOR_TYPE_PRESSURE:	/* BMP280 die temperature */
++		return 1;
++	/*
++	 * Not the LSM6DSM thermometer, even though SMGR advertises it as data
++	 * type 1 on both the accelerometer and the gyroscope: subscribing to it
++	 * is rejected with result 0x501, while the BMP280's temperature on the
++	 * same code path is accepted. The vendor's own sensor list does not
++	 * expose it either. Advertising a channel that can never report is
++	 * worse than not having one.
++	 */
++	default:
++		return -1;
++	}
++}
++
++static int qcom_smgr_request_buffering_item(struct qcom_smgr *smgr,
++					   struct qcom_smgr_sensor *sensor,
++					   u8 data_type, u8 report_id,
++					   bool enable)
++{
++	struct sns_smgr_buffering_req req = {
++		.report_id = report_id,
++		.notify_suspend_valid = false
++	};
++	struct sns_smgr_buffering_resp resp = {};
++	struct qmi_txn txn;
++	u16 sample_rate = 0;
++	int ret;
++
++	if (enable) {
++		req.action = SNS_SMGR_BUFFERING_ACTION_ADD;
++
++		/*
++		 * Report rate and sample rate can be configured separately.
++		 * The former is the rate at which buffering report indications
++		 * are sent, while the latter is the actual sample rate of the
++		 * sensor. If report rate is set lower than sample rate,
++		 * multiple samples can be bundled and sent in one report.
++		 * A report cannot have 0 samples, therefore report rate cannot
++		 * be higher than sample rate.
++		 *
++		 * Fow now we default to the maximum sample rate and set the
++		 * report rate such that every report contains only 1 sample.
++		 * This gives us the lowest latency.
++		 */
++		if (sensor->data_types[data_type].native_sample_rates)
++			sample_rate = sensor->data_types[data_type].native_sample_rates
++					[sensor->data_types[data_type]
++						 .native_sample_rate_count - 1];
++
++		/*
++		 * SMGR may support a lower maximum sample rate than natively
++		 * supported by the sensor.
++		 */
++		if (sample_rate == 0 ||
++		    sample_rate > sensor->data_types[data_type].max_sample_rate)
++			sample_rate = sensor->data_types[data_type].max_sample_rate;
++
++		req.report_rate = sample_rate * SMGR_REPORT_RATE_HZ;
++
++		req.item_len = 1;
++		req.items[0].sensor_id = sensor->id;
++		req.items[0].data_type = data_type;
++
++		req.items[0].sampling_rate = sample_rate;
++
++		/*
++		 * Unknown fields set to values frequently seen in dumps and
++		 * known to be working (although many different random values
++		 * appear to not cause any trouble).
++		 */
++		req.items[0].val1 = 3;
++		req.items[0].val2 = 1;
++
++	} else
++		req.action = SNS_SMGR_BUFFERING_ACTION_DELETE;
++
++	ret = qmi_txn_init(&smgr->sns_smgr_hdl, &txn,
++			   sns_smgr_buffering_resp_ei, &resp);
++	if (ret < 0) {
++		dev_err(smgr->dev, "Failed to initialize QMI TXN: %d\n", ret);
++		return ret;
++	}
++
++	ret = qmi_send_request(&smgr->sns_smgr_hdl, &smgr->sns_smgr_info, &txn,
++			       SNS_SMGR_BUFFERING_MSG_ID,
++			       SNS_SMGR_BUFFERING_REQ_MAX_LEN,
++			       sns_smgr_buffering_req_ei, &req);
++	if (ret < 0) {
++		dev_err(smgr->dev, "Failed to send buffering request: %d\n",
++			ret);
++		qmi_txn_cancel(&txn);
++		return ret;
++	}
++
++	ret = qmi_txn_wait(&txn, 5 * HZ);
++	if (ret < 0)
++		return ret;
++
++	/* Check the response */
++	if (resp.result) {
++		dev_err(smgr->dev, "Buffering request failed: 0x%x\n",
++			resp.result);
++		return -EREMOTEIO;
++	}
++
++	/* Keep track of requested sample rate */
++	sensor->data_types[data_type].cur_sample_rate = sample_rate;
++
++	return 0;
++}
++
++/*
++ * A sensor id can carry a second data type, and it is not decoration. The AMS
++ * TMx490x reports 'TMx490x PROX' and 'TMx490x ALS'; the LSM6DSM and the BMP280
++ * report their die thermometers the same way. Subscribing to PRIMARY alone was
++ * why illuminance had to be scraped out of the PROX report's second value, and
++ * that value tracks the proximity IR emitter: covering the sensor drove it
++ * from ~124 to ~41088, so covering the phone made the screen BRIGHTER. The ALS
++ * data type behaves properly -- 9 lux uncovered, 0 when covered.
++ *
++ * SMGR will not take both data types as two items of ONE request: it acks the
++ * request and then stops reporting that sensor entirely. Two separate
++ * requests, each with its own report id, work.
++ */
++static int qcom_smgr_request_buffering(struct qcom_smgr *smgr,
++				       struct qcom_smgr_sensor *sensor,
++				       bool enable)
++{
++	int ret;
++
++	ret = qcom_smgr_request_buffering_item(smgr, sensor,
++					       SNS_SMGR_DATA_TYPE_PRIMARY,
++					       sensor->id, enable);
++	if (ret)
++		return ret;
++
++	if (qcom_smgr_secondary_scan_index(sensor->type) < 0 ||
++	    sensor->data_type_count <= SNS_SMGR_DATA_TYPE_SECONDARY)
++		return 0;
++
++	/*
++	 * Deliberately not fatal. SMGR advertises data types it will then
++	 * refuse to buffer -- the LSM6DSM thermometer is rejected with 0x501 --
++	 * and returning that error here took the whole sensor down with it,
++	 * because the caller unwinds and the accelerometer ends up with no
++	 * subscription at all. The secondary is always the lesser channel, so
++	 * lose it and keep the sensor.
++	 */
++	ret = qcom_smgr_request_buffering_item(smgr, sensor,
++					       SNS_SMGR_DATA_TYPE_SECONDARY,
++					       SMGR_SECONDARY_REPORT_ID(sensor->id),
++					       enable);
++	if (ret)
++		dev_warn_ratelimited(smgr->dev,
++				     "sensor 0x%02x: no secondary data type: %d\n",
++				     sensor->id, ret);
++
++	return 0;
++}
++
++
++/* ---------------------------------------------------------------- compass */
++
++/*
++ * A heading has to be synthesised here because nothing else can.
++ *
++ * The SLPI advertises only raw sensors over SMGR -- ACCEL, GYRO, MAG,
++ * PRESSURE, PROX_LIGHT, HALL_EFFECT and a handful of gesture/step ones. The
++ * fused orientation the vendor uses lives in SAM, a different QMI service this
++ * driver does not speak. And iio-sensor-proxy, which is what every desktop
++ * compass consumer talks to, only recognises a compass from a device that
++ * exposes in_rot_from_north_magnetic_tilt_comp -- it has no path that fuses a
++ * raw magnetometer with an accelerometer itself.
++ *
++ * So the choice is between doing it here and having no compass at all. This is
++ * in-kernel sensor fusion, which upstream IIO would rightly object to; it is
++ * here because on this SoC there is no other place to put it.
++ *
++ * All arithmetic is Q16 fixed point, matching the sample format. No sin/cos is
++ * needed: projecting out the vertical component and taking one atan2 does the
++ * tilt compensation with dot and cross products alone.
++ */
++
++#define SMGR_Q16	(1 << SMGR_VALUE_DECIMAL_OFFSET)
++#define SMGR_DEG(x)	((s32)((x) * SMGR_Q16))
++
++/* atan(2^-i) in Q16 degrees */
++static const s32 qcom_smgr_cordic_atan[] = {
++	2949120, 1740993, 919938, 466945, 234378, 117308, 58666, 29335,
++	14667, 7334, 3667, 1834, 917, 458, 229, 115,
++};
++
++/*
++ * CORDIC in vectoring mode: rotate (x, y) onto the +x axis and accumulate the
++ * angle. Returns Q16 degrees in [0, 360). x and y may be any consistent unit --
++ * only their ratio matters, so the CORDIC gain is irrelevant.
++ */
++static s32 qcom_smgr_atan2(s64 y, s64 x)
++{
++	s64 xn, yn;
++	s32 z = 0;
++	int i;
++
++	if (!x && !y)
++		return 0;
++
++	/* CORDIC only converges for x > 0; fold the other half plane in. */
++	if (x < 0) {
++		x = -x;
++		y = -y;
++		z = SMGR_DEG(180);
++	}
++
++	for (i = 0; i < ARRAY_SIZE(qcom_smgr_cordic_atan); i++) {
++		if (y > 0) {
++			xn = x + (y >> i);
++			yn = y - (x >> i);
++			z += qcom_smgr_cordic_atan[i];
++		} else {
++			xn = x - (y >> i);
++			yn = y + (x >> i);
++			z -= qcom_smgr_cordic_atan[i];
++		}
++		x = xn;
++		y = yn;
++	}
++
++	/* Fold into [0, 360) */
++	while (z < 0)
++		z += SMGR_DEG(360);
++	while (z >= SMGR_DEG(360))
++		z -= SMGR_DEG(360);
++
++	return z;
++}
++
++/*
++ * qcom_smgr_iio_mount_matrix is what consumers apply to reach the IIO device
++ * frame. The heading is computed here rather than by a consumer, so it has to
++ * be applied here too -- and it has to be the SAME matrix, or the compass and
++ * the screen rotation disagree about which way the phone is pointing.
++ *
++ * SMGR reports (top, right, into-the-screen), so this is the x/y swap and the
++ * z inversion of that matrix, spelled out. Both frames are right-handed and
++ * this is a proper rotation, which the cross product below depends on.
++ */
++static void qcom_smgr_to_iio_frame(const s32 *in, s32 *out)
++{
++	out[0] = in[1];
++	out[1] = in[0];
++	out[2] = -in[2];
++}
++
++/*
++ * Tilt-compensated magnetic heading of the device's +Y axis (the top of the
++ * screen), Q16 degrees clockwise from magnetic north.
++ *
++ * up  = normalised accelerometer vector; at rest it points away from the earth
++ * Nh  = m - up (m . up)   -- the horizontal component of the field, i.e. north
++ * E   = Nh x up           -- east, and |E| == |Nh| because up is a unit vector
++ *                            and perpendicular to Nh, so no normalisation is
++ *                            needed before the atan2
++ * The device's +Y axis dotted with each of those is simply their y component.
++ */
++static s32 qcom_smgr_heading(const s32 *accel_smgr, const s32 *mag_smgr)
++{
++	s32 a[3], m[3], up[3], nh[3];
++	s64 norm, dot, ey;
++	int i;
++
++	qcom_smgr_to_iio_frame(accel_smgr, a);
++	qcom_smgr_to_iio_frame(mag_smgr, m);
++
++	norm = (s64)a[0] * a[0] + (s64)a[1] * a[1] + (s64)a[2] * a[2];
++	norm = int_sqrt64(norm);
++	if (!norm)
++		return 0;
++
++	for (i = 0; i < 3; i++)
++		up[i] = div64_s64((s64)a[i] * SMGR_Q16, norm);
++
++	dot = ((s64)m[0] * up[0] + (s64)m[1] * up[1] + (s64)m[2] * up[2])
++		>> SMGR_VALUE_DECIMAL_OFFSET;
++
++	for (i = 0; i < 3; i++)
++		nh[i] = m[i] - (s32)((dot * up[i]) >> SMGR_VALUE_DECIMAL_OFFSET);
++
++	/* E = Nh x up; only the y component is needed */
++	ey = ((s64)nh[2] * up[0] - (s64)nh[0] * up[2])
++		>> SMGR_VALUE_DECIMAL_OFFSET;
++
++	return qcom_smgr_atan2(ey, nh[1]);
++}
++
++static struct qcom_smgr_sensor *qcom_smgr_find(struct qcom_smgr *smgr,
++					       enum qcom_smgr_sensor_type type)
++{
++	u8 i;
++
++	for (i = 0; i < smgr->sensor_count; i++)
++		if (smgr->sensors[i].type == type)
++			return &smgr->sensors[i];
++
++	return NULL;
++}
++
++/*
++ * Two things ask the SLPI to stream a sensor now: the sensor's own IIO buffer,
++ * and the magnetometer's compass channel, which needs the accelerometer for
++ * tilt. Refcount it, or whichever one stops last silently kills the other.
++ * Callers hold sensor->lock.
++ */
++static int qcom_smgr_buffering_get(struct qcom_smgr *smgr,
++				   struct qcom_smgr_sensor *sensor)
++{
++	int ret;
++
++	if (sensor->buffering_refs++)
++		return 0;
++
++	ret = qcom_smgr_request_buffering(smgr, sensor, true);
++	if (ret)
++		sensor->buffering_refs--;
++
++	return ret;
++}
++
++static void qcom_smgr_buffering_put(struct qcom_smgr *smgr,
++				    struct qcom_smgr_sensor *sensor)
++{
++	if (WARN_ON(!sensor->buffering_refs))
++		return;
++
++	if (--sensor->buffering_refs)
++		return;
++
++	qcom_smgr_request_buffering(smgr, sensor, false);
++	sensor->have_report = false;
++}
++
++static void qcom_smgr_buffering_report_handler(struct qmi_handle *hdl,
++					       struct sockaddr_qrtr *sq,
++					       struct qmi_txn *txn,
++					       const void *data)
++{
++	struct qcom_smgr *smgr =
++		container_of(hdl, struct qcom_smgr, sns_smgr_hdl);
++	const struct sns_smgr_buffering_report_ind *ind = data;
++	struct qcom_smgr_sensor *sensor;
++	struct qcom_smgr_iio_data iio_data = {};
++	bool is_secondary = false;
++	int sec, temp;
++	u8 i, j;
++
++	for (i = 0; i < smgr->sensor_count; ++i) {
++		sensor = &smgr->sensors[i];
++
++		/* Find sensor matching report */
++		if (sensor->id == ind->report_id)
++			break;
++
++		/*
++		 * ...or its second subscription, which carries its own report
++		 * id and a single value: the ambient light, or a die
++		 * temperature.
++		 */
++		if (qcom_smgr_secondary_scan_index(sensor->type) >= 0 &&
++		    SMGR_SECONDARY_REPORT_ID(sensor->id) == ind->report_id) {
++			is_secondary = true;
++			break;
++		}
++	}
++
++	if (i == smgr->sensor_count) {
++		dev_warn_ratelimited(smgr->dev,
++			"Received buffering report with unknown ID: %02x",
++			ind->report_id);
++		return;
++	}
++
++	/*
++	 * Construct data to be passed to IIO. Since we are matching report rate
++	 * with sample rate, we only get a single sample in every report.
++	 */
++	for (j = 0; j < ARRAY_SIZE(ind->samples[0].values); ++j)
++		iio_data.values[j] = ind->samples[0].values[j];
++
++	/*
++	 * SMGR reports sensor data in 32-bit fixed-point values, with 16 bits
++	 * holding the integer part and the other 16 bits holding the numerator
++	 * of a fraction with the denominator 2**16.
++	 */
++
++	/*
++	 * Hard-iron correction. taimen's own magnets bias the field by roughly
++	 * three times its magnitude, so without this the heading is meaningless
++	 * -- see tools/tk-compass-cal.py.
++	 */
++	if (sensor->type == SNS_SMGR_SENSOR_TYPE_MAG) {
++		s32 mag[3];
++		struct qcom_smgr_sensor *accel;
++
++		for (j = 0; j < 3; j++) {
++			mag[j] = (s32)le32_to_cpu(iio_data.values[j]) -
++				 sensor->calibbias[j];
++			iio_data.values[j] = cpu_to_le32(mag[j]);
++		}
++
++		accel = qcom_smgr_find(smgr, SNS_SMGR_SENSOR_TYPE_ACCEL);
++		if (accel && accel->have_report)
++			iio_data.values[3] = cpu_to_le32(
++				qcom_smgr_heading((s32 *)accel->last_values,
++						  mag));
++	}
++
++	/*
++	 * Proximity is a boolean (0 or 1, still in the fixed-point format)
++	 * meaning "something is within range". Scale it by the sensor range so
++	 * there is something to threshold against, and keep the ABI's
++	 * polarity: in_proximity_raw is defined so that higher means closer,
++	 * and iio-sensor-proxy reports "near" at or above
++	 * PROXIMITY_NEAR_LEVEL. Emitting a distance instead is not merely
++	 * wrong but unusable -- no threshold reads "far" while uncovered.
++	 */
++	if (sensor->type == SNS_SMGR_SENSOR_TYPE_PROX_LIGHT && !is_secondary) {
++		temp = le32_to_cpu(iio_data.values[0]);
++		temp >>= SMGR_VALUE_DECIMAL_OFFSET;
++		temp &= 1;
++		temp *= sensor->data_types[0].range;
++		iio_data.values[0] = cpu_to_le32(temp);
++	}
++
++	/*
++	 * The hall switch is the same fixed-point boolean, but nothing
++	 * thresholds it the way iio-sensor-proxy thresholds proximity, so
++	 * report a plain 0 or 1 rather than the Q16.16 1.0 that reads as
++	 * 65536. Measured: 65536 with a magnet at the phone's bottom-left
++	 * corner, 0 everywhere else.
++	 */
++	if (sensor->type == SNS_SMGR_SENSOR_TYPE_HALL_EFFECT) {
++		temp = le32_to_cpu(iio_data.values[0]);
++		temp >>= SMGR_VALUE_DECIMAL_OFFSET;
++		iio_data.values[0] = cpu_to_le32(temp & 1);
++	}
++
++	/*
++	 * Two data types means two subscriptions and two reports, and each
++	 * carries only its own values. Merge them through last_values, or
++	 * whichever report arrived last would blank the other's channels and a
++	 * consumer polling one would read a stale zero in the other.
++	 *
++	 * A secondary report carries its single value in values[0]; it belongs
++	 * at the scan index its channel spec declares.
++	 */
++	/*
++	 * An event-only sensor produces a report exactly when its event fires,
++	 * so the report IS the event. It has no scan and nothing to buffer.
++	 */
++	if (sensor->iio_dev->channels[0].scan_index < 0) {
++		const struct iio_chan_spec *chan = &sensor->iio_dev->channels[0];
++		u64 code, now;
++
++		if (chan->modified)
++			code = IIO_MOD_EVENT_CODE(chan->type, chan->channel,
++						  chan->channel2,
++						  IIO_EV_TYPE_CHANGE,
++						  IIO_EV_DIR_NONE);
++		else
++			code = IIO_UNMOD_EVENT_CODE(chan->type, chan->channel,
++						    IIO_EV_TYPE_CHANGE,
++						    IIO_EV_DIR_NONE);
++
++		now = iio_get_time_ns(sensor->iio_dev);
++
++		/*
++		 * Coalesce. SMGR does not send one report per detection: a
++		 * single step produces a burst of around 25 reports inside 3
++		 * ms, bursts arriving roughly 800 ms apart, and every report
++		 * carries the same v0=1 with samples_len=1 -- so there is no
++		 * edge or count in the payload to tell them apart. Measured:
++		 * 270 events for 25 steps.
++		 *
++		 * ponytail: 100 ms window, which no human gait can beat, so
++		 * one burst becomes one event. It is a floor on the duplicates
++		 * rather than a fix for them -- the burst cadence is not
++		 * understood, and 11 bursts for 25 steps means bursts are not
++		 * steps either. Treat in_steps_input on qcom-smgr-step-count
++		 * as the accurate source; this event says "moving", not "one
++		 * step". The real fix is in the subscription's report rate,
++		 * which is set for continuous sensors.
++		 */
++		mutex_lock(&sensor->lock);
++		if (sensor->last_event_ns &&
++		    now - sensor->last_event_ns < 100 * NSEC_PER_MSEC) {
++			sensor->have_report = true;
++			complete(&sensor->report[is_secondary]);
++			mutex_unlock(&sensor->lock);
++			return;
++		}
++		sensor->last_event_ns = now;
++		mutex_unlock(&sensor->lock);
++
++		iio_push_event(sensor->iio_dev, code, now);
++
++		/*
++		 * The same detection as a wake key. IIO events are the right
++		 * shape for a sensor consumer but nothing in a session stack
++		 * treats them as input, and an IIO device cannot be a wakeup
++		 * source -- so a gesture that fires while the screen is off
++		 * has nowhere to go. A KEY_WAKEUP press/release pair gives
++		 * logind and the compositor something they already understand.
++		 */
++		if (sensor->input) {
++			input_report_key(sensor->input, KEY_WAKEUP, 1);
++			input_sync(sensor->input);
++			input_report_key(sensor->input, KEY_WAKEUP, 0);
++			input_sync(sensor->input);
++			pm_wakeup_event(&sensor->input->dev, 0);
++		}
++
++		mutex_lock(&sensor->lock);
++		sensor->have_report = true;
++		complete(&sensor->report[is_secondary]);
++		mutex_unlock(&sensor->lock);
++		return;
++	}
++
++	/*
++	 * last_values is read by qcom_smgr_read_one() under sensor->lock, so
++	 * the merge-and-publish below has to run under it too, or a reader
++	 * can observe a torn or stale value. qcom_smgr_buffering_report_handler()
++	 * runs on the QMI handle's own workqueue (process context, see
++	 * qmi_data_ready_work() in qmi_interface.c) -- not atomic context --
++	 * so a mutex is valid here, and it is the same lock already used for
++	 * this field everywhere else in the file.
++	 */
++	mutex_lock(&sensor->lock);
++
++	sec = qcom_smgr_secondary_scan_index(sensor->type);
++	if (sec >= 0) {
++		u32 merged[ARRAY_SIZE(iio_data.values)];
++
++		memcpy(merged, sensor->last_values, sizeof(merged));
++
++		if (is_secondary) {
++			merged[sec] = le32_to_cpu(iio_data.values[0]);
++		} else {
++			for (j = 0; j < ARRAY_SIZE(merged); j++)
++				if (j != sec)
++					merged[j] =
++					    le32_to_cpu(iio_data.values[j]);
++		}
++
++		for (j = 0; j < ARRAY_SIZE(merged); j++)
++			iio_data.values[j] = cpu_to_le32(merged[j]);
++	}
++
++	memcpy(sensor->last_values, iio_data.values,
++	       sizeof(sensor->last_values));
++	sensor->have_report = true;
++	complete(&sensor->report[is_secondary]);
++
++	mutex_unlock(&sensor->lock);
++
++	/*
++	 * Not iio_push_to_buffers(): the struct is laid out for a 3-axis
++	 * sensor, but pressure and prox/light have fewer channels and so a
++	 * shorter scan, which puts their timestamp somewhere else entirely.
++	 * The _with_timestamp() helper places it per the device's own scan.
++	 */
++	iio_push_to_buffers_with_timestamp(sensor->iio_dev, &iio_data,
++					   iio_get_time_ns(sensor->iio_dev));
++}
++
++static const struct qmi_msg_handler qcom_smgr_msg_handlers[] = {
++	{
++		.type = QMI_INDICATION,
++		.msg_id = SNS_SMGR_BUFFERING_REPORT_MSG_ID,
++		.ei = sns_smgr_buffering_report_ind_ei,
++		.decoded_size = sizeof(struct sns_smgr_buffering_report_ind),
++		.fn = qcom_smgr_buffering_report_handler,
++	},
++	{ }
++};
++
++static int qcom_smgr_sensor_postenable(struct iio_dev *iio_dev)
++{
++	struct qcom_smgr *smgr = dev_get_drvdata(iio_dev->dev.parent);
++	struct qcom_smgr_iio_priv *priv = iio_priv(iio_dev);
++	struct qcom_smgr_sensor *sensor = priv->sensor;
++	struct qcom_smgr_sensor *accel;
++	int ret;
++
++	mutex_lock(&sensor->lock);
++	ret = qcom_smgr_buffering_get(smgr, sensor);
++	mutex_unlock(&sensor->lock);
++	if (ret)
++		return ret;
++
++	/*
++	 * The heading needs gravity, and the accelerometer is a separate SMGR
++	 * sensor with its own stream -- so scanning the compass has to start it
++	 * too, or every report would be computed against a stale sample.
++	 */
++	if (!test_bit(QCOM_SMGR_MAG_SCAN_ROT, iio_dev->active_scan_mask))
++		return 0;
++
++	accel = qcom_smgr_find(smgr, SNS_SMGR_SENSOR_TYPE_ACCEL);
++	if (!accel)
++		return 0;
++
++	mutex_lock(&accel->lock);
++	ret = qcom_smgr_buffering_get(smgr, accel);
++	mutex_unlock(&accel->lock);
++	if (ret) {
++		mutex_lock(&sensor->lock);
++		qcom_smgr_buffering_put(smgr, sensor);
++		mutex_unlock(&sensor->lock);
++		return ret;
++	}
++
++	priv->tilt_ref = true;
++
++	return 0;
++}
++
++static int qcom_smgr_sensor_predisable(struct iio_dev *iio_dev)
++{
++	struct qcom_smgr *smgr = dev_get_drvdata(iio_dev->dev.parent);
++	struct qcom_smgr_iio_priv *priv = iio_priv(iio_dev);
++	struct qcom_smgr_sensor *sensor = priv->sensor;
++	struct qcom_smgr_sensor *accel;
++
++	if (priv->tilt_ref) {
++		accel = qcom_smgr_find(smgr, SNS_SMGR_SENSOR_TYPE_ACCEL);
++		if (accel) {
++			mutex_lock(&accel->lock);
++			qcom_smgr_buffering_put(smgr, accel);
++			mutex_unlock(&accel->lock);
++		}
++		priv->tilt_ref = false;
++	}
++
++	mutex_lock(&sensor->lock);
++	qcom_smgr_buffering_put(smgr, sensor);
++	mutex_unlock(&sensor->lock);
++
++	return 0;
++}
++
++static const struct iio_buffer_setup_ops qcom_smgr_buffer_ops = {
++	.postenable = &qcom_smgr_sensor_postenable,
++	.predisable = &qcom_smgr_sensor_predisable
++};
++
++/*
++ * MEASURED with tools/tk-mount-cal.py, which names each pose by the edge that
++ * points at the CEILING and checks its own answer against a fourth pose.
++ *
++ * An accelerometer at rest reads +1 g along whatever axis points up, so each
++ * pose simply *is* that device axis expressed in SMGR's frame:
++ *
++ *   screen at the ceiling      SMGR (+0.16, +0.04, -9.82)  =>  smgr -z is device +z
++ *   top edge at the ceiling    SMGR (+9.95, -0.62, +0.43)  =>  smgr +x is device +y
++ *   top edge to your right     SMGR (-0.39, -9.85, +0.23)  =>  smgr +y is device +x
++ *   top edge to your left      SMGR (-0.40, +9.87, +0.40)  =>  agrees, opposite sign
++ *
++ * So SMGR reports (top, right, into-the-screen). x and y are swapped relative
++ * to the device frame and z is inverted, which is a proper rotation with
++ * determinant +1.
++ *
++ * An earlier comment here recorded (right, top, into-the-screen) and insisted
++ * the determinant had to be -1. That measurement was wrong. It came from a
++ * tool that assigned poses by the order it happened to see the phone go still,
++ * so one missed or extra steady moment shifted every pose by one -- and it
++ * expected the wrong sign for its own third pose, so both matrices it scored
++ * failed that pose and the mismatch was read as noise. The result on the
++ * device was a phone iio-sensor-proxy called "normal" while it was physically
++ * in landscape: a 90 degree error, in the direction that comment warned about.
++ *
++ * A reflection would have been suspicious on its own -- a physical mounting
++ * cannot produce one.
++ */
++static const struct iio_mount_matrix qcom_smgr_iio_mount_matrix = {
++	.rotation = {
++		"0", "1", "0",
++		"1", "0", "0",
++		"0", "0", "-1"
++	}
++};
++
++static const struct iio_mount_matrix *
++qcom_smgr_iio_get_mount_matrix(const struct iio_dev *iio_dev,
++			       const struct iio_chan_spec *chan)
++{
++	return &qcom_smgr_iio_mount_matrix;
++}
++
++static const struct iio_chan_spec_ext_info qcom_smgr_iio_ext_info[] = {
++	IIO_MOUNT_MATRIX(IIO_SHARED_BY_DIR, qcom_smgr_iio_get_mount_matrix),
++	{ }
++};
++
++/*
++ * SMGR only pushes, so a raw read has to either piggy-back on a buffer that
++ * is already streaming or briefly subscribe on its own. Enabling buffering
++ * always produces one report immediately, including for the prox/light part,
++ * which otherwise only reports on change.
++ */
++static int qcom_smgr_read_one(struct iio_dev *iio_dev,
++			      struct iio_chan_spec const *chan, int *val)
++{
++	struct qcom_smgr *smgr = dev_get_drvdata(iio_dev->dev.parent);
++	struct qcom_smgr_iio_priv *priv = iio_priv(iio_dev);
++	struct qcom_smgr_sensor *sensor = priv->sensor;
++	int ret = 0;
++	int sec, data_type;
++
++	mutex_lock(&sensor->lock);
++
++	/*
++	 * PRIMARY and SECONDARY are separate subscriptions with separate
++	 * completions (see qcom_smgr.h); wait on the one that actually owns
++	 * this channel. Waiting on "either" here is what caused
++	 * in_proximity_raw to never see a real report: SECONDARY (ambient
++	 * light) always finishes first, so a shared wait returned on ALS
++	 * and the subscription was torn down before proximity's PRIMARY
++	 * report ever arrived.
++	 *
++	 * sec is -1 for sensors with no secondary at all, which for an
++	 * event-only sensor (chan->scan_index also -1) must not be treated
++	 * as a match -- both PRIMARY, always.
++	 */
++	sec = qcom_smgr_secondary_scan_index(sensor->type);
++	data_type = (sec >= 0 && sec == chan->scan_index)
++		    ? SNS_SMGR_DATA_TYPE_SECONDARY : SNS_SMGR_DATA_TYPE_PRIMARY;
++
++	/*
++	 * Refcounted, so this no longer has to special-case "already
++	 * streaming": it either starts the stream or joins one, and only the
++	 * last user stops it. Previously a raw read taken while something else
++	 * was streaming returned -EAGAIN until the first report arrived, and a
++	 * raw read taken while the compass held the accelerometer would have
++	 * torn that stream down on the way out.
++	 */
++	reinit_completion(&sensor->report[data_type]);
++
++	ret = qcom_smgr_buffering_get(smgr, sensor);
++	if (ret)
++		goto out;
++
++	/*
++	 * Drop the lock across the wait. qcom_smgr_buffering_report_handler()
++	 * takes the same lock to publish last_values, so a waiter that holds it
++	 * makes the completion it is waiting for unreachable and every read
++	 * times out after exactly HZ with nothing logged. The reference taken
++	 * above keeps the subscription alive while the lock is dropped.
++	 */
++	mutex_unlock(&sensor->lock);
++	if (!wait_for_completion_timeout(&sensor->report[data_type], HZ))
++		ret = -ETIMEDOUT;
++	mutex_lock(&sensor->lock);
++
++	qcom_smgr_buffering_put(smgr, sensor);
++
++	if (ret)
++		goto out;
++
++	*val = sensor->last_values[chan->scan_index];
++
++out:
++	mutex_unlock(&sensor->lock);
++
++	return ret ? ret : IIO_VAL_INT;
++}
++
++static int qcom_smgr_iio_read_raw(struct iio_dev *iio_dev,
++				  struct iio_chan_spec const *chan, int *val,
++				  int *val2, long mask)
++{
++	struct qcom_smgr_iio_priv *priv = iio_priv(iio_dev);
++	struct qcom_smgr_sensor *sensor = priv->sensor;
++	int sec, data_type;
++
++	switch (mask) {
++	case IIO_CHAN_INFO_RAW:
++	case IIO_CHAN_INFO_PROCESSED:
++		return qcom_smgr_read_one(iio_dev, chan, val);
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		/* sec == -1 for event-only sensors too; both PRIMARY then. */
++		sec = qcom_smgr_secondary_scan_index(sensor->type);
++		data_type = (sec >= 0 && sec == chan->scan_index)
++			    ? SNS_SMGR_DATA_TYPE_SECONDARY : SNS_SMGR_DATA_TYPE_PRIMARY;
++		*val = sensor->data_types[data_type].cur_sample_rate;
++		return IIO_VAL_INT;
++	case IIO_CHAN_INFO_CALIBBIAS:
++		*val = priv->sensor->calibbias[chan->scan_index];
++		return IIO_VAL_INT;
++	case IIO_CHAN_INFO_SCALE:
++		if (chan->type == IIO_PRESSURE) {
++			/* SMGR reports hPa; IIO wants kPa */
++			*val = 1;
++			*val2 = (1 << SMGR_VALUE_DECIMAL_OFFSET) * 10;
++			return IIO_VAL_FRACTIONAL;
++		}
++
++		if (chan->type == IIO_TEMP) {
++			/* Q16.16 degrees C; IIO wants millidegrees */
++			*val = 1000;
++			*val2 = 1 << SMGR_VALUE_DECIMAL_OFFSET;
++			return IIO_VAL_FRACTIONAL;
++		}
++
++		*val = 1;
++		*val2 = 1 << SMGR_VALUE_DECIMAL_OFFSET;
++		return IIO_VAL_FRACTIONAL;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int qcom_smgr_iio_write_raw(struct iio_dev *iio_dev,
++				   struct iio_chan_spec const *chan, int val,
++				   int val2, long mask)
++{
++	struct qcom_smgr_iio_priv *priv = iio_priv(iio_dev);
++	struct qcom_smgr_sensor *sensor = priv->sensor;
++	int sec, data_type;
++
++	switch (mask) {
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		if (!iio_device_claim_direct(iio_dev))
++			return -EBUSY;
++
++		/* sec == -1 for event-only sensors too; both PRIMARY then. */
++		sec = qcom_smgr_secondary_scan_index(sensor->type);
++		data_type = (sec >= 0 && sec == chan->scan_index)
++			    ? SNS_SMGR_DATA_TYPE_SECONDARY : SNS_SMGR_DATA_TYPE_PRIMARY;
++		sensor->data_types[data_type].cur_sample_rate = val;
++
++		iio_device_release_direct(iio_dev);
++		return 0;
++	case IIO_CHAN_INFO_CALIBBIAS:
++		priv->sensor->calibbias[chan->scan_index] = val;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int qcom_smgr_iio_read_avail(struct iio_dev *iio_dev,
++				    struct iio_chan_spec const *chan,
++				    const int **vals, int *type, int *length,
++				    long mask)
++{
++	struct qcom_smgr_iio_priv *priv = iio_priv(iio_dev);
++	struct qcom_smgr_sensor *sensor = priv->sensor;
++	int sec, data_type;
++
++	switch (mask) {
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		/* sec == -1 for event-only sensors too; both PRIMARY then. */
++		sec = qcom_smgr_secondary_scan_index(sensor->type);
++		data_type = (sec >= 0 && sec == chan->scan_index)
++			    ? SNS_SMGR_DATA_TYPE_SECONDARY : SNS_SMGR_DATA_TYPE_PRIMARY;
++		priv->samp_freq_vals[2] = sensor->data_types[data_type].max_sample_rate;
++		*type = IIO_VAL_INT;
++		*vals = priv->samp_freq_vals;
++		*length = ARRAY_SIZE(priv->samp_freq_vals);
++		return IIO_AVAIL_RANGE;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int qcom_smgr_iio_read_event_config(struct iio_dev *iio_dev,
++					   const struct iio_chan_spec *chan,
++					   enum iio_event_type type,
++					   enum iio_event_direction dir)
++{
++	struct qcom_smgr_iio_priv *priv = iio_priv(iio_dev);
++
++	return priv->event_enabled;
++}
++
++/*
++ * Enabling the event is what subscribes. An event-only sensor has no buffer to
++ * turn on, so this is the only path that can start it, and the refcount is
++ * shared with buffered users so the two cannot tread on each other.
++ */
++static int qcom_smgr_iio_write_event_config(struct iio_dev *iio_dev,
++					    const struct iio_chan_spec *chan,
++					    enum iio_event_type type,
++					    enum iio_event_direction dir,
++					    bool state)
++{
++	struct qcom_smgr *smgr = dev_get_drvdata(iio_dev->dev.parent);
++	struct qcom_smgr_iio_priv *priv = iio_priv(iio_dev);
++	struct qcom_smgr_sensor *sensor = priv->sensor;
++	int ret = 0;
++
++	mutex_lock(&sensor->lock);
++
++	if (state == priv->event_enabled)
++		goto out;
++
++	if (state) {
++		ret = qcom_smgr_buffering_get(smgr, sensor);
++		if (ret)
++			goto out;
++	} else {
++		qcom_smgr_buffering_put(smgr, sensor);
++	}
++
++	priv->event_enabled = state;
++out:
++	mutex_unlock(&sensor->lock);
++
++	return ret;
++}
++
++static const struct iio_info qcom_smgr_iio_info = {
++	.read_raw = qcom_smgr_iio_read_raw,
++	.write_raw = qcom_smgr_iio_write_raw,
++	.read_avail = qcom_smgr_iio_read_avail,
++	.read_event_config = qcom_smgr_iio_read_event_config,
++	.write_event_config = qcom_smgr_iio_write_event_config,
++};
++
++static const struct iio_chan_spec qcom_smgr_accel_iio_channels[] = {
++	{
++		.type = IIO_ACCEL,
++		.modified = true,
++		.channel2 = IIO_MOD_X,
++		.scan_index = 0,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_LE,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.ext_info = qcom_smgr_iio_ext_info
++	},
++	{
++		.type = IIO_ACCEL,
++		.modified = true,
++		.channel2 = IIO_MOD_Y,
++		.scan_index = 1,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_LE,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.ext_info = qcom_smgr_iio_ext_info
++	},
++	{
++		.type = IIO_ACCEL,
++		.modified = true,
++		.channel2 = IIO_MOD_Z,
++		.scan_index = 2,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_LE,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.ext_info = qcom_smgr_iio_ext_info
++	},
++	{
++		.type = IIO_TIMESTAMP,
++		.channel = -1,
++		.scan_index = 3,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 64,
++			.storagebits = 64,
++			.endianness = IIO_LE,
++		},
++	}
++};
++
++static const struct iio_chan_spec qcom_smgr_gyro_iio_channels[] = {
++	{
++		.type = IIO_ANGL_VEL,
++		.modified = true,
++		.channel2 = IIO_MOD_X,
++		.scan_index = 0,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_LE,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.ext_info = qcom_smgr_iio_ext_info
++	},
++	{
++		.type = IIO_ANGL_VEL,
++		.modified = true,
++		.channel2 = IIO_MOD_Y,
++		.scan_index = 1,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_LE,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.ext_info = qcom_smgr_iio_ext_info
++	},
++	{
++		.type = IIO_ANGL_VEL,
++		.modified = true,
++		.channel2 = IIO_MOD_Z,
++		.scan_index = 2,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_LE,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.ext_info = qcom_smgr_iio_ext_info
++	},
++	{
++		.type = IIO_TIMESTAMP,
++		.channel = -1,
++		.scan_index = 3,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 64,
++			.storagebits = 64,
++			.endianness = IIO_LE,
++		},
++	}
++};
++
++static const struct iio_chan_spec qcom_smgr_mag_iio_channels[] = {
++	{
++		.type = IIO_MAGN,
++		.modified = true,
++		.channel2 = IIO_MOD_X,
++		.scan_index = 0,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_LE,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |
++				      BIT(IIO_CHAN_INFO_CALIBBIAS),
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.ext_info = qcom_smgr_iio_ext_info
++	},
++	{
++		.type = IIO_MAGN,
++		.modified = true,
++		.channel2 = IIO_MOD_Y,
++		.scan_index = 1,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_LE,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |
++				      BIT(IIO_CHAN_INFO_CALIBBIAS),
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.ext_info = qcom_smgr_iio_ext_info
++	},
++	{
++		.type = IIO_MAGN,
++		.modified = true,
++		.channel2 = IIO_MOD_Z,
++		.scan_index = 2,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_LE,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |
++				      BIT(IIO_CHAN_INFO_CALIBBIAS),
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.ext_info = qcom_smgr_iio_ext_info
++	},
++	{
++		/*
++		 * The synthesised heading -- see the compass block above. This
++		 * exact channel is what iio-sensor-proxy matches on to decide a
++		 * device has a compass at all (its udev rule tests
++		 * scan_elements/in_rot_from_north_magnetic_tilt_comp_en), so
++		 * the type and modifier are not free choices.
++		 *
++		 * No mount matrix: a heading is already in the frame the
++		 * consumer wants, and rotating it would be meaningless.
++		 */
++		.type = IIO_ROT,
++		.modified = true,
++		.channel2 = IIO_MOD_NORTH_MAGN_TILT_COMP,
++		.scan_index = QCOM_SMGR_MAG_SCAN_ROT,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_LE,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |
++				      BIT(IIO_CHAN_INFO_SCALE),
++	},
++	{
++		.type = IIO_TIMESTAMP,
++		.channel = -1,
++		.scan_index = 4,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 64,
++			.storagebits = 64,
++			.endianness = IIO_LE,
++		},
++	}
++};
++
++static const struct iio_chan_spec qcom_smgr_prox_iio_channels[] = {
++	{
++		.type = IIO_PROXIMITY,
++		.scan_index = 0,
++		.scan_type = {
++			.sign = 'u',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_LE,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |
++				      BIT(IIO_CHAN_INFO_SCALE) |
++				      BIT(IIO_CHAN_INFO_SAMP_FREQ)
++	},
++	{
++		/*
++		 * The SECONDARY data type carries the real ambient-light
++		 * channel; it is subscribed with its own report id (see the
++		 * SECONDARY handling above). An older comment here claimed
++		 * that subscribing to it made SMGR stop reporting altogether
++		 * -- that was wrong, and acting on it regresses lux back to
++		 * the IR-crosstalk channel. Do not "restore" it.
++		 */
++		.type = IIO_LIGHT,
++		.scan_index = 1,
++		.scan_type = {
++			.sign = 'u',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_LE,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |
++				      BIT(IIO_CHAN_INFO_SCALE) |
++				      BIT(IIO_CHAN_INFO_SAMP_FREQ)
++	},
++	{
++		.type = IIO_TIMESTAMP,
++		.channel = -1,
++		.scan_index = 3,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 64,
++			.storagebits = 64,
++			.endianness = IIO_LE,
++		},
++	},
++};
++
++static const struct iio_chan_spec qcom_smgr_pressure_iio_channels[] = {
++	{
++		.type = IIO_PRESSURE,
++		.scan_index = 0,
++		.scan_type = {
++			.sign = 'u',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_LE,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |
++				      BIT(IIO_CHAN_INFO_SCALE) |
++				      BIT(IIO_CHAN_INFO_SAMP_FREQ)
++	},
++	{
++		/*
++		 * The BMP280's own die temperature, its SECONDARY data type.
++		 * Not a room thermometer: it reads the barometer's silicon,
++		 * which sits above ambient by however hard the phone is
++		 * working. It is what the part offers, and IIO_TEMP is what
++		 * that is.
++		 */
++		.type = IIO_TEMP,
++		.scan_index = 1,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_LE,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |
++				      BIT(IIO_CHAN_INFO_SCALE),
++	},
++	{
++		.type = IIO_TIMESTAMP,
++		.channel = -1,
++		.scan_index = 3,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 64,
++			.storagebits = 64,
++			.endianness = IIO_LE,
++		},
++	}
++};
++
++/*
++ * IIO_INDEX for the sensors IIO has no type for. It carries no unit claim,
++ * which is the point: a hall switch is not a proximity sensor and a strain
++ * gauge is not a pressure, and typing them as either would have consumers --
++ * iio-sensor-proxy above all -- pick them up as something they are not.
++ */
++#define QCOM_SMGR_INDEX_CHANNEL(idx)					\
++	{								\
++		.type = IIO_INDEX,					\
++		.indexed = 1,						\
++		.channel = (idx),					\
++		.scan_index = (idx),					\
++		.scan_type = {						\
++			.sign = 'u',					\
++			.realbits = 32,					\
++			.storagebits = 32,				\
++			.endianness = IIO_LE,				\
++		},							\
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW)		\
++	}
++
++#define QCOM_SMGR_TIMESTAMP_CHANNEL(idx)				\
++	{								\
++		.type = IIO_TIMESTAMP,					\
++		.channel = -1,						\
++		.scan_index = (idx),					\
++		.scan_type = {						\
++			.sign = 's',					\
++			.realbits = 64,					\
++			.storagebits = 64,				\
++			.endianness = IIO_LE,				\
++		},							\
++	}
++
++/*
++ * The AK8789 hall switch: a boolean, 0 clear and the sensor range when a
++ * magnet is close, the same shape as proximity. It reports on subscribe, so a
++ * raw read answers immediately.
++ *
++ * Not IIO_PROXIMITY, deliberately. iio-sensor-proxy publishes the first
++ * proximity device it finds, and this one has no PROXIMITY_NEAR_LEVEL, so
++ * offering it as one risks it shadowing the real prox/ALS part and taking
++ * call blanking with it.
++ */
++static const struct iio_chan_spec qcom_smgr_hall_iio_channels[] = {
++	QCOM_SMGR_INDEX_CHANNEL(0),
++	QCOM_SMGR_TIMESTAMP_CHANNEL(3)
++};
++
++/*
++ * Elmyra, the squeeze sensor along the lower edges. Three values per report,
++ * measured: squeezing moves the first by roughly 4600 counts on a ~67062400
++ * offset, which is a strain gauge bridge with a large DC bias, not a scaled
++ * quantity. What the three are individually is NOT established -- plausibly
++ * two gauges and something fused, but that is a guess -- so they are exposed
++ * raw and unnamed rather than given units this driver cannot justify.
++ *
++ * Squeeze detection is a threshold, and a threshold is policy: it belongs in
++ * userspace, which can also calibrate out the bias.
++ */
++static const struct iio_chan_spec qcom_smgr_elmyra_iio_channels[] = {
++	QCOM_SMGR_INDEX_CHANNEL(0),
++	QCOM_SMGR_INDEX_CHANNEL(1),
++	QCOM_SMGR_INDEX_CHANNEL(2),
++	QCOM_SMGR_TIMESTAMP_CHANNEL(3)
++};
++
++/*
++ * The LSM6DSM step counter. IIO_CHAN_INFO_PROCESSED, so in_steps_input: the
++ * count arrives as a plain integer, NOT in the Q16.16 everything else here
++ * uses. Measured -- it read 25 after a 25 step walk, where fixed point would
++ * have read 1638400.
++ */
++static const struct iio_chan_spec qcom_smgr_step_count_iio_channels[] = {
++	{
++		.type = IIO_STEPS,
++		.scan_index = 0,
++		.scan_type = {
++			.sign = 'u',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_LE,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_PROCESSED)
++	},
++	QCOM_SMGR_TIMESTAMP_CHANNEL(3)
++};
++
++/*
++ * Step detection, activity, inactivity and the three FTM4 wake gestures report
++ * ONLY when the event fires -- measured: a raw read of any of them blocks
++ * until the subscription times out, because no report is produced on subscribe
++ * the way every other sensor here does one. There is no level to sample, so
++ * they carry no IIO_CHAN_INFO_RAW and are exposed as IIO events instead.
++ *
++ * IIO_EV_TYPE_CHANGE, not INSTANCE: this kernel's uapi has no
++ * IIO_EV_TYPE_INSTANCE, which would otherwise be the closer fit for a
++ * momentary detection.
++ *
++ * Enabling the event is what starts the subscription -- these devices have no
++ * buffer worth enabling, so without that hook nothing would ever ask SMGR for
++ * the sensor and no event could arrive.
++ */
++static const struct iio_event_spec qcom_smgr_change_event = {
++	.type = IIO_EV_TYPE_CHANGE,
++	.dir = IIO_EV_DIR_NONE,
++	.mask_separate = BIT(IIO_EV_INFO_ENABLE),
++};
++
++#define QCOM_SMGR_EVENT_CHANNELS(name, chan_type, ...)			\
++	static const struct iio_chan_spec name[] = {			\
++		{							\
++			.type = (chan_type),				\
++			__VA_ARGS__					\
++			.scan_index = -1,				\
++			.event_spec = &qcom_smgr_change_event,		\
++			.num_event_specs = 1,				\
++		}							\
++	}
++
++/* A step was taken. */
++QCOM_SMGR_EVENT_CHANNELS(qcom_smgr_step_detect_iio_channels, IIO_STEPS);
++
++/*
++ * The LSM6DSM's motion and no-motion interrupts. Inactivity is genuinely
++ * "still"; activity is "something moved" with no finer claim than that, so it
++ * gets an unmodified IIO_ACTIVITY channel rather than a walking or running
++ * modifier it has not earned.
++ */
++QCOM_SMGR_EVENT_CHANNELS(qcom_smgr_activity_iio_channels, IIO_ACTIVITY);
++QCOM_SMGR_EVENT_CHANNELS(qcom_smgr_inactivity_iio_channels, IIO_ACTIVITY,
++			 .modified = 1, .channel2 = IIO_MOD_STILL,);
++
++/*
++ * The wake gestures. IIO has no gesture type and inventing one out of
++ * IIO_PROXIMITY or IIO_ACTIVITY would claim a meaning these do not have, so
++ * they are IIO_INDEX: the device name says which gesture, and the event says
++ * it happened. If something ever needs to act on these the idiomatic form is
++ * an input device emitting KEY_WAKEUP, which is a userspace-visible policy
++ * choice rather than a driver one.
++ */
++QCOM_SMGR_EVENT_CHANNELS(qcom_smgr_gesture_iio_channels, IIO_INDEX,
++			 .indexed = 1, .channel = 0,);
++
++static const char *const qcom_smgr_sensor_type_device_names[] = {
++	[SNS_SMGR_SENSOR_TYPE_ACCEL] = "qcom-smgr-accel",
++	[SNS_SMGR_SENSOR_TYPE_GYRO] = "qcom-smgr-gyro",
++	[SNS_SMGR_SENSOR_TYPE_MAG] = "qcom-smgr-mag",
++	[SNS_SMGR_SENSOR_TYPE_PROX_LIGHT] = "qcom-smgr-prox-light",
++	[SNS_SMGR_SENSOR_TYPE_PRESSURE] = "qcom-smgr-pressure",
++	[SNS_SMGR_SENSOR_TYPE_HALL_EFFECT] = "qcom-smgr-hall-effect",
++	[SNS_SMGR_SENSOR_TYPE_STEP_DETECTOR] = "qcom-smgr-step-detector",
++	[SNS_SMGR_SENSOR_TYPE_STEP_COUNT] = "qcom-smgr-step-count",
++	[SNS_SMGR_SENSOR_TYPE_ACTIVITY] = "qcom-smgr-activity",
++	[SNS_SMGR_SENSOR_TYPE_INACTIVITY] = "qcom-smgr-inactivity",
++	[SNS_SMGR_SENSOR_TYPE_ELMYRA] = "qcom-smgr-elmyra",
++	[SNS_SMGR_SENSOR_TYPE_DOUBLE_TAP] = "qcom-smgr-double-tap",
++	[SNS_SMGR_SENSOR_TYPE_LONG_PRESS] = "qcom-smgr-long-press",
++	[SNS_SMGR_SENSOR_TYPE_SWIPE_UP] = "qcom-smgr-swipe-up"
++};
++
++static const struct iio_chan_spec *const qcom_smgr_sensor_type_iio_channels[] = {
++	[SNS_SMGR_SENSOR_TYPE_ACCEL] = qcom_smgr_accel_iio_channels,
++	[SNS_SMGR_SENSOR_TYPE_GYRO] = qcom_smgr_gyro_iio_channels,
++	[SNS_SMGR_SENSOR_TYPE_MAG] = qcom_smgr_mag_iio_channels,
++	[SNS_SMGR_SENSOR_TYPE_PROX_LIGHT] = qcom_smgr_prox_iio_channels,
++	[SNS_SMGR_SENSOR_TYPE_PRESSURE] = qcom_smgr_pressure_iio_channels,
++	[SNS_SMGR_SENSOR_TYPE_HALL_EFFECT] = qcom_smgr_hall_iio_channels,
++	[SNS_SMGR_SENSOR_TYPE_STEP_DETECTOR] = qcom_smgr_step_detect_iio_channels,
++	[SNS_SMGR_SENSOR_TYPE_STEP_COUNT] = qcom_smgr_step_count_iio_channels,
++	[SNS_SMGR_SENSOR_TYPE_ACTIVITY] = qcom_smgr_activity_iio_channels,
++	[SNS_SMGR_SENSOR_TYPE_INACTIVITY] = qcom_smgr_inactivity_iio_channels,
++	[SNS_SMGR_SENSOR_TYPE_ELMYRA] = qcom_smgr_elmyra_iio_channels,
++	[SNS_SMGR_SENSOR_TYPE_DOUBLE_TAP] = qcom_smgr_gesture_iio_channels,
++	[SNS_SMGR_SENSOR_TYPE_LONG_PRESS] = qcom_smgr_gesture_iio_channels,
++	[SNS_SMGR_SENSOR_TYPE_SWIPE_UP] = qcom_smgr_gesture_iio_channels
++};
++
++static const size_t qcom_smgr_sensor_type_num_channels[] = {
++	[SNS_SMGR_SENSOR_TYPE_ACCEL] = ARRAY_SIZE(qcom_smgr_accel_iio_channels),
++	[SNS_SMGR_SENSOR_TYPE_GYRO] = ARRAY_SIZE(qcom_smgr_gyro_iio_channels),
++	[SNS_SMGR_SENSOR_TYPE_MAG] = ARRAY_SIZE(qcom_smgr_mag_iio_channels),
++	[SNS_SMGR_SENSOR_TYPE_PROX_LIGHT] = ARRAY_SIZE(qcom_smgr_prox_iio_channels),
++	[SNS_SMGR_SENSOR_TYPE_PRESSURE] = ARRAY_SIZE(qcom_smgr_pressure_iio_channels),
++	[SNS_SMGR_SENSOR_TYPE_HALL_EFFECT] = ARRAY_SIZE(qcom_smgr_hall_iio_channels),
++	[SNS_SMGR_SENSOR_TYPE_STEP_DETECTOR] = ARRAY_SIZE(qcom_smgr_step_detect_iio_channels),
++	[SNS_SMGR_SENSOR_TYPE_STEP_COUNT] = ARRAY_SIZE(qcom_smgr_step_count_iio_channels),
++	[SNS_SMGR_SENSOR_TYPE_ACTIVITY] = ARRAY_SIZE(qcom_smgr_activity_iio_channels),
++	[SNS_SMGR_SENSOR_TYPE_INACTIVITY] = ARRAY_SIZE(qcom_smgr_inactivity_iio_channels),
++	[SNS_SMGR_SENSOR_TYPE_ELMYRA] = ARRAY_SIZE(qcom_smgr_elmyra_iio_channels),
++	[SNS_SMGR_SENSOR_TYPE_DOUBLE_TAP] = ARRAY_SIZE(qcom_smgr_gesture_iio_channels),
++	[SNS_SMGR_SENSOR_TYPE_LONG_PRESS] = ARRAY_SIZE(qcom_smgr_gesture_iio_channels),
++	[SNS_SMGR_SENSOR_TYPE_SWIPE_UP] = ARRAY_SIZE(qcom_smgr_gesture_iio_channels)
++};
++
++/*
++ * Give the wake gestures an input device.
++ *
++ * The SLPI detects double-tap, long-press and swipe-up itself and reports them
++ * over SMGR, which is how the vendor serves ambient-display gestures -- their
++ * own touch driver disables its interrupt in lowpower_mode and does not decode
++ * anything. On our side the gestures already arrive as IIO events, but an IIO
++ * event device is not an input device and cannot be a wakeup source, so a
++ * gesture that fires with the screen off reaches nothing: /proc/bus/input/
++ * devices has pwrkey, resin, gpio-keys, haptics, ftm4 and the headset, and no
++ * gesture node.
++ *
++ * KEY_WAKEUP rather than KEY_POWER: it means exactly this and cannot be
++ * mistaken for a request to power off if a session ever grows a long-press
++ * handler for it.
++ *
++ * Marked wakeup-capable but not wakeup-enabled. Enabling it here would commit
++ * every board to waking on a gesture; leaving it to userspace keeps it a
++ * policy decision, and the sysfs knob is the ordinary one.
++ */
++static int qcom_smgr_register_gesture_input(struct qcom_smgr *smgr,
++					    struct qcom_smgr_sensor *sensor)
++{
++	struct input_dev *input;
++	int ret;
++
++	switch (sensor->type) {
++	case SNS_SMGR_SENSOR_TYPE_DOUBLE_TAP:
++	case SNS_SMGR_SENSOR_TYPE_LONG_PRESS:
++	case SNS_SMGR_SENSOR_TYPE_SWIPE_UP:
++		break;
++	default:
++		return 0;
++	}
++
++	input = devm_input_allocate_device(smgr->dev);
++	if (!input)
++		return -ENOMEM;
++
++	input->name = qcom_smgr_sensor_type_device_names[sensor->type];
++	input->phys = "qcom-smgr/input0";
++	input->id.bustype = BUS_HOST;
++	input_set_capability(input, EV_KEY, KEY_WAKEUP);
++
++	ret = input_register_device(input);
++	if (ret) {
++		dev_err(smgr->dev, "Failed to register gesture input: %pe\n",
++			ERR_PTR(ret));
++		return ret;
++	}
++
++	device_set_wakeup_capable(&input->dev, true);
++	sensor->input = input;
++
++	return 0;
++}
++
++static int qcom_smgr_register_sensor(struct qcom_smgr *smgr,
++				     struct qcom_smgr_sensor *sensor)
++{
++	struct iio_dev *iio_dev;
++	struct qcom_smgr_iio_priv *priv;
++	int ret;
++
++	iio_dev = devm_iio_device_alloc(smgr->dev, sizeof(*priv));
++	if (!iio_dev)
++		return -ENOMEM;
++
++	priv = iio_priv(iio_dev);
++	priv->sensor = sensor;
++
++	/*
++	 * samp_freq_vals[2] (max) is per-channel -- PRIMARY and SECONDARY
++	 * can have different max rates -- so it is filled in by
++	 * qcom_smgr_iio_read_avail() for the requesting channel, not here.
++	 */
++	priv->samp_freq_vals[0] = 1;
++	priv->samp_freq_vals[1] = 1;
++
++	iio_dev->name = qcom_smgr_sensor_type_device_names[sensor->type];
++	iio_dev->info = &qcom_smgr_iio_info;
++	iio_dev->channels = qcom_smgr_sensor_type_iio_channels[sensor->type];
++	iio_dev->num_channels = qcom_smgr_sensor_type_num_channels[sensor->type];
++
++	sensor->iio_dev = iio_dev;
++
++	ret = devm_iio_kfifo_buffer_setup(smgr->dev, iio_dev,
++					  &qcom_smgr_buffer_ops);
++	if (ret) {
++		dev_err(smgr->dev, "Failed to setup buffer: %pe\n",
++			ERR_PTR(ret));
++		return ret;
++	}
++
++	ret = devm_iio_device_register(smgr->dev, iio_dev);
++	if (ret) {
++		dev_err(smgr->dev, "Failed to register IIO device: %pe\n",
++			ERR_PTR(ret));
++		return ret;
++	}
++
++	ret = qcom_smgr_register_gesture_input(smgr, sensor);
++	if (ret)
++		return ret;
++
++	return 0;
++}
++
++static int qcom_smgr_probe(struct qrtr_device *qdev)
++{
++	struct qcom_smgr *smgr;
++	int i, j;
++	int ret;
++
++	smgr = devm_kzalloc(&qdev->dev, sizeof(*smgr), GFP_KERNEL);
++	if (!smgr)
++		return -ENOMEM;
++
++	smgr->dev = &qdev->dev;
++
++	smgr->sns_smgr_info.sq_family = AF_QIPCRTR;
++	smgr->sns_smgr_info.sq_node = qdev->node;
++	smgr->sns_smgr_info.sq_port = qdev->port;
++
++	dev_set_drvdata(&qdev->dev, smgr);
++
++	ret = qmi_handle_init(&smgr->sns_smgr_hdl,
++			      SNS_SMGR_SINGLE_SENSOR_INFO_RESP_MAX_LEN, NULL,
++			      qcom_smgr_msg_handlers);
++	if (ret < 0)
++		return dev_err_probe(smgr->dev, ret,
++			"Failed to initialize sensor manager handle\n");
++
++	ret = devm_add_action_or_reset(smgr->dev,
++				       (void(*)(void *))qmi_handle_release,
++				       &smgr->sns_smgr_hdl);
++	if (ret)
++		return ret;
++
++	ret = qcom_smgr_request_all_sensor_info(smgr, &smgr->sensors);
++	if (ret < 0)
++		return dev_err_probe(smgr->dev, ret,
++			"Failed to get available sensors\n");
++
++	smgr->sensor_count = ret;
++
++	/* Get primary and secondary sensors from each sensor ID */
++	for (i = 0; i < smgr->sensor_count; i++) {
++		ret = qcom_smgr_request_single_sensor_info(smgr,
++							   &smgr->sensors[i]);
++		if (ret < 0)
++			return dev_err_probe(smgr->dev, ret,
++				"Failed to get sensors from ID 0x%02x\n",
++				smgr->sensors[i].id);
++
++		for (j = 0; j < smgr->sensors[i].data_type_count; j++) {
++			/*
++			 * Default to maximum sample rate. There is no channel
++			 * to route by yet -- iio_dev doesn't exist until
++			 * qcom_smgr_register_sensor() below -- but there
++			 * doesn't need to be: this loop already walks every
++			 * data type this sensor has (PRIMARY and, where
++			 * present, SECONDARY) by index j, so init each one's
++			 * own rate directly instead of indexing through the
++			 * data_types pointer, which always decays to element
++			 * 0 and left SECONDARY's cur_sample_rate at its
++			 * zeroed init value.
++			 */
++			smgr->sensors[i].data_types[j].cur_sample_rate =
++				smgr->sensors[i].data_types[j].max_sample_rate;
++
++			/*
++			 * Worth keeping the range and rate: this is how the
++			 * prox/ALS ordering was confirmed against the vendor's
++			 * own naming rather than assumed.
++			 */
++			dev_dbg(smgr->dev,
++				"0x%02x,%d: vendor='%s' name='%s' range=%u max_rate=%u\n",
++				smgr->sensors[i].id, j,
++				smgr->sensors[i].data_types[j].vendor,
++				smgr->sensors[i].data_types[j].name,
++				smgr->sensors[i].data_types[j].range,
++				smgr->sensors[i].data_types[j].max_sample_rate);
++		}
++
++		/* Skip if sensor type is not supported */
++		if (smgr->sensors[i].type == SNS_SMGR_SENSOR_TYPE_UNKNOWN ||
++		    !qcom_smgr_sensor_type_iio_channels[smgr->sensors[i].type])
++			continue;
++
++		ret = qcom_smgr_register_sensor(smgr, &smgr->sensors[i]);
++		if (ret)
++			return dev_err_probe(smgr->dev, ret,
++				"Failed to register sensor 0x%02x\n",
++				smgr->sensors[i].id);
++	}
++
++	return 0;
++}
++
++static const struct qrtr_device_id qcom_smgr_qrtr_match[] = {
++	{
++		.service = SNS_SMGR_QMI_SVC_ID,
++		/* Found on MSM8953 */
++		.instance = QRTR_INSTANCE_CONST(0, 1)
++	},
++	{
++		.service = SNS_SMGR_QMI_SVC_ID,
++		/* Found on MSM8974 and MSM8226 */
++		.instance = QRTR_INSTANCE_CONST(1, 0)
++	},
++	{
++		.service = SNS_SMGR_QMI_SVC_ID,
++		/* Found on MSM8996 and SDM660 */
++		.instance = QRTR_INSTANCE_CONST(1, 50)
++	},
++	{ },
++};
++MODULE_DEVICE_TABLE(qrtr, qcom_smgr_qrtr_match);
++
++static struct qrtr_driver qcom_smgr_driver = {
++	.probe = qcom_smgr_probe,
++	.id_table = qcom_smgr_qrtr_match,
++	.driver	= {
++		.name = "qcom_smgr",
++	},
++};
++module_qrtr_driver(qcom_smgr_driver);
++
++MODULE_AUTHOR("Yassine Oudjana <y.oudjana@protonmail.com>");
++MODULE_DESCRIPTION("Qualcomm Sensor Manager driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/iio/common/qcom_smgr/qmi/Makefile b/drivers/iio/common/qcom_smgr/qmi/Makefile
+new file mode 100644
+index 000000000..e69208db4
+--- /dev/null
++++ b/drivers/iio/common/qcom_smgr/qmi/Makefile
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier: GPL-2.0
++
++obj-$(CONFIG_IIO_QCOM_SMGR)	+= qmi_sns_smgr.o
+diff --git a/drivers/iio/common/qcom_smgr/qmi/qmi_sns_smgr.c b/drivers/iio/common/qcom_smgr/qmi/qmi_sns_smgr.c
+new file mode 100644
+index 000000000..9f7057318
+--- /dev/null
++++ b/drivers/iio/common/qcom_smgr/qmi/qmi_sns_smgr.c
+@@ -0,0 +1,713 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * QMI element info arrays and helper functions for Qualcomm Sensor Manager
++ *
++ * Copyright (c) 2021-2025, Yassine Oudjana <y.oudjana@protonmail.com>
++ */
++
++#include <linux/iio/common/qcom_smgr.h>
++#include <linux/module.h>
++#include <linux/soc/qcom/qmi.h>
++#include <linux/types.h>
++
++#include "qmi_sns_smgr.h"
++
++static struct qmi_elem_info sns_smgr_all_sensor_info_ei[] = {
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct sns_smgr_all_sensor_info, id),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_all_sensor_info, id),
++	},
++	{
++		.data_type = QMI_DATA_LEN,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_all_sensor_info, type_len),
++	},
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = SNS_SMGR_SENSOR_TYPE_MAX_LEN,
++		.elem_size = sizeof(char),
++		.array_type = VAR_LEN_ARRAY,
++		.offset = offsetof(struct sns_smgr_all_sensor_info, type),
++	},
++	{
++		.data_type = QMI_EOTI,
++	},
++};
++
++struct qmi_elem_info sns_smgr_all_sensor_info_resp_ei[] = {
++	{
++		.data_type = QMI_UNSIGNED_2_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct sns_smgr_all_sensor_info_resp,
++					  result),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x02,
++		.offset =
++			offsetof(struct sns_smgr_all_sensor_info_resp, result),
++	},
++	{
++		.data_type = QMI_DATA_LEN,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x03,
++		.offset = offsetof(struct sns_smgr_all_sensor_info_resp,
++				   item_len),
++	},
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = SNS_SMGR_ALL_SENSOR_INFO_MAX_LEN,
++		.elem_size = sizeof(struct sns_smgr_all_sensor_info),
++		.array_type = VAR_LEN_ARRAY,
++		.tlv_type = 0x03,
++		.offset = offsetof(struct sns_smgr_all_sensor_info_resp, items),
++		.ei_array = sns_smgr_all_sensor_info_ei,
++	},
++	{
++		.data_type = QMI_EOTI,
++	},
++};
++EXPORT_SYMBOL_GPL(sns_smgr_all_sensor_info_resp_ei);
++
++struct qmi_elem_info sns_smgr_single_sensor_info_req_ei[] = {
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_single_sensor_info_req, sensor_id),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x01,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_req,
++				   sensor_id),
++	},
++	{
++		.data_type = QMI_EOTI,
++	},
++};
++EXPORT_SYMBOL_GPL(sns_smgr_single_sensor_info_req_ei);
++
++static struct qmi_elem_info sns_smgr_single_sensor_info_data_type_ei[] = {
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_single_sensor_info_data_type,
++			sensor_id),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_data_type,
++				   sensor_id),
++	},
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_single_sensor_info_data_type,
++			data_type),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_data_type,
++				   data_type),
++	},
++	{
++		.data_type = QMI_DATA_LEN,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_data_type,
++				   name_len),
++	},
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 0xff,
++		.elem_size = sizeof(char),
++		.array_type = VAR_LEN_ARRAY,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_data_type,
++				   name),
++	},
++	{
++		.data_type = QMI_DATA_LEN,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_data_type,
++				   vendor_len),
++	},
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 0xff,
++		.elem_size = sizeof(char),
++		.array_type = VAR_LEN_ARRAY,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_data_type,
++				   vendor),
++	},
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_single_sensor_info_data_type, val1),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_data_type,
++				   val1),
++	},
++	{
++		.data_type = QMI_UNSIGNED_2_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_single_sensor_info_data_type,
++			max_sample_rate_hz),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_data_type,
++				   max_sample_rate_hz),
++	},
++	{
++		.data_type = QMI_UNSIGNED_2_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_single_sensor_info_data_type, val2),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_data_type,
++				   val2),
++	},
++	{
++		.data_type = QMI_UNSIGNED_2_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_single_sensor_info_data_type,
++			current_ua),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_data_type,
++				   current_ua),
++	},
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_single_sensor_info_data_type, range),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_data_type,
++				   range),
++	},
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_single_sensor_info_data_type,
++			resolution),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_data_type,
++				   resolution),
++	},
++	{
++		.data_type = QMI_EOTI,
++	},
++};
++
++static struct qmi_elem_info sns_smgr_single_sensor_info_native_sample_rates_ei[] = {
++	{
++		.data_type = QMI_DATA_LEN,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_native_sample_rates,
++				   rate_count),
++	},
++	{
++		.data_type = QMI_UNSIGNED_2_BYTE,
++		.elem_len = SNS_SMGR_NATIVE_SAMPLE_RATES_MAX_LEN,
++		.elem_size = sizeof(u16),
++		.array_type = VAR_LEN_ARRAY,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_native_sample_rates,
++				   rates),
++	},
++	{
++		.data_type = QMI_EOTI,
++	},
++};
++
++struct qmi_elem_info sns_smgr_single_sensor_info_resp_ei[] = {
++	{
++		.data_type = QMI_UNSIGNED_2_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_single_sensor_info_resp, result),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x02,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_resp,
++				   result),
++	},
++	{
++		.data_type = QMI_DATA_LEN,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x03,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_resp,
++				   data_type_len),
++	},
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = SNS_SMGR_DATA_TYPE_COUNT,
++		.elem_size =
++			sizeof(struct sns_smgr_single_sensor_info_data_type),
++		.array_type = VAR_LEN_ARRAY,
++		.tlv_type = 0x03,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_resp,
++				   data_types),
++		.ei_array = sns_smgr_single_sensor_info_data_type_ei,
++	},
++	{
++		.data_type = QMI_DATA_LEN,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x10,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_resp,
++				   data1_len),
++	},
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE,
++		.elem_len = SNS_SMGR_DATA_TYPE_COUNT,
++		.elem_size = sizeof(u32),
++		.array_type = VAR_LEN_ARRAY,
++		.tlv_type = 0x10,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_resp,
++				   data1),
++	},
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_single_sensor_info_resp, data2),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x11,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_resp,
++				   data2),
++	},
++	{
++		.data_type = QMI_DATA_LEN,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x12,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_resp,
++				   data3_len),
++	},
++	{
++		.data_type = QMI_UNSIGNED_8_BYTE,
++		.elem_len = SNS_SMGR_DATA_TYPE_COUNT,
++		.elem_size = sizeof(u64),
++		.array_type = VAR_LEN_ARRAY,
++		.tlv_type = 0x12,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_resp,
++				   data3),
++	},
++	{
++		.data_type = QMI_DATA_LEN,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x13,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_resp,
++				   native_sample_rates_len),
++	},
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = SNS_SMGR_DATA_TYPE_COUNT,
++		.elem_size = sizeof(
++			struct sns_smgr_single_sensor_info_native_sample_rates),
++		.array_type = VAR_LEN_ARRAY,
++		.tlv_type = 0x13,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_resp,
++				   native_sample_rates),
++		.ei_array = sns_smgr_single_sensor_info_native_sample_rates_ei,
++	},
++	{
++		.data_type = QMI_DATA_LEN,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x14,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_resp,
++				   data5_len),
++	},
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE,
++		.elem_len = SNS_SMGR_DATA_TYPE_COUNT,
++		.elem_size = sizeof(u32),
++		.array_type = VAR_LEN_ARRAY,
++		.tlv_type = 0x14,
++		.offset = offsetof(struct sns_smgr_single_sensor_info_resp,
++				   data5),
++	},
++	{
++		.data_type = QMI_EOTI,
++	},
++};
++EXPORT_SYMBOL_GPL(sns_smgr_single_sensor_info_resp_ei);
++
++static struct qmi_elem_info sns_smgr_buffering_req_item_ei[] = {
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct sns_smgr_buffering_req_item,
++					  sensor_id),
++		.array_type = NO_ARRAY,
++		.offset =
++			offsetof(struct sns_smgr_buffering_req_item, sensor_id),
++	},
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct sns_smgr_buffering_req_item,
++					  data_type),
++		.array_type = NO_ARRAY,
++		.offset =
++			offsetof(struct sns_smgr_buffering_req_item, data_type),
++	},
++	{
++		.data_type = QMI_UNSIGNED_2_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct sns_smgr_buffering_req_item,
++					  val1),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_buffering_req_item,
++				   val1),
++	},
++	{
++		.data_type = QMI_UNSIGNED_2_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct sns_smgr_buffering_req_item,
++					  sampling_rate),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_buffering_req_item,
++				   sampling_rate),
++	},
++	{
++		.data_type = QMI_UNSIGNED_2_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct sns_smgr_buffering_req_item,
++					  val2),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_buffering_req_item,
++				   val2),
++	},
++	{
++		.data_type = QMI_EOTI,
++	},
++};
++
++static struct qmi_elem_info sns_smgr_buffering_req_notify_suspend_ei[] = {
++	{
++		.data_type = QMI_UNSIGNED_2_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_buffering_req_notify_suspend,
++			proc_type),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_buffering_req_notify_suspend,
++				   proc_type),
++	},
++	{
++		.data_type = QMI_UNSIGNED_2_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_buffering_req_notify_suspend,
++			send_indications_during_suspend),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_buffering_req_notify_suspend,
++				   send_indications_during_suspend),
++	},
++	{
++		.data_type = QMI_EOTI,
++	},
++};
++
++struct qmi_elem_info sns_smgr_buffering_req_ei[] = {
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 1,
++		.elem_size =
++			sizeof_field(struct sns_smgr_buffering_req, report_id),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x01,
++		.offset = offsetof(struct sns_smgr_buffering_req, report_id),
++	},
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 1,
++		.elem_size =
++			sizeof_field(struct sns_smgr_buffering_req, action),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x02,
++		.offset = offsetof(struct sns_smgr_buffering_req, action),
++	},
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct sns_smgr_buffering_req,
++					  report_rate),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x03,
++		.offset = offsetof(struct sns_smgr_buffering_req, report_rate),
++	},
++	{
++		.data_type = QMI_DATA_LEN,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x04,
++		.offset = offsetof(struct sns_smgr_buffering_req, item_len),
++	},
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = SNS_SMGR_DATA_TYPE_COUNT,
++		.elem_size = sizeof(struct sns_smgr_buffering_req_item),
++		.array_type = VAR_LEN_ARRAY,
++		.tlv_type = 0x04,
++		.offset = offsetof(struct sns_smgr_buffering_req, items),
++		.ei_array = sns_smgr_buffering_req_item_ei,
++	},
++	{
++		.data_type = QMI_OPT_FLAG,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct sns_smgr_buffering_req,
++					  notify_suspend_valid),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x10,
++		.offset = offsetof(struct sns_smgr_buffering_req,
++				   notify_suspend_valid),
++	},
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct sns_smgr_buffering_req,
++					  notify_suspend),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x10,
++		.offset =
++			offsetof(struct sns_smgr_buffering_req, notify_suspend),
++		.ei_array = sns_smgr_buffering_req_notify_suspend_ei,
++	},
++	{
++		.data_type = QMI_EOTI,
++	},
++};
++EXPORT_SYMBOL_GPL(sns_smgr_buffering_req_ei);
++
++struct qmi_elem_info sns_smgr_buffering_resp_ei[] = {
++	{
++		.data_type = QMI_UNSIGNED_2_BYTE,
++		.elem_len = 1,
++		.elem_size =
++			sizeof_field(struct sns_smgr_buffering_resp, result),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x02,
++		.offset = offsetof(struct sns_smgr_buffering_resp, result),
++	},
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 1,
++		.elem_size =
++			sizeof_field(struct sns_smgr_buffering_resp, report_id),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x10,
++		.offset = offsetof(struct sns_smgr_buffering_resp, report_id),
++	},
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 1,
++		.elem_size =
++			sizeof_field(struct sns_smgr_buffering_resp, ack_nak),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x11,
++		.offset = offsetof(struct sns_smgr_buffering_resp, ack_nak),
++	},
++	{
++		.data_type = QMI_EOTI,
++	},
++};
++EXPORT_SYMBOL_GPL(sns_smgr_buffering_resp_ei);
++
++static struct qmi_elem_info sns_smgr_buffering_report_metadata_ei[] = {
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_buffering_report_metadata, val1),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_buffering_report_metadata,
++				   val1),
++	},
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 1,
++		.elem_size =
++			sizeof_field(struct sns_smgr_buffering_report_metadata,
++				     sample_count),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_buffering_report_metadata,
++				   sample_count),
++	},
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_buffering_report_metadata, timestamp),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_buffering_report_metadata,
++				   timestamp),
++	},
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_buffering_report_metadata, val2),
++		.array_type = NO_ARRAY,
++		.offset = offsetof(struct sns_smgr_buffering_report_metadata,
++				   val2),
++	},
++	{
++		.data_type = QMI_EOTI,
++	},
++};
++
++static struct qmi_elem_info sns_smgr_buffering_report_sample_ei[] = {
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE,
++		.elem_len = 3,
++		.elem_size = sizeof(u32),
++		.array_type = STATIC_ARRAY,
++		.offset = offsetof(struct sns_smgr_buffering_report_sample,
++				   values),
++	},
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_buffering_report_sample, val1),
++		.array_type = NO_ARRAY,
++		.offset =
++			offsetof(struct sns_smgr_buffering_report_sample, val1),
++	},
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_buffering_report_sample, val2),
++		.array_type = NO_ARRAY,
++		.offset =
++			offsetof(struct sns_smgr_buffering_report_sample, val2),
++	},
++	{
++		.data_type = QMI_UNSIGNED_2_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(
++			struct sns_smgr_buffering_report_sample, val3),
++		.array_type = NO_ARRAY,
++		.offset =
++			offsetof(struct sns_smgr_buffering_report_sample, val3),
++	},
++	{
++		.data_type = QMI_EOTI,
++	},
++};
++
++struct qmi_elem_info sns_smgr_buffering_report_ind_ei[] = {
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct sns_smgr_buffering_report_ind,
++					  report_id),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x01,
++		.offset = offsetof(struct sns_smgr_buffering_report_ind,
++				   report_id),
++	},
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct sns_smgr_buffering_report_ind,
++					  metadata),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x02,
++		.offset = offsetof(struct sns_smgr_buffering_report_ind,
++				   metadata),
++		.ei_array = sns_smgr_buffering_report_metadata_ei,
++	},
++	{
++		.data_type = QMI_DATA_LEN,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x03,
++		.offset = offsetof(struct sns_smgr_buffering_report_ind,
++				   samples_len),
++	},
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = SNS_SMGR_SAMPLES_MAX_LEN,
++		.elem_size = sizeof(struct sns_smgr_buffering_report_sample),
++		.array_type = VAR_LEN_ARRAY,
++		.tlv_type = 0x03,
++		.offset =
++			offsetof(struct sns_smgr_buffering_report_ind, samples),
++		.ei_array = sns_smgr_buffering_report_sample_ei,
++	},
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct sns_smgr_buffering_report_ind,
++					  val2),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x10,
++		.offset = offsetof(struct sns_smgr_buffering_report_ind, val2),
++	},
++	{
++		.data_type = QMI_EOTI,
++	},
++};
++EXPORT_SYMBOL_GPL(sns_smgr_buffering_report_ind_ei);
++
++static const char *smgr_sensor_type_names[SNS_SMGR_SENSOR_TYPE_COUNT] = {
++	[SNS_SMGR_SENSOR_TYPE_ACCEL] = "ACCEL",
++	[SNS_SMGR_SENSOR_TYPE_GYRO] = "GYRO",
++	[SNS_SMGR_SENSOR_TYPE_MAG] = "MAG",
++	[SNS_SMGR_SENSOR_TYPE_PROX_LIGHT] = "PROX_LIGHT",
++	[SNS_SMGR_SENSOR_TYPE_PRESSURE] = "PRESSURE",
++	[SNS_SMGR_SENSOR_TYPE_HALL_EFFECT] = "HALL_EFFECT",
++	/*
++	 * These two are mixed case where every other type SMGR reports is
++	 * upper -- copied from the strings the firmware actually sends, not
++	 * normalised, because the match is a strcmp.
++	 */
++	[SNS_SMGR_SENSOR_TYPE_STEP_DETECTOR] = "StepDetector",
++	[SNS_SMGR_SENSOR_TYPE_STEP_COUNT] = "StepCount",
++	[SNS_SMGR_SENSOR_TYPE_ACTIVITY] = "ACTIVITY",
++	[SNS_SMGR_SENSOR_TYPE_INACTIVITY] = "INACTIVITY",
++	[SNS_SMGR_SENSOR_TYPE_ELMYRA] = "ELMYRA_RAW",
++	/* FTM4 touch controller wake gestures, surfaced through the SLPI */
++	[SNS_SMGR_SENSOR_TYPE_DOUBLE_TAP] = "DOUBLE_TOUCH",
++	[SNS_SMGR_SENSOR_TYPE_LONG_PRESS] = "LONG_PRESS",
++	[SNS_SMGR_SENSOR_TYPE_SWIPE_UP] = "SWIPE_UP"
++};
++
++enum qcom_smgr_sensor_type sns_smgr_sensor_type_from_str(const char *str)
++{
++	enum qcom_smgr_sensor_type i;
++
++	for (i = SNS_SMGR_SENSOR_TYPE_UNKNOWN + 1;
++	     i < SNS_SMGR_SENSOR_TYPE_COUNT; i++)
++		if (!strcmp(str, smgr_sensor_type_names[i]))
++			return i;
++
++	return SNS_SMGR_SENSOR_TYPE_UNKNOWN;
++}
++EXPORT_SYMBOL_GPL(sns_smgr_sensor_type_from_str);
++
++MODULE_AUTHOR("Yassine Oudjana <y.oudjana@protonmail.com>");
++MODULE_DESCRIPTION("Qualcomm Sensor Manager QMI service helpers");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/iio/common/qcom_smgr/qmi/qmi_sns_smgr.h b/drivers/iio/common/qcom_smgr/qmi/qmi_sns_smgr.h
+new file mode 100644
+index 000000000..59c765153
+--- /dev/null
++++ b/drivers/iio/common/qcom_smgr/qmi/qmi_sns_smgr.h
+@@ -0,0 +1,161 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#ifndef __QMI_SNS_SMGR_H__
++#define __QMI_SNS_SMGR_H__
++
++#include <linux/iio/common/qcom_smgr.h>
++#include <linux/soc/qcom/qmi.h>
++#include <linux/types.h>
++
++/*
++ * The structures of QMI messages used by the service were determined
++ * purely by watching transactions between proprietary Android userspace
++ * components and SSC. along with comparing values reported by Android APIs
++ * to values received in response messages. Due to that, the purpose or
++ * meaning of many fields remains unknown. Such fields are named "val*",
++ * "data*" or similar. Furthermore, the true maximum sizes of some messages
++ * with unknown array fields may be different than defined here.
++ */
++
++#define SNS_SMGR_QMI_SVC_ID			0x0100
++
++#define SNS_SMGR_ALL_SENSOR_INFO_MSG_ID		0x05
++#define SNS_SMGR_SINGLE_SENSOR_INFO_MSG_ID	0x06
++#define SNS_SMGR_BUFFERING_MSG_ID		0x21
++#define SNS_SMGR_BUFFERING_REPORT_MSG_ID	0x22
++
++#define SNS_SMGR_ALL_SENSOR_INFO_REQ_MAX_LEN		0x0
++#define SNS_SMGR_ALL_SENSOR_INFO_RESP_MAX_LEN		0x3e
++#define SNS_SMGR_SINGLE_SENSOR_INFO_REQ_MAX_LEN		0x4
++#define SNS_SMGR_SINGLE_SENSOR_INFO_RESP_MAX_LEN	0x110
++#define SNS_SMGR_BUFFERING_REQ_MAX_LEN			0x30
++#define SNS_SMGR_BUFFERING_RESP_MAX_LEN			0x1e
++
++/* TODO: find actual maximums */
++#define SNS_SMGR_ALL_SENSOR_INFO_MAX_LEN	0x10
++#define SNS_SMGR_SENSOR_TYPE_MAX_LEN		0x10
++#define SNS_SMGR_NATIVE_SAMPLE_RATES_MAX_LEN	0x20
++#define SNS_SMGR_SAMPLES_MAX_LEN		0x100
++
++enum sns_smgr_buffering_action {
++	SNS_SMGR_BUFFERING_ACTION_ADD	 = 1,
++	SNS_SMGR_BUFFERING_ACTION_DELETE = 2,
++};
++
++struct sns_smgr_all_sensor_info {
++	u8 id;
++	u32 type_len;
++	char type[SNS_SMGR_SENSOR_TYPE_MAX_LEN];
++};
++
++struct sns_smgr_all_sensor_info_resp {
++	u16 result;
++	u32 item_len;
++	struct sns_smgr_all_sensor_info items[SNS_SMGR_ALL_SENSOR_INFO_MAX_LEN];
++};
++
++struct sns_smgr_single_sensor_info_req {
++	u8 sensor_id;
++};
++
++struct sns_smgr_single_sensor_info_data_type {
++	u8 sensor_id;
++	u8 data_type;
++	u32 name_len;
++	char name[0xff];
++	u32 vendor_len;
++	char vendor[0xff];
++	/*
++	 * Might be separate u8 or u16 fields, but taken as a u32 it is seen
++	 * to hold the value 1 for all sensors in dumps.
++	 */
++	u32 val1;
++	u16 max_sample_rate_hz;
++	u16 val2;
++	u16 current_ua;
++	u32 range;
++	u32 resolution;
++};
++
++struct sns_smgr_single_sensor_info_native_sample_rates {
++	u32 rate_count;
++	u16 rates[SNS_SMGR_NATIVE_SAMPLE_RATES_MAX_LEN];
++};
++
++struct sns_smgr_single_sensor_info_resp {
++	u16 result;
++	u32 data_type_len;
++	struct sns_smgr_single_sensor_info_data_type data_types[SNS_SMGR_DATA_TYPE_COUNT];
++	u32 data1_len;
++	u32 data1[SNS_SMGR_DATA_TYPE_COUNT];
++	u32 data2;
++	u32 data3_len;
++	u64 data3[SNS_SMGR_DATA_TYPE_COUNT];
++	u32 native_sample_rates_len;
++	struct sns_smgr_single_sensor_info_native_sample_rates
++		native_sample_rates[SNS_SMGR_DATA_TYPE_COUNT];
++	u32 data5_len;
++	u32 data5[SNS_SMGR_DATA_TYPE_COUNT];
++};
++
++struct sns_smgr_buffering_req_item {
++	u8 sensor_id;
++	u8 data_type;
++	u16 val1;
++	u16 sampling_rate;
++	u16 val2;
++};
++
++struct sns_smgr_buffering_req_notify_suspend {
++	u16 proc_type;
++	u16 send_indications_during_suspend;
++};
++
++struct sns_smgr_buffering_req {
++	u8 report_id;
++	u8 action;
++	u32 report_rate;
++	u32 item_len;
++	struct sns_smgr_buffering_req_item items[SNS_SMGR_DATA_TYPE_COUNT];
++	u8 notify_suspend_valid;
++	struct sns_smgr_buffering_req_notify_suspend notify_suspend;
++};
++
++struct sns_smgr_buffering_resp {
++	u16 result;
++	u8 report_id;
++	u8 ack_nak;
++};
++
++struct sns_smgr_buffering_report_metadata {
++	u32 val1;
++	u8 sample_count;
++	u32 timestamp;
++	u32 val2;
++};
++
++struct sns_smgr_buffering_report_sample {
++	u32 values[3];
++	u8 val1;
++	u8 val2;
++	u16 val3;
++};
++
++struct sns_smgr_buffering_report_ind {
++	u8 report_id;
++	struct sns_smgr_buffering_report_metadata metadata;
++	u32 samples_len;
++	struct sns_smgr_buffering_report_sample samples[SNS_SMGR_SAMPLES_MAX_LEN];
++	u8 val2;
++};
++
++extern struct qmi_elem_info sns_smgr_all_sensor_info_resp_ei[];
++extern struct qmi_elem_info sns_smgr_single_sensor_info_req_ei[];
++extern struct qmi_elem_info sns_smgr_single_sensor_info_resp_ei[];
++extern struct qmi_elem_info sns_smgr_buffering_req_ei[];
++extern struct qmi_elem_info sns_smgr_buffering_resp_ei[];
++extern struct qmi_elem_info sns_smgr_buffering_report_ind_ei[];
++
++extern enum qcom_smgr_sensor_type sns_smgr_sensor_type_from_str(const char *str);
++
++#endif /* __SSC_SNS_SMGR_H__ */
+diff --git a/drivers/iio/proximity/vl53l0x-i2c.c b/drivers/iio/proximity/vl53l0x-i2c.c
+index 173e69753..e83ce7fc4 100644
+--- a/drivers/iio/proximity/vl53l0x-i2c.c
++++ b/drivers/iio/proximity/vl53l0x-i2c.c
+@@ -326,13 +326,6 @@ static int vl53l0x_probe(struct i2c_client *client)
+ 				     I2C_FUNC_SMBUS_BYTE_DATA))
+ 		return -EOPNOTSUPP;
+ 
+-	ret = i2c_smbus_read_byte_data(data->client, VL_REG_IDENTIFICATION_MODEL_ID);
+-	if (ret < 0)
+-		return -EINVAL;
+-
+-	if (ret != VL53L0X_MODEL_ID_VAL)
+-		dev_info(&client->dev, "Unknown model id: 0x%x", ret);
+-
+ 	data->vdd_supply = devm_regulator_get(&client->dev, "vdd");
+ 	if (IS_ERR(data->vdd_supply))
+ 		return dev_err_probe(&client->dev, PTR_ERR(data->vdd_supply),
+@@ -352,6 +345,13 @@ static int vl53l0x_probe(struct i2c_client *client)
+ 	if (ret)
+ 		return ret;
+ 
++	ret = i2c_smbus_read_byte_data(data->client, VL_REG_IDENTIFICATION_MODEL_ID);
++	if (ret < 0)
++		return dev_err_probe(&client->dev, ret, "Failed to read the model ID\n");
++
++	if (ret != VL53L0X_MODEL_ID_VAL)
++		dev_info(&client->dev, "Unknown model id: 0x%x", ret);
++
+ 	indio_dev->name = "vl53l0x";
+ 	indio_dev->info = &vl53l0x_info;
+ 	indio_dev->channels = vl53l0x_channels;
+diff --git a/drivers/input/misc/Kconfig b/drivers/input/misc/Kconfig
+index 169768e3d..dd1df6b11 100644
+--- a/drivers/input/misc/Kconfig
++++ b/drivers/input/misc/Kconfig
+@@ -929,6 +929,19 @@ config INPUT_AMD_SFH_TABLETMODE
+ 	  To compile this driver as a module, choose M here: the module
+ 	  will be called amd_sfh_tabletmode.
+ 
++config INPUT_DRV2624_HAPTICS
++	tristate "TI DRV2624 haptics support"
++	depends on INPUT && I2C
++	select INPUT_FF_MEMLESS
++	select REGMAP_I2C
++	help
++	  Say Y to enable support for the Texas Instruments DRV2624 haptics
++	  driver. Exposes the actuator through the force-feedback API, which
++	  is what userspace haptics daemons use.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called drv2624.
++
+ config INPUT_DRV260X_HAPTICS
+ 	tristate "TI DRV260X haptics support"
+ 	depends on INPUT && I2C
+diff --git a/drivers/input/misc/Makefile b/drivers/input/misc/Makefile
+index 1339619f0..e4a2feb50 100644
+--- a/drivers/input/misc/Makefile
++++ b/drivers/input/misc/Makefile
+@@ -97,3 +97,5 @@ obj-$(CONFIG_INPUT_WM831X_ON)		+= wm831x-on.o
+ obj-$(CONFIG_INPUT_XEN_KBDDEV_FRONTEND)	+= xen-kbdfront.o
+ obj-$(CONFIG_INPUT_YEALINK)		+= yealink.o
+ obj-$(CONFIG_INPUT_IDEAPAD_SLIDEBAR)	+= ideapad_slidebar.o
++
++obj-$(CONFIG_INPUT_DRV2624_HAPTICS) += drv2624.o
+diff --git a/drivers/input/misc/drv2624.c b/drivers/input/misc/drv2624.c
+new file mode 100644
+index 000000000..ce6e1480d
+--- /dev/null
++++ b/drivers/input/misc/drv2624.c
+@@ -0,0 +1,287 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * TI DRV2624 haptic driver
++ *
++ * Enough of the part to be a vibrator: real-time playback driven from the
++ * force-feedback API, which is what userspace haptics daemons (feedbackd)
++ * actually use. The waveform sequencer, the RAM waveform bank, the
++ * diagnostics and the auto-calibration the vendor driver also carries are
++ * deliberately absent -- nothing on this system asks for them, and they can
++ * be added later without changing anything here.
++ *
++ * Register map and the actuator programming arithmetic follow TI's own
++ * driver.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/input.h>
++#include <linux/module.h>
++#include <linux/regmap.h>
++
++#define DRV2624_REG_ID			0x00
++#define DRV2624_ID_MASK			0xf0
++#define DRV2624_ID			0x00
++
++#define DRV2624_REG_MODE		0x07
++#define DRV2624_MODE_MASK		0x03
++#define DRV2624_MODE_RTP		0x00
++#define DRV2624_PINFUNC_MASK		0x0c
++#define DRV2624_PINFUNC_INT		(0x02 << 2)
++
++#define DRV2624_REG_CONTROL1		0x08
++#define DRV2624_ACTUATOR_MASK		BIT(7)
++#define DRV2624_LOOP_MASK		BIT(6)
++#define DRV2624_AUTOBRK_OK		BIT(4)
++
++#define DRV2624_REG_GO			0x0c
++#define DRV2624_GO			BIT(0)
++
++#define DRV2624_REG_CONTROL2		0x0d
++#define DRV2624_LIB_MASK		BIT(7)
++
++#define DRV2624_REG_RTP_INPUT		0x0e
++#define DRV2624_REG_RATED_VOLTAGE	0x1f
++#define DRV2624_REG_OVERDRIVE_CLAMP	0x20
++
++#define DRV2624_REG_DRIVE_TIME		0x27
++#define DRV2624_DRIVE_TIME_MASK		0x1f
++#define DRV2624_MINFREQ_SEL_MASK	BIT(7)
++
++#define DRV2624_REG_LRA_OL_CTRL		0x2c
++#define DRV2624_LRA_WAVE_SHAPE_MASK	BIT(0)
++
++#define DRV2624_REG_OL_PERIOD_H		0x2e
++#define DRV2624_REG_OL_PERIOD_L		0x2f
++
++/* RTP amplitude is 7-bit unsigned in unidirectional mode. */
++#define DRV2624_RTP_MAX			0x7f
++
++#define DRV2624_ACTUATOR_LRA		1
++
++struct drv2624 {
++	struct regmap *regmap;
++	struct input_dev *input;
++	struct work_struct play_work;
++	struct gpio_desc *reset;
++	u8 rtp;
++};
++
++static const struct regmap_config drv2624_regmap_config = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = 0xff,
++};
++
++static void drv2624_play_work(struct work_struct *work)
++{
++	struct drv2624 *haptics = container_of(work, struct drv2624, play_work);
++
++	if (haptics->rtp) {
++		regmap_write(haptics->regmap, DRV2624_REG_RTP_INPUT,
++			     haptics->rtp);
++		regmap_write(haptics->regmap, DRV2624_REG_GO, DRV2624_GO);
++	} else {
++		regmap_write(haptics->regmap, DRV2624_REG_GO, 0);
++	}
++}
++
++static int drv2624_play(struct input_dev *input, void *data,
++			struct ff_effect *effect)
++{
++	struct drv2624 *haptics = input_get_drvdata(input);
++	u32 magnitude;
++
++	/* The part has one amplitude, so the two rumble motors collapse. */
++	magnitude = max(effect->u.rumble.strong_magnitude,
++			effect->u.rumble.weak_magnitude);
++
++	haptics->rtp = (u8)(magnitude * DRV2624_RTP_MAX / 0xffff);
++	schedule_work(&haptics->play_work);
++
++	return 0;
++}
++
++static void drv2624_close(struct input_dev *input)
++{
++	struct drv2624 *haptics = input_get_drvdata(input);
++
++	cancel_work_sync(&haptics->play_work);
++	regmap_write(haptics->regmap, DRV2624_REG_GO, 0);
++}
++
++/*
++ * Actuator programming. The two period arithmetics are TI's: drive time is
++ * expressed as a fraction of the resonant period, and the open-loop period
++ * counts 24.619 us ticks.
++ */
++static int drv2624_init_actuator(struct device *dev, struct drv2624 *haptics)
++{
++	u32 actuator, loop, rated, odclamp, lra_freq, ol_freq, wave;
++	unsigned int drive_time, ol_period;
++	int ret;
++
++	if (device_property_read_u32(dev, "ti,actuator", &actuator))
++		actuator = DRV2624_ACTUATOR_LRA;
++	/* 0 closed loop, 1 open loop -- same sense as the register bit. */
++	if (device_property_read_u32(dev, "ti,smart-loop", &loop))
++		loop = 0;
++	if (device_property_read_u32(dev, "ti,rated-voltage", &rated))
++		rated = 0;
++	if (device_property_read_u32(dev, "ti,odclamp-voltage", &odclamp))
++		odclamp = 0;
++	if (device_property_read_u32(dev, "ti,lra-frequency", &lra_freq))
++		lra_freq = 0;
++	if (device_property_read_u32(dev, "ti,ol-lra-frequency", &ol_freq))
++		ol_freq = lra_freq;
++	if (device_property_read_u32(dev, "ti,lra-wave-shape", &wave))
++		wave = 0;
++
++	ret = regmap_update_bits(haptics->regmap, DRV2624_REG_MODE,
++				 DRV2624_PINFUNC_MASK | DRV2624_MODE_MASK,
++				 DRV2624_PINFUNC_INT | DRV2624_MODE_RTP);
++	if (ret)
++		return ret;
++
++	ret = regmap_update_bits(haptics->regmap, DRV2624_REG_CONTROL1,
++				 DRV2624_ACTUATOR_MASK | DRV2624_LOOP_MASK |
++				 DRV2624_AUTOBRK_OK,
++				 FIELD_PREP(DRV2624_ACTUATOR_MASK, actuator) |
++				 FIELD_PREP(DRV2624_LOOP_MASK, loop) |
++				 DRV2624_AUTOBRK_OK);
++	if (ret)
++		return ret;
++
++	/* Waveform library: 0 selects the LRA set, 1 the ERM set. */
++	ret = regmap_update_bits(haptics->regmap, DRV2624_REG_CONTROL2,
++				 DRV2624_LIB_MASK,
++				 FIELD_PREP(DRV2624_LIB_MASK,
++					    actuator == DRV2624_ACTUATOR_LRA ? 0 : 1));
++	if (ret)
++		return ret;
++
++	if (rated) {
++		ret = regmap_write(haptics->regmap, DRV2624_REG_RATED_VOLTAGE,
++				   rated);
++		if (ret)
++			return ret;
++	}
++	if (odclamp) {
++		ret = regmap_write(haptics->regmap, DRV2624_REG_OVERDRIVE_CLAMP,
++				   odclamp);
++		if (ret)
++			return ret;
++	}
++
++	if (actuator != DRV2624_ACTUATOR_LRA || !lra_freq)
++		return 0;
++
++	drive_time = 5 * (1000 - lra_freq) / lra_freq;
++	if (lra_freq < 125)
++		drive_time |= DRV2624_MINFREQ_SEL_MASK;
++
++	ret = regmap_update_bits(haptics->regmap, DRV2624_REG_DRIVE_TIME,
++				 DRV2624_DRIVE_TIME_MASK |
++				 DRV2624_MINFREQ_SEL_MASK, drive_time);
++	if (ret)
++		return ret;
++
++	ol_period = 1000000000u / (24619u * ol_freq);
++	ret = regmap_update_bits(haptics->regmap, DRV2624_REG_OL_PERIOD_H,
++				 0x03, (ol_period >> 8) & 0x03);
++	if (ret)
++		return ret;
++	ret = regmap_write(haptics->regmap, DRV2624_REG_OL_PERIOD_L,
++			   ol_period & 0xff);
++	if (ret)
++		return ret;
++
++	return regmap_update_bits(haptics->regmap, DRV2624_REG_LRA_OL_CTRL,
++				  DRV2624_LRA_WAVE_SHAPE_MASK, wave);
++}
++
++static int drv2624_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct drv2624 *haptics;
++	unsigned int val;
++	int ret;
++
++	haptics = devm_kzalloc(dev, sizeof(*haptics), GFP_KERNEL);
++	if (!haptics)
++		return -ENOMEM;
++
++	haptics->regmap = devm_regmap_init_i2c(client, &drv2624_regmap_config);
++	if (IS_ERR(haptics->regmap))
++		return dev_err_probe(dev, PTR_ERR(haptics->regmap),
++				     "failed to init regmap\n");
++
++	haptics->reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(haptics->reset))
++		return dev_err_probe(dev, PTR_ERR(haptics->reset),
++				     "failed to get reset gpio\n");
++	if (haptics->reset) {
++		usleep_range(1000, 2000);
++		gpiod_set_value_cansleep(haptics->reset, 0);
++		/* The part answers i2c only after its internal boot. */
++		usleep_range(2000, 3000);
++	}
++
++	ret = regmap_read(haptics->regmap, DRV2624_REG_ID, &val);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to read chip id\n");
++	if ((val & DRV2624_ID_MASK) != DRV2624_ID)
++		return dev_err_probe(dev, -ENODEV, "unexpected chip id 0x%02x\n",
++				     val);
++	dev_dbg(dev, "DRV2624 id 0x%02x\n", val);
++
++	ret = drv2624_init_actuator(dev, haptics);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to program actuator\n");
++
++	haptics->input = devm_input_allocate_device(dev);
++	if (!haptics->input)
++		return -ENOMEM;
++
++	haptics->input->name = "drv2624:haptics";
++	haptics->input->id.bustype = BUS_I2C;
++	haptics->input->close = drv2624_close;
++	input_set_drvdata(haptics->input, haptics);
++	input_set_capability(haptics->input, EV_FF, FF_RUMBLE);
++
++	INIT_WORK(&haptics->play_work, drv2624_play_work);
++	i2c_set_clientdata(client, haptics);
++
++	ret = input_ff_create_memless(haptics->input, NULL, drv2624_play);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to create ff device\n");
++
++	return input_register_device(haptics->input);
++}
++
++static const struct of_device_id drv2624_of_match[] = {
++	{ .compatible = "ti,drv2624" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, drv2624_of_match);
++
++static const struct i2c_device_id drv2624_id[] = {
++	{ "drv2624", 0 },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, drv2624_id);
++
++static struct i2c_driver drv2624_driver = {
++	.probe = drv2624_probe,
++	.driver = {
++		.name = "drv2624",
++		.of_match_table = drv2624_of_match,
++	},
++	.id_table = drv2624_id,
++};
++module_i2c_driver(drv2624_driver);
++
++MODULE_DESCRIPTION("TI DRV2624 haptic driver");
++MODULE_LICENSE("GPL");
+diff --git a/include/linux/device-id/qrtr.h b/include/linux/device-id/qrtr.h
+new file mode 100644
+index 000000000..2a0fa2808
+--- /dev/null
++++ b/include/linux/device-id/qrtr.h
+@@ -0,0 +1,23 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef LINUX_DEVICE_ID_QRTR_H
++#define LINUX_DEVICE_ID_QRTR_H
++
++#ifdef __KERNEL__
++#include <linux/types.h>
++typedef unsigned long kernel_ulong_t;
++#endif
++
++/* QRTR */
++
++#define QRTR_NAME_SIZE		32
++#define QRTR_MODULE_PREFIX	"qrtr:"
++
++struct qrtr_device_id {
++	__u16 service;
++	__u16 instance;
++
++	/* Data private to the driver */
++	kernel_ulong_t driver_data;
++};
++
++#endif /* ifndef LINUX_DEVICE_ID_QRTR_H */
+diff --git a/include/linux/iio/common/qcom_smgr.h b/include/linux/iio/common/qcom_smgr.h
+new file mode 100644
+index 000000000..fba01e2b9
+--- /dev/null
++++ b/include/linux/iio/common/qcom_smgr.h
+@@ -0,0 +1,155 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#ifndef __QCOM_SMGR_H__
++#define __QCOM_SMGR_H__
++
++#include <linux/completion.h>
++#include <linux/iio/iio.h>
++#include <linux/iio/types.h>
++#include <linux/mutex.h>
++#include <linux/soc/qcom/qmi.h>
++#include <linux/types.h>
++
++enum qcom_smgr_sensor_type {
++	SNS_SMGR_SENSOR_TYPE_UNKNOWN,
++	SNS_SMGR_SENSOR_TYPE_ACCEL,
++	SNS_SMGR_SENSOR_TYPE_GYRO,
++	SNS_SMGR_SENSOR_TYPE_MAG,
++	SNS_SMGR_SENSOR_TYPE_PROX_LIGHT,
++	SNS_SMGR_SENSOR_TYPE_PRESSURE,
++	SNS_SMGR_SENSOR_TYPE_HALL_EFFECT,
++	SNS_SMGR_SENSOR_TYPE_STEP_DETECTOR,
++	SNS_SMGR_SENSOR_TYPE_STEP_COUNT,
++	SNS_SMGR_SENSOR_TYPE_ACTIVITY,
++	SNS_SMGR_SENSOR_TYPE_INACTIVITY,
++	SNS_SMGR_SENSOR_TYPE_ELMYRA,
++	SNS_SMGR_SENSOR_TYPE_DOUBLE_TAP,
++	SNS_SMGR_SENSOR_TYPE_LONG_PRESS,
++	SNS_SMGR_SENSOR_TYPE_SWIPE_UP,
++
++	SNS_SMGR_SENSOR_TYPE_COUNT
++};
++
++enum qcom_smgr_data_type {
++	SNS_SMGR_DATA_TYPE_PRIMARY,
++	SNS_SMGR_DATA_TYPE_SECONDARY,
++
++	SNS_SMGR_DATA_TYPE_COUNT
++};
++
++struct qcom_smgr_data_type_item {
++	const char *name;
++	const char *vendor;
++
++	u32 range;
++
++	size_t native_sample_rate_count;
++	u16 *native_sample_rates;
++
++	u16 max_sample_rate;
++	u16 cur_sample_rate;
++};
++
++struct input_dev;
++
++struct qcom_smgr_sensor {
++	u8 id;
++	enum qcom_smgr_sensor_type type;
++
++	u8 data_type_count;
++	/*
++	 * PRIMARY is the sensor proper. SECONDARY is a second data type on the
++	 * same sensor id -- on the prox/ALS part it is the ambient light, and
++	 * it needs its own subscription and its own report id.
++	 */
++	struct qcom_smgr_data_type_item *data_types;
++
++	struct iio_dev *iio_dev;
++
++	/*
++	 * Wake-gesture sensors only. An IIO event device cannot be a wakeup
++	 * source and logind cannot treat it as a wake key, so the gestures
++	 * additionally appear as an input device reporting KEY_WAKEUP.
++	 */
++	struct input_dev *input;
++
++	/*
++	 * Last report, kept so a raw read has something to return. SMGR only
++	 * pushes, so without this there is no in_*_raw at all and consumers
++	 * that poll -- iio-sensor-proxy's light and proximity drivers among
++	 * them -- cannot see the sensor.
++	 *
++	 * Sized to match qcom_smgr_iio_data.values: a raw read indexes this by
++	 * scan_index, and the magnetometer's synthesised heading sits at index
++	 * 3, past the end of a three-element array.
++	 */
++	struct mutex lock;
++	/*
++	 * One completion per data type (SNS_SMGR_DATA_TYPE_PRIMARY/SECONDARY),
++	 * not one shared between them. PRIMARY (e.g. proximity) and SECONDARY
++	 * (e.g. ambient light) are two independent subscriptions that report
++	 * asynchronously; a single completion cannot say which of the two
++	 * arrived; wait_for_completion() would return the instant EITHER
++	 * report showed up. On qcom-smgr-prox-light, the SECONDARY (ALS)
++	 * conversion is consistently faster than PRIMARY's proximity IR
++	 * pulse+ADC, so it satisfied the shared completion almost every time,
++	 * the caller tore the subscription down before PRIMARY ever arrived,
++	 * and in_proximity_raw stuck at its zeroed init value forever.
++	 */
++	struct completion report[SNS_SMGR_DATA_TYPE_COUNT];
++	u32 last_values[4];
++	bool have_report;
++
++	/* Coalescing window for event-only sensors; see the report handler. */
++	u64 last_event_ns;
++
++	/*
++	 * Buffering is refcounted because two things now ask for it: the
++	 * sensor's own IIO buffer, and the magnetometer's compass channel,
++	 * which needs the accelerometer streaming to compensate for tilt.
++	 * Guarded by lock.
++	 */
++	unsigned int buffering_refs;
++
++	/* Hard-iron correction, in the same Q16 units as the samples. */
++	s32 calibbias[3];
++};
++
++struct qcom_smgr_iio_priv {
++	struct qcom_smgr_sensor *sensor;
++
++	int samp_freq_vals[3];
++
++	/* set while this device holds a buffering ref on the accelerometer */
++	bool tilt_ref;
++
++	/*
++	 * Event-only sensors have no buffer of their own to start the
++	 * subscription, so enabling the event is what holds the buffering ref.
++	 * Guarded by sensor->lock.
++	 */
++	bool event_enabled;
++};
++
++
++/*
++ * values[3] is the magnetometer's synthesised heading (see the compass block
++ * in qcom_smgr.c); every other sensor leaves it zero and never scans it.
++ */
++struct qcom_smgr_iio_data {
++	u32 values[4];
++	u64 timestamp;
++};
++
++struct qcom_smgr {
++	struct device *dev;
++
++	struct qmi_handle sns_smgr_hdl;
++	struct sockaddr_qrtr sns_smgr_info;
++	struct work_struct sns_smgr_work;
++
++	u8 sensor_count;
++	struct qcom_smgr_sensor *sensors;
++};
++
++#endif /* __QCOM_SMGR_H__ */
+diff --git a/include/linux/mod_devicetable.h b/include/linux/mod_devicetable.h
+index d1581bb64..1c7afa15a 100644
+--- a/include/linux/mod_devicetable.h
++++ b/include/linux/mod_devicetable.h
+@@ -47,6 +47,7 @@
+ #include "device-id/pcmcia.h"
+ #include "device-id/platform.h"
+ #include "device-id/pnp.h"
++#include "device-id/qrtr.h"
+ #include "device-id/rio.h"
+ #include "device-id/rpmsg.h"
+ #include "device-id/sdio.h"
+diff --git a/include/linux/soc/qcom/qrtr.h b/include/linux/soc/qcom/qrtr.h
+new file mode 100644
+index 000000000..718253877
+--- /dev/null
++++ b/include/linux/soc/qcom/qrtr.h
+@@ -0,0 +1,46 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#ifndef __QCOM_QRTR_H__
++#define __QCOM_QRTR_H__
++
++#include <linux/bitfield.h>
++#include <linux/bits.h>
++#include <linux/mod_devicetable.h>
++
++struct qrtr_device {
++	struct device dev;
++	unsigned int node;
++	unsigned int port;
++	u16 service;
++	u16 instance;
++};
++
++#define to_qrtr_device(d) container_of(d, struct qrtr_device, dev)
++
++#define QRTR_INSTANCE(qmi_version, qmi_instance) \
++	(FIELD_PREP(GENMASK(7, 0), qmi_version) | \
++	 FIELD_PREP(GENMASK(15, 8), qmi_instance))
++
++/* v6.0 has no FIELD_PREP_CONST(); these two fields are byte-aligned anyway */
++#define QRTR_INSTANCE_CONST(qmi_version, qmi_instance) \
++	((((qmi_version) & 0xff)) | (((qmi_instance) & 0xff) << 8))
++
++struct qrtr_driver {
++	int (*probe)(struct qrtr_device *qdev);
++	void (*remove)(struct qrtr_device *qdev);
++	const struct qrtr_device_id *id_table;
++	struct device_driver driver;
++};
++
++#define to_qrtr_driver(d) container_of(d, struct qrtr_driver, driver)
++
++#define qrtr_driver_register(drv) __qrtr_driver_register(drv, THIS_MODULE)
++
++int __qrtr_driver_register(struct qrtr_driver *drv, struct module *owner);
++void qrtr_driver_unregister(struct qrtr_driver *drv);
++
++#define module_qrtr_driver(__qrtr_driver) \
++	module_driver(__qrtr_driver, qrtr_driver_register, \
++			qrtr_driver_unregister)
++
++#endif /* __QCOM_QRTR_H__ */
+diff --git a/net/qrtr/af_qrtr.c b/net/qrtr/af_qrtr.c
+index 45cb8e8c3..0fef82cf6 100644
+--- a/net/qrtr/af_qrtr.c
++++ b/net/qrtr/af_qrtr.c
+@@ -454,6 +454,7 @@ static void qrtr_node_assign(struct qrtr_node *node, unsigned int nid)
+ int qrtr_endpoint_post(struct qrtr_endpoint *ep, const void *data, size_t len)
+ {
+ 	struct qrtr_node *node = ep->node;
++	const struct qrtr_ctrl_pkt *pkt;
+ 	const struct qrtr_hdr_v1 *v1;
+ 	const struct qrtr_hdr_v2 *v2;
+ 	struct qrtr_sock *ipc;
+@@ -462,6 +463,7 @@ int qrtr_endpoint_post(struct qrtr_endpoint *ep, const void *data, size_t len)
+ 	size_t size;
+ 	unsigned int ver;
+ 	size_t hdrlen;
++	int ret = 0;
+ 
+ 	if (len == 0 || len & 3)
+ 		return -EINVAL;
+@@ -523,7 +525,8 @@ int qrtr_endpoint_post(struct qrtr_endpoint *ep, const void *data, size_t len)
+ 		goto err;
+ 
+ 	if ((cb->type == QRTR_TYPE_NEW_SERVER ||
+-	     cb->type == QRTR_TYPE_RESUME_TX) &&
++	     cb->type == QRTR_TYPE_RESUME_TX ||
++	     cb->type == QRTR_TYPE_DEL_SERVER) &&
+ 	    size < sizeof(struct qrtr_ctrl_pkt))
+ 		goto err;
+ 
+@@ -535,12 +538,26 @@ int qrtr_endpoint_post(struct qrtr_endpoint *ep, const void *data, size_t len)
+ 
+ 	qrtr_node_assign(node, cb->src_node);
+ 
++	pkt = data + hdrlen;
++
+ 	if (cb->type == QRTR_TYPE_NEW_SERVER) {
+ 		/* Remote node endpoint can bridge other distant nodes */
+-		const struct qrtr_ctrl_pkt *pkt;
+-
+-		pkt = data + hdrlen;
+ 		qrtr_node_assign(node, le32_to_cpu(pkt->server.node));
++
++		/* Create a QRTR device */
++		if (ep->add_device)
++			ret = ep->add_device(ep, le32_to_cpu(pkt->server.node),
++					      le32_to_cpu(pkt->server.port),
++					      le32_to_cpu(pkt->server.service),
++					      le32_to_cpu(pkt->server.instance));
++		if (ret)
++			goto err;
++	} else if (cb->type == QRTR_TYPE_DEL_SERVER) {
++		/* Remove QRTR device corresponding to service */
++		if (ep->del_device)
++			ret = ep->del_device(ep, le32_to_cpu(pkt->server.port));
++		if (ret)
++			goto err;
+ 	}
+ 
+ 	if (cb->type == QRTR_TYPE_HELLO) {
+@@ -567,8 +584,7 @@ int qrtr_endpoint_post(struct qrtr_endpoint *ep, const void *data, size_t len)
+ 
+ err:
+ 	kfree_skb(skb);
+-	return -EINVAL;
+-
++	return ret ? ret : -EINVAL;
+ }
+ EXPORT_SYMBOL_GPL(qrtr_endpoint_post);
+ 
+diff --git a/net/qrtr/qrtr.h b/net/qrtr/qrtr.h
+index de2de69a6..8beb2b3d8 100644
+--- a/net/qrtr/qrtr.h
++++ b/net/qrtr/qrtr.h
+@@ -19,6 +19,9 @@ struct sk_buff;
+  */
+ struct qrtr_endpoint {
+ 	int (*xmit)(struct qrtr_endpoint *ep, struct sk_buff *skb);
++	int (*add_device)(struct qrtr_endpoint *parent, unsigned int node, unsigned int port,
++			  u16 service, u16 instance);
++	int (*del_device)(struct qrtr_endpoint *parent, unsigned int port);
+ 	/* private: not for endpoint use */
+ 	struct qrtr_node *node;
+ };
+diff --git a/net/qrtr/smd.c b/net/qrtr/smd.c
+index 8b30b8275..000218f1d 100644
+--- a/net/qrtr/smd.c
++++ b/net/qrtr/smd.c
+@@ -7,6 +7,7 @@
+ #include <linux/module.h>
+ #include <linux/skbuff.h>
+ #include <linux/rpmsg.h>
++#include <linux/soc/qcom/qrtr.h>
+ 
+ #include "qrtr.h"
+ 
+@@ -16,19 +17,210 @@ struct qrtr_smd_dev {
+ 	struct device *dev;
+ };
+ 
++struct qrtr_new_server {
++	struct qrtr_smd_dev *parent;
++	unsigned int node;
++	unsigned int port;
++	u16 service;
++	u16 instance;
++
++	struct work_struct work;
++};
++
++struct qrtr_del_server {
++	struct qrtr_smd_dev *parent;
++	unsigned int port;
++
++	struct work_struct work;
++};
++
++static int qcom_smd_qrtr_device_match(struct device *dev, const struct device_driver *drv)
++{
++	struct qrtr_device *qdev = to_qrtr_device(dev);
++	struct qrtr_driver *qdrv = to_qrtr_driver(drv);
++	const struct qrtr_device_id *id = qdrv->id_table;
++
++	if (!id)
++		return 0;
++
++	while (id->service != 0) {
++		if (id->service == qdev->service && id->instance == qdev->instance)
++			return 1;
++		id++;
++	}
++
++	return 0;
++}
++
++static int qcom_smd_qrtr_uevent(const struct device *dev, struct kobj_uevent_env *env)
++{
++	const struct qrtr_device *qdev = to_qrtr_device(dev);
++
++	return add_uevent_var(env, "MODALIAS=%s%x:%x", QRTR_MODULE_PREFIX, qdev->service,
++			      qdev->instance);
++}
++
++static int qcom_smd_qrtr_device_probe(struct device *dev)
++{
++	struct qrtr_device *qdev = to_qrtr_device(dev);
++	struct qrtr_driver *qdrv = to_qrtr_driver(dev->driver);
++
++	return qdrv->probe(qdev);
++}
++
++static void qcom_smd_qrtr_device_remove(struct device *dev)
++{
++	struct qrtr_device *qdev = to_qrtr_device(dev);
++	struct qrtr_driver *qdrv = to_qrtr_driver(dev->driver);
++
++	if (qdrv->remove)
++		qdrv->remove(qdev);
++}
++
++const struct bus_type qrtr_bus = {
++	.name		= "qrtr",
++	.match		= qcom_smd_qrtr_device_match,
++	.uevent		= qcom_smd_qrtr_uevent,
++	.probe		= qcom_smd_qrtr_device_probe,
++	.remove		= qcom_smd_qrtr_device_remove,
++};
++EXPORT_SYMBOL_NS_GPL(qrtr_bus, "QRTR");
++
++int __qrtr_driver_register(struct qrtr_driver *drv, struct module *owner)
++{
++	drv->driver.bus = &qrtr_bus;
++	drv->driver.owner = owner;
++
++	return driver_register(&drv->driver);
++}
++EXPORT_SYMBOL_NS_GPL(__qrtr_driver_register, "QRTR");
++
++void qrtr_driver_unregister(struct qrtr_driver *drv)
++{
++	driver_unregister(&drv->driver);
++}
++EXPORT_SYMBOL_NS_GPL(qrtr_driver_unregister, "QRTR");
++
++static void qcom_smd_qrtr_dev_release(struct device *dev)
++{
++	struct qrtr_device *qdev = to_qrtr_device(dev);
++
++	kfree(qdev);
++}
++
++static int qcom_smd_qrtr_match_device_by_port(struct device *dev, const void *data)
++{
++	struct qrtr_device *qdev = to_qrtr_device(dev);
++	unsigned const int *port = data;
++
++	return qdev->port == *port;
++}
++
++static void qcom_smd_qrtr_add_device_worker(struct work_struct *work)
++{
++	struct qrtr_new_server *new_server = container_of(work, struct qrtr_new_server, work);
++	struct qrtr_smd_dev *qsdev = new_server->parent;
++	struct qrtr_device *qdev;
++	int ret;
++
++	qdev = kzalloc(sizeof(*qdev), GFP_KERNEL);
++	if (!qdev)
++		return;
++
++	*qdev = (struct qrtr_device) {
++		.node = new_server->node,
++		.port = new_server->port,
++		.service = new_server->service,
++		.instance = new_server->instance
++	};
++
++	devm_kfree(qsdev->dev, new_server);
++
++	dev_set_name(&qdev->dev, "%d-%d", qdev->node, qdev->port);
++
++	qdev->dev.bus = &qrtr_bus;
++	qdev->dev.parent = qsdev->dev;
++	qdev->dev.release = qcom_smd_qrtr_dev_release;
++
++	ret = device_register(&qdev->dev);
++	if (ret) {
++		dev_err(qsdev->dev, "Failed to register QRTR device: %pe\n", ERR_PTR(ret));
++		put_device(&qdev->dev);
++	}
++}
++
++static void qcom_smd_qrtr_del_device_worker(struct work_struct *work)
++{
++	struct qrtr_del_server *del_server = container_of(work, struct qrtr_del_server, work);
++	struct qrtr_smd_dev *qsdev = del_server->parent;
++	struct device *dev = device_find_child(qsdev->dev, &del_server->port,
++					       qcom_smd_qrtr_match_device_by_port);
++
++	device_unregister(dev);
++}
++
++static int qcom_smd_qrtr_add_device(struct qrtr_endpoint *parent, unsigned int node,
++				    unsigned int port, u16 service, u16 instance)
++{
++	struct qrtr_smd_dev *qsdev = container_of(parent, struct qrtr_smd_dev, ep);
++	struct qrtr_new_server *new_server;
++
++	new_server = devm_kzalloc(qsdev->dev, sizeof(*new_server), GFP_KERNEL);
++	if (!new_server)
++		return -ENOMEM;
++
++	*new_server = (struct qrtr_new_server) {
++		.parent = qsdev,
++		.node = node,
++		.port = port,
++		.service = service,
++		.instance = instance
++	};
++
++	INIT_WORK(&new_server->work, qcom_smd_qrtr_add_device_worker);
++	schedule_work(&new_server->work);
++
++	return 0;
++}
++
++static int qcom_smd_qrtr_del_device(struct qrtr_endpoint *parent, unsigned int port)
++{
++	struct qrtr_smd_dev *qsdev = container_of(parent, struct qrtr_smd_dev, ep);
++	struct qrtr_del_server *del_server;
++
++	del_server = devm_kzalloc(qsdev->dev, sizeof(*del_server), GFP_KERNEL);
++	if (!del_server)
++		return -ENOMEM;
++
++	del_server->parent = qsdev;
++	del_server->port = port;
++
++	INIT_WORK(&del_server->work, qcom_smd_qrtr_del_device_worker);
++	schedule_work(&del_server->work);
++
++	return 0;
++}
++
++static int qcom_smd_qrtr_device_unregister(struct device *dev, void *data)
++{
++	device_unregister(dev);
++
++	return 0;
++}
++
+ /* from smd to qrtr */
+ static int qcom_smd_qrtr_callback(struct rpmsg_device *rpdev,
+ 				  void *data, int len, void *priv, u32 addr)
+ {
+-	struct qrtr_smd_dev *qdev = dev_get_drvdata(&rpdev->dev);
++	struct qrtr_smd_dev *qsdev = dev_get_drvdata(&rpdev->dev);
+ 	int rc;
+ 
+-	if (!qdev)
++	if (!qsdev)
+ 		return -EAGAIN;
+ 
+-	rc = qrtr_endpoint_post(&qdev->ep, data, len);
++	rc = qrtr_endpoint_post(&qsdev->ep, data, len);
+ 	if (rc == -EINVAL) {
+-		dev_err(qdev->dev, "invalid ipcrouter packet\n");
++		dev_err(qsdev->dev, "invalid ipcrouter packet\n");
+ 		/* return 0 to let smd drop the packet */
+ 		rc = 0;
+ 	}
+@@ -39,14 +231,14 @@ static int qcom_smd_qrtr_callback(struct rpmsg_device *rpdev,
+ /* from qrtr to smd */
+ static int qcom_smd_qrtr_send(struct qrtr_endpoint *ep, struct sk_buff *skb)
+ {
+-	struct qrtr_smd_dev *qdev = container_of(ep, struct qrtr_smd_dev, ep);
++	struct qrtr_smd_dev *qsdev = container_of(ep, struct qrtr_smd_dev, ep);
+ 	int rc;
+ 
+ 	rc = skb_linearize(skb);
+ 	if (rc)
+ 		goto out;
+ 
+-	rc = rpmsg_send(qdev->channel, skb->data, skb->len);
++	rc = rpmsg_send(qsdev->channel, skb->data, skb->len);
+ 
+ out:
+ 	if (rc)
+@@ -58,22 +250,24 @@ static int qcom_smd_qrtr_send(struct qrtr_endpoint *ep, struct sk_buff *skb)
+ 
+ static int qcom_smd_qrtr_probe(struct rpmsg_device *rpdev)
+ {
+-	struct qrtr_smd_dev *qdev;
++	struct qrtr_smd_dev *qsdev;
+ 	int rc;
+ 
+-	qdev = devm_kzalloc_obj(&rpdev->dev, *qdev);
+-	if (!qdev)
++	qsdev = devm_kzalloc_obj(&rpdev->dev, *qsdev);
++	if (!qsdev)
+ 		return -ENOMEM;
+ 
+-	qdev->channel = rpdev->ept;
+-	qdev->dev = &rpdev->dev;
+-	qdev->ep.xmit = qcom_smd_qrtr_send;
++	qsdev->channel = rpdev->ept;
++	qsdev->dev = &rpdev->dev;
++	qsdev->ep.xmit = qcom_smd_qrtr_send;
++	qsdev->ep.add_device = qcom_smd_qrtr_add_device;
++	qsdev->ep.del_device = qcom_smd_qrtr_del_device;
+ 
+-	rc = qrtr_endpoint_register(&qdev->ep, QRTR_EP_NID_AUTO);
++	rc = qrtr_endpoint_register(&qsdev->ep, QRTR_EP_NID_AUTO);
+ 	if (rc)
+ 		return rc;
+ 
+-	dev_set_drvdata(&rpdev->dev, qdev);
++	dev_set_drvdata(&rpdev->dev, qsdev);
+ 
+ 	dev_dbg(&rpdev->dev, "Qualcomm SMD QRTR driver probed\n");
+ 
+@@ -82,9 +276,11 @@ static int qcom_smd_qrtr_probe(struct rpmsg_device *rpdev)
+ 
+ static void qcom_smd_qrtr_remove(struct rpmsg_device *rpdev)
+ {
+-	struct qrtr_smd_dev *qdev = dev_get_drvdata(&rpdev->dev);
++	struct qrtr_smd_dev *qsdev = dev_get_drvdata(&rpdev->dev);
++
++	device_for_each_child(qsdev->dev, NULL, qcom_smd_qrtr_device_unregister);
+ 
+-	qrtr_endpoint_unregister(&qdev->ep);
++	qrtr_endpoint_unregister(&qsdev->ep);
+ 
+ 	dev_set_drvdata(&rpdev->dev, NULL);
+ }
+@@ -104,7 +300,29 @@ static struct rpmsg_driver qcom_smd_qrtr_driver = {
+ 	},
+ };
+ 
+-module_rpmsg_driver(qcom_smd_qrtr_driver);
++static int __init qcom_smd_qrtr_init(void)
++{
++	int ret;
++
++	ret = bus_register(&qrtr_bus);
++	if (ret)
++		return ret;
++
++	ret = register_rpmsg_driver(&qcom_smd_qrtr_driver);
++	if (ret)
++		bus_unregister(&qrtr_bus);
++
++	return ret;
++}
++
++static void __exit qcom_smd_qrtr_exit(void)
++{
++	unregister_rpmsg_driver(&qcom_smd_qrtr_driver);
++	bus_unregister(&qrtr_bus);
++}
++
++subsys_initcall(qcom_smd_qrtr_init);
++module_exit(qcom_smd_qrtr_exit);
+ 
+ MODULE_ALIAS("rpmsg:IPCRTR");
+ MODULE_DESCRIPTION("Qualcomm IPC-Router SMD interface driver");
+diff --git a/scripts/mod/devicetable-offsets.c b/scripts/mod/devicetable-offsets.c
+index 92596bfa6..d73928a34 100644
+--- a/scripts/mod/devicetable-offsets.c
++++ b/scripts/mod/devicetable-offsets.c
+@@ -277,6 +277,10 @@ int main(void)
+ 	DEVID(ishtp_device_id);
+ 	DEVID_FIELD(ishtp_device_id, guid);
+ 
++	DEVID(qrtr_device_id);
++	DEVID_FIELD(qrtr_device_id, service);
++	DEVID_FIELD(qrtr_device_id, instance);
++
+ 	DEVID(cdx_device_id);
+ 	DEVID_FIELD(cdx_device_id, vendor);
+ 	DEVID_FIELD(cdx_device_id, device);
+diff --git a/scripts/mod/file2alias.c b/scripts/mod/file2alias.c
+index 61a831c18..e089162d6 100644
+--- a/scripts/mod/file2alias.c
++++ b/scripts/mod/file2alias.c
+@@ -1391,6 +1391,15 @@ static void do_ssam_entry(struct module *mod, void *symval)
+ 			    domain, category, alias);
+ }
+ 
++/* Looks like: qrtr:N:N */
++static void do_qrtr_entry(struct module *mod, void *symval)
++{
++	DEF_FIELD(symval, qrtr_device_id, service);
++	DEF_FIELD(symval, qrtr_device_id, instance);
++
++	module_alias_printf(mod, false, "qrtr:%x:%x", service, instance);
++}
++
+ /* Looks like: dfl:tNfN */
+ static void do_dfl_entry(struct module *mod, void *symval)
+ {
+@@ -1542,6 +1551,7 @@ static const struct devtable devtable[] = {
+ 	{"ssam", SIZE_ssam_device_id, do_ssam_entry},
+ 	{"dfl", SIZE_dfl_device_id, do_dfl_entry},
+ 	{"ishtp", SIZE_ishtp_device_id, do_ishtp_entry},
++	{"qrtr", SIZE_qrtr_device_id, do_qrtr_entry},
+ 	{"cdx", SIZE_cdx_device_id, do_cdx_entry},
+ 	{"vchiq", SIZE_vchiq_device_id, do_vchiq_entry},
+ 	{"coreboot", SIZE_coreboot_device_id, do_coreboot_entry},

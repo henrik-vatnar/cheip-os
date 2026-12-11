@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+&{/soc@0/i2c@c1b7000/proximity@29} {
+	compatible = "google,walleye-vl53l0";
+	vio-supply = <&vreg_lvs1a_1p8>;
+};

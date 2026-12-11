@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One operating point for the ID probe. 716 mV is the lower of the
+// installed walleye DT's two lowest-corner ceilings (716 and 724 mV).
+&walleye_vdd_gfx {
+	regulator-min-microvolt = <716000>;
+	regulator-max-microvolt = <716000>;
+};
+
+&gpu_opp_table {
+	/delete-node/ opp-710000097;
+	/delete-node/ opp-670000048;
+	/delete-node/ opp-596000097;
+	/delete-node/ opp-515000097;
+	/delete-node/ opp-414000000;
+	/delete-node/ opp-342000000;
+	opp-257000000 {
+		opp-microvolt = <716000>;
+	};
+};
+
+// Retain the upstream MSM8998 SMMUv2 compatibles. A5xx uses one translated
+// GPU address space; the optional Adreno split-table mode places mappings
+// in the upper half even though this driver does not create private VMs.
+&adreno_gpu {
+	status = "okay";
+	vdd-supply = <&walleye_vdd_gfx>;
+	zap-shader {
+		memory-region = <&ipa_gpu_mem>;
+		firmware-name = "qcom/walleye/a540_zap.mdt";
+	};
+};

@@ -1,0 +1,122 @@
+From a95eb008f9bc92a5c0465cfde007c252cf313d76 Mon Sep 17 00:00:00 2001
+From: Henrik Vatnar <1126010+henrik-vatnar@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 21:11:57 +0100
+Subject: [PATCH 06/10] nfc: nxp-nci: carry walleye controller and QUP bus
+ fixes
+
+Used during hardware trials on the MSM8998 QUP I2C bus; the physical port log records the NFC reader limitations. Both source files match the DWARF checksums in the saved build.
+---
+ drivers/i2c/busses/i2c-qup.c |  4 ++++
+ drivers/nfc/nxp-nci/core.c   | 24 ++++++++++++++++++++++++
+ drivers/nfc/nxp-nci/i2c.c    | 11 +++++++++++
+ 3 files changed, 39 insertions(+)
+
+diff --git a/drivers/i2c/busses/i2c-qup.c b/drivers/i2c/busses/i2c-qup.c
+index 731bce9f9..c1cce4291 100644
+--- a/drivers/i2c/busses/i2c-qup.c
++++ b/drivers/i2c/busses/i2c-qup.c
+@@ -1623,6 +1623,10 @@ static int qup_i2c_xfer_v2(struct i2c_adapter *adap,
+ 	if (ret == 0)
+ 		ret = num;
+ out:
++	if (ret < 0 && msgs[0].addr == 0x28)
++		dev_err_ratelimited(qup->dev,
++				    "NFC transfer: ret=%d bus=%#x qup=%#x\n",
++				    ret, qup->bus_err, qup->qup_err);
+ 	pm_runtime_put_autosuspend(qup->dev);
+ 
+ 	return ret;
+diff --git a/drivers/nfc/nxp-nci/core.c b/drivers/nfc/nxp-nci/core.c
+index 7e5b90e56..6b0625d79 100644
+--- a/drivers/nfc/nxp-nci/core.c
++++ b/drivers/nfc/nxp-nci/core.c
+@@ -13,12 +13,15 @@
+ #include <linux/delay.h>
+ #include <linux/module.h>
+ #include <linux/nfc.h>
++#include <linux/of.h>
+ 
+ #include <net/nfc/nci_core.h>
+ 
+ #include "nxp-nci.h"
+ 
+ #define NXP_NCI_HDR_LEN	4
++#define NCI_CON_DISCOVERY_PARAM	0x02
++#define NCI_POLLING_DH_ENABLE	BIT(0)
+ 
+ #define NXP_NCI_NFC_PROTOCOLS (NFC_PROTO_JEWEL_MASK | \
+ 			       NFC_PROTO_MIFARE_MASK | \
+@@ -123,10 +126,31 @@ static const struct nci_driver_ops nxp_nci_core_ops[] = {
+ 	},
+ };
+ 
++static int nxp_nci_post_setup(struct nci_dev *ndev)
++{
++	const u8 discovery = NCI_POLLING_DH_ENABLE;
++	int ret;
++
++	if (!(ndev->nci_ver & NCI_VER_2_MASK) ||
++	    !of_machine_is_compatible("google,walleye"))
++		return 0;
++
++	ret = nci_set_config(ndev, NCI_CON_DISCOVERY_PARAM,
++			     sizeof(discovery), &discovery);
++	if (!ret) {
++		/* Laboratory inventory: NCI 2 discovery has no action byte. */
++		int rc = nci_core_cmd(ndev, NCI_OP_NFCEE_DISCOVER_CMD, 0, NULL);
++
++		dev_info(&ndev->nfc_dev->dev, "NFCEE discovery result %d\n", rc);
++	}
++	return ret;
++}
++
+ static const struct nci_ops nxp_nci_ops = {
+ 	.open = nxp_nci_open,
+ 	.close = nxp_nci_close,
+ 	.send = nxp_nci_send,
++	.post_setup = nxp_nci_post_setup,
+ 	.fw_download = nxp_nci_fw_download,
+ 	.core_ops = nxp_nci_core_ops,
+ 	.n_core_ops = ARRAY_SIZE(nxp_nci_core_ops),
+diff --git a/drivers/nfc/nxp-nci/i2c.c b/drivers/nfc/nxp-nci/i2c.c
+index 9eec67c10..9edc67eb1 100644
+--- a/drivers/nfc/nxp-nci/i2c.c
++++ b/drivers/nfc/nxp-nci/i2c.c
+@@ -13,12 +13,14 @@
+  */
+ 
+ #include <linux/acpi.h>
++#include <linux/clk.h>
+ #include <linux/delay.h>
+ #include <linux/i2c.h>
+ #include <linux/interrupt.h>
+ #include <linux/irq.h>
+ #include <linux/module.h>
+ #include <linux/nfc.h>
++#include <linux/regulator/consumer.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/unaligned.h>
+ 
+@@ -276,6 +278,7 @@ static int nxp_nci_i2c_probe(struct i2c_client *client)
+ {
+ 	struct device *dev = &client->dev;
+ 	struct nxp_nci_i2c_phy *phy;
++	struct clk *ref;
+ 	unsigned long irqflags;
+ 	int r;
+ 
+@@ -291,6 +294,14 @@ static int nxp_nci_i2c_probe(struct i2c_client *client)
+ 	phy->i2c_dev = client;
+ 	i2c_set_clientdata(client, phy);
+ 
++	r = devm_regulator_get_enable_optional(dev, "pvdd");
++	if (r && r != -ENODEV)
++		return dev_err_probe(dev, r, "I/O supply\n");
++
++	ref = devm_clk_get_optional_enabled(dev, "ref");
++	if (IS_ERR(ref))
++		return dev_err_probe(dev, PTR_ERR(ref), "reference clock\n");
++
+ 	r = devm_acpi_dev_add_driver_gpios(dev, acpi_nxp_nci_gpios);
+ 	if (r)
+ 		dev_dbg(dev, "Unable to add GPIO mapping table\n");

@@ -1,0 +1,19 @@
+{
+  "methods": {
+    "manual": {
+      "name": {"en": "Test the boot image on an existing Cheip slot B"},
+      "summary": {"en": "For maintainers with the matching slot-B lab installation. No downloadable installer or generic Android-to-Cheip image is available."},
+      "requirements": {"en": [
+        "An unlocked Google Pixel 2 (walleye), not the Pixel 2 XL (taimen)",
+        "A tested LineageOS recovery path on slot A and the labeled Cheip root filesystem already present on system_b",
+        "A verified boot image built as described in the README and a computer with fastboot"
+      ]},
+      "steps": [
+        {"title": {"en": "Verify the target"}, "body": {"en": "Enter the bootloader with Power and Volume Down. `fastboot getvar product` must say `walleye` and `fastboot getvar current-slot` must say `b`. Stop if either differs."}},
+        {"title": {"en": "Start one temporary boot"}, "body": {"en": "`fastboot boot boot.img` loads the image in RAM. On a normal start the ramdisk mounts the existing system_b read-write. It does not install an OS. Check USB, SSH, the running kernel and the GPU shell."}},
+        {"title": {"en": "Return to the installed boot image"}, "body": {"en": "Shut Cheip down cleanly and reboot. Verify it returns to the usual system on slot B. No flashing, repartitioning or userdata wipe is needed for this test."}}
+      ],
+      "revert": {"en": "A normal reboot uses the installed boot image again. If B cannot start, enter fastboot, select the known-good LineageOS slot with `fastboot set_active a`, then `fastboot reboot`. Do not write either slot's firmware or userdata."}
+    }
+  }
+}

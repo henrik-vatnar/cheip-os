@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+&blsp1_i2c6 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	haptics@5a {
+		compatible = "ti,drv2624";
+		reg = <0x5a>;
+		reset-gpios = <&tlmm 95 1>;
+		/* Actuator settings from the walleye vendor device tree. */
+		ti,actuator = <1>;
+		ti,smart-loop = <0>;
+		ti,rated-voltage = <0x4d>;
+		ti,odclamp-voltage = <0xa5>;
+		ti,lra-frequency = <155>;
+		ti,ol-lra-frequency = <155>;
+		ti,lra-wave-shape = <0>;
+	};
+};
+
+&{/remoteproc/glink-edge/rpm-requests/regulators-0} {
+	vdd_l13_l19_l21-supply = <&vreg_bob>;
+
+	laser_l19: l19 {
+		regulator-min-microvolt = <3008000>;
+		regulator-max-microvolt = <3008000>;
+	};
+};
+
+&blsp2_i2c3 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	proximity@29 {
+		compatible = "st,vl53l0x";
+		reg = <0x29>;
+		vdd-supply = <&laser_l19>;
+		reset-gpios = <&tlmm 39 1>;
+		/* Poll the ready bit; GPIO62's pull-up is on a camera rail. */
+	};
+};
+
+&venus {
+	status = "okay";
+	firmware-name = "qcom/walleye/venus.mdt";
+};
+
+&remoteproc_slpi {
+	status = "okay";
+	firmware-name = "qcom/walleye/slpi_v2.mdt";
+};

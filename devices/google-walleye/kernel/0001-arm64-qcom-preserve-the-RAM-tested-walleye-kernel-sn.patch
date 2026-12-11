@@ -1,0 +1,2974 @@
+From 6806b5e3310b7085c89ea9fe3ac61b69a670038c Mon Sep 17 00:00:00 2001
+From: Henrik Vatnar <1126010+henrik-vatnar@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 14:27:53 +0100
+Subject: [PATCH 01/10] arm64: qcom: preserve the RAM-tested walleye kernel
+ snapshot
+
+Based on v7.4-rc5. Includes board, panel, watchdog, UFS, and gauge work from linux-phone-oco/linux (e7bdf2404478, 1beffe6e1dd8, 0649404114c8), the laboratory read-only UFS guard, and MSM GPU/SMMU changes. Tree d71f2f8c6feecf3ab9317a6a60905ce0400b5a61 was exercised on walleye; the tested bootloader DT composition and configuration are maintained separately in the device profile.
+---
+ .../devicetree/bindings/arm/qcom.yaml         |   1 +
+ .../display/msm/qcom,msm8998-mdss.yaml        |  16 +
+ .../display/panel/samsung,s6e3fa5.yaml        |  69 ++
+ .../power/supply/qcom,pmi8998-fg.yaml         |  77 ++
+ .../bindings/watchdog/qcom,pm8916-wdt.yaml    |  10 +-
+ MAINTAINERS                                   |   7 +
+ arch/arm64/boot/dts/qcom/Makefile             |   1 +
+ .../boot/dts/qcom/msm8998-google-walleye.dts  | 495 +++++++++++++
+ arch/arm64/boot/dts/qcom/msm8998.dtsi         |   1 +
+ arch/arm64/boot/dts/qcom/pm6150.dtsi          |   6 +
+ arch/arm64/boot/dts/qcom/pm8998.dtsi          |   6 +
+ arch/arm64/boot/dts/qcom/pmi8998.dtsi         |  11 +
+ arch/arm64/configs/defconfig                  |   7 +-
+ drivers/clk/qcom/gpucc-msm8998.c              |   1 +
+ drivers/gpu/drm/msm/msm_drv.c                 |   1 +
+ drivers/gpu/drm/msm/msm_gem.c                 |   9 +
+ drivers/gpu/drm/msm/msm_gem_vma.c             |   2 +
+ drivers/gpu/drm/msm/msm_gpu_trace.h           |  24 +
+ drivers/gpu/drm/msm/msm_iommu.c               |   7 +-
+ drivers/gpu/drm/panel/Kconfig                 |  15 +
+ drivers/gpu/drm/panel/Makefile                |   1 +
+ drivers/gpu/drm/panel/panel-samsung-s6e3fa5.c | 265 +++++++
+ drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c    |   1 +
+ drivers/iommu/arm/arm-smmu/arm-smmu.c         |   8 +
+ drivers/phy/qualcomm/phy-qcom-qmp-ufs.c       | 244 ++++++-
+ drivers/pinctrl/qcom/pinctrl-msm8998.c        |   2 +-
+ drivers/power/supply/Kconfig                  |   8 +
+ drivers/power/supply/Makefile                 |   1 +
+ drivers/power/supply/pmi8998_fg.c             | 687 ++++++++++++++++++
+ drivers/ufs/core/ufshcd.c                     |  66 ++
+ drivers/ufs/host/ufs-qcom.c                   |  51 +-
+ drivers/watchdog/pm8916_wdt.c                 | 155 +++-
+ include/linux/phy/phy-ufs.h                   |  27 +
+ include/linux/phy/phy.h                       |   4 +
+ include/ufs/ufs_quirks.h                      |   7 +
+ 35 files changed, 2268 insertions(+), 25 deletions(-)
+ create mode 100644 Documentation/devicetree/bindings/display/panel/samsung,s6e3fa5.yaml
+ create mode 100644 Documentation/devicetree/bindings/power/supply/qcom,pmi8998-fg.yaml
+ create mode 100644 arch/arm64/boot/dts/qcom/msm8998-google-walleye.dts
+ create mode 100644 drivers/gpu/drm/panel/panel-samsung-s6e3fa5.c
+ create mode 100644 drivers/power/supply/pmi8998_fg.c
+ create mode 100644 include/linux/phy/phy-ufs.h
+
+diff --git a/Documentation/devicetree/bindings/arm/qcom.yaml b/Documentation/devicetree/bindings/arm/qcom.yaml
+index 121ca557c..fa6992172 100644
+--- a/Documentation/devicetree/bindings/arm/qcom.yaml
++++ b/Documentation/devicetree/bindings/arm/qcom.yaml
+@@ -419,6 +419,7 @@ properties:
+           - enum:
+               - asus,novago-tp370ql
+               - fxtec,pro1
++              - google,walleye
+               - hp,envy-x2
+               - lenovo,miix-630
+               - oneplus,cheeseburger
+diff --git a/Documentation/devicetree/bindings/display/msm/qcom,msm8998-mdss.yaml b/Documentation/devicetree/bindings/display/msm/qcom,msm8998-mdss.yaml
+index 2d9edab5a..cb2b76a91 100644
+--- a/Documentation/devicetree/bindings/display/msm/qcom,msm8998-mdss.yaml
++++ b/Documentation/devicetree/bindings/display/msm/qcom,msm8998-mdss.yaml
+@@ -54,6 +54,22 @@ patternProperties:
+           - const: qcom,msm8998-dsi-ctrl
+           - const: qcom,mdss-dsi-ctrl
+ 
++  "^hdmi-phy@[0-9a-f]+$":
++    type: object
++    additionalProperties: true
++
++    properties:
++      compatible:
++        const: qcom,hdmi-phy-8998
++
++  "^hdmi-tx@[0-9a-f]+$":
++    type: object
++    additionalProperties: true
++
++    properties:
++      compatible:
++        const: qcom,hdmi-tx-8998
++
+   "^phy@[0-9a-f]+$":
+     type: object
+     additionalProperties: true
+diff --git a/Documentation/devicetree/bindings/display/panel/samsung,s6e3fa5.yaml b/Documentation/devicetree/bindings/display/panel/samsung,s6e3fa5.yaml
+new file mode 100644
+index 000000000..a53eae073
+--- /dev/null
++++ b/Documentation/devicetree/bindings/display/panel/samsung,s6e3fa5.yaml
+@@ -0,0 +1,69 @@
++# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/display/panel/samsung,s6e3fa5.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: Samsung S6E3FA5 AMOLED DSI panel
++
++maintainers:
++  - grenudi <idunerg@gmail.com>
++
++description:
++  The S6E3FA5 is a 1080x1920 command mode AMOLED panel on four DSI lanes,
++  as found in the Google Pixel 2 and the OnePlus 5.
++
++allOf:
++  - $ref: panel-common.yaml#
++
++properties:
++  compatible:
++    const: samsung,s6e3fa5
++
++  reg:
++    maxItems: 1
++
++  vddio-supply:
++    description: I/O regulator, 1.8 V
++
++  vci-supply:
++    description: Analog regulator, 3.0 V
++
++required:
++  - compatible
++  - reg
++  - reset-gpios
++  - vddio-supply
++  - vci-supply
++
++unevaluatedProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/gpio/gpio.h>
++
++    dsi {
++        #address-cells = <1>;
++        #size-cells = <0>;
++
++        panel@0 {
++            compatible = "samsung,s6e3fa5";
++            reg = <0>;
++
++            vddio-supply = <&vreg_l14a_1p8>;
++            vci-supply = <&vreg_l22a_3p0>;
++
++            reset-gpios = <&tlmm 94 GPIO_ACTIVE_LOW>;
++
++            pinctrl-0 = <&panel_active_state &panel_te_state>;
++            pinctrl-names = "default";
++
++            port {
++                panel_in: endpoint {
++                    remote-endpoint = <&mdss_dsi0_out>;
++                };
++            };
++        };
++    };
++
++...
+diff --git a/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-fg.yaml b/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-fg.yaml
+new file mode 100644
+index 000000000..9acc1a7f0
+--- /dev/null
++++ b/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-fg.yaml
+@@ -0,0 +1,77 @@
++# SPDX-License-Identifier: (GPL-2.0-only or BSD-3-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/power/supply/qcom,pmi8998-fg.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: Qualcomm PMI8998 PMIC Fuel Gauge
++
++maintainers:
++  - Casey Connolly <casey@connolly.tech>
++  - Joel Selvaraj <foss@joelselvaraj.com>
++  - Yassine Oudjana <y.oudjana@protonmail.com>
++
++allOf:
++  - $ref: /schemas/power/supply/power-supply.yaml#
++
++properties:
++  compatible:
++    const: qcom,pmi8998-fg
++
++  reg:
++    maxItems: 1
++
++  monitored-battery:
++    description: |
++       phandle of battery characteristics node.
++       The fuel gauge uses the following battery properties:
++       - charge-full-design-microamp-hours
++       - voltage-min-design-microvolt
++       - voltage-max-design-microvolt
++       See Documentation/devicetree/bindings/power/supply/battery.yaml
++
++  interrupts:
++    items:
++      - description: State of charge change interrupt
++
++  interrupt-names:
++    items:
++      - const: soc-delta
++
++  power-supplies: true
++
++required:
++  - compatible
++  - reg
++  - monitored-battery
++  - interrupts
++  - interrupt-names
++
++additionalProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/interrupt-controller/irq.h>
++
++    battery: battery {
++      compatible = "simple-battery";
++
++      charge-full-design-microamp-hours = <4070000>;
++      voltage-min-design-microvolt = <3400000>;
++      voltage-max-design-microvolt = <4400000>;
++    };
++
++    pmic {
++      #address-cells = <1>;
++      #size-cells = <0>;
++
++      fuel-gauge@4000 {
++        compatible = "qcom,pmi8998-fg";
++        reg = <0x4000>;
++
++        interrupts = <0x2 0x40 0x4 IRQ_TYPE_EDGE_RISING>;
++        interrupt-names = "soc-delta";
++
++        monitored-battery = <&battery>;
++      };
++    };
+diff --git a/Documentation/devicetree/bindings/watchdog/qcom,pm8916-wdt.yaml b/Documentation/devicetree/bindings/watchdog/qcom,pm8916-wdt.yaml
+index a519422c3..004992cb1 100644
+--- a/Documentation/devicetree/bindings/watchdog/qcom,pm8916-wdt.yaml
++++ b/Documentation/devicetree/bindings/watchdog/qcom,pm8916-wdt.yaml
+@@ -14,10 +14,18 @@ allOf:
+ 
+ properties:
+   compatible:
+-    const: qcom,pm8916-wdt
++    enum:
++      - qcom,pm8916-wdt
++      - qcom,pm8998-wdt
+ 
+   interrupts:
+     maxItems: 1
++    description: Bark (pre-timeout) interrupt of the watchdog.
++
++  wakeup-source:
++    description:
++      The bark may wake the system, which lets the watchdog keep counting
++      through system suspend when wakeup is enabled for it.
+ 
+ required:
+   - compatible
+diff --git a/MAINTAINERS b/MAINTAINERS
+index 84cb98ef4..3d20e9e5e 100644
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -8684,6 +8684,13 @@ S:	Maintained
+ F:	Documentation/devicetree/bindings/display/panel/samsung,s6d7aa0.yaml
+ F:	drivers/gpu/drm/panel/panel-samsung-s6d7aa0.c
+ 
++DRM DRIVER FOR SAMSUNG S6E3FA5 PANEL
++M:	grenudi <idunerg@gmail.com>
++L:	dri-devel@lists.freedesktop.org
++S:	Maintained
++F:	Documentation/devicetree/bindings/display/panel/samsung,s6e3fa5.yaml
++F:	drivers/gpu/drm/panel/panel-samsung-s6e3fa5.c
++
+ DRM DRIVER FOR SAMSUNG S6E3FC2X01 DDIC
+ M:	David Heidelberg <david@ixit.cz>
+ S:	Maintained
+diff --git a/arch/arm64/boot/dts/qcom/Makefile b/arch/arm64/boot/dts/qcom/Makefile
+index 88230c4e0..92f49a63f 100644
+--- a/arch/arm64/boot/dts/qcom/Makefile
++++ b/arch/arm64/boot/dts/qcom/Makefile
+@@ -164,6 +164,7 @@ dtb-$(CONFIG_ARCH_QCOM)	+= msm8996pro-xiaomi-natrium.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= msm8996pro-xiaomi-scorpio.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-asus-novago-tp370ql.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-fxtec-pro1.dtb
++dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-google-walleye.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-hp-envy-x2.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-lenovo-miix-630.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-mtp.dtb
+diff --git a/arch/arm64/boot/dts/qcom/msm8998-google-walleye.dts b/arch/arm64/boot/dts/qcom/msm8998-google-walleye.dts
+new file mode 100644
+index 000000000..c23a04998
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/msm8998-google-walleye.dts
+@@ -0,0 +1,495 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Google Pixel 2 (walleye) device tree
++ *
++ * The SoC, its reserved memory (the phone's running layout), the RPM regulators, the USB controller as a
++ * high-speed peripheral, ramoops, the debug UART, the charger and its battery. Storage (UFS), display, GPU, Wi-Fi
++ * and the remote processors are described by the series that bring each of them up.
++ *
++ * No /chosen/bootargs and no stdout-path: the bootloader appends the boot image's command line to the device
++ * tree, and a bootargs already there would hide it.
++ *
++ * Derived, with their licences and authors kept, from the GPL wahoo board files of
++ *   Copyright (c) 2020 Caleb Connolly <caleb@connolly.tech>   (kcxt/linux-wahoo, wahoo/5.17)
++ * and, for the regulator and USB nodes, from mainline's OnePlus 5(T) common file
++ *   Copyright (c) 2021, Jami Kettunen <jamipkettunen@gmail.com>
++ *   Copyright (c) 2016, The Linux Foundation. All rights reserved.
++ * The regulator limits and the modem carve-out are the values of that GPL wahoo file; the mba, video,
++ * sensor-hub and ipa/gpu carve-outs are the phone's running ones.
++ */
++
++/dts-v1/;
++
++#include "msm8998.dtsi"
++#include "pm8998.dtsi"
++#include "pmi8998.dtsi"
++/delete-node/ &mpss_mem;
++/delete-node/ &venus_mem;
++/delete-node/ &mba_mem;
++/delete-node/ &slpi_mem;
++
++/*
++ * The phone's running layout: the SLPI image needs one
++ * 15 MiB block, which the phone's own dtbo and running fdt put at 0x94c00000; that range swallows mainline's four ipa/gpu/wlan nodes, which go (the wifi node,
++ * disabled here, names wlan_msa_mem, so it drops that property: dtc refuses a reference to a deleted node), and the phone's 0x95b00000/1 MiB ipa/gpu block takes their place.
++ */
++&wifi {
++	/delete-property/ memory-region;
++};
++
++/delete-node/ &ipa_fw_mem;
++/delete-node/ &ipa_gsi_mem;
++/delete-node/ &gpu_mem;
++/delete-node/ &wlan_msa_mem;
++
++/ {
++	model = "Google Pixel 2";
++	compatible = "google,walleye", "qcom,msm8998";
++
++	/* Required for the bootloader to select this device tree: 8998 v2.1 (taimen has the same) */
++	qcom,msm-id = <0x124 0x20001>;
++
++	reserved-memory {
++		/* The phone's running layout of the modem, video, MBA and sensor-hub regions (only the sensor hub is used here) */
++		mpss_mem: memory@8cc00000 {
++			reg = <0x0 0x8cc00000 0x0 0x7800000>;
++			no-map;
++		};
++
++		venus_mem: memory@94700000 {
++			reg = <0x0 0x94700000 0x0 0x500000>;
++			no-map;
++		};
++
++		mba_mem: memory@94500000 {
++			reg = <0x0 0x94500000 0x0 0x200000>;
++			no-map;
++		};
++
++		slpi_mem: memory@94c00000 {
++			reg = <0x0 0x94c00000 0x0 0xf00000>;
++			no-map;
++		};
++
++		/* The phone's running layout's ipa/gpu block (0x95b00000, 1 MiB: the running fdt and the dtbo's pil_ipa_gpu_mem) */
++		ipa_gpu_mem: memory@95b00000 {
++			reg = <0x0 0x95b00000 0x0 0x100000>;
++			no-map;
++		};
++
++		/* The phone's own ramoops region (stock: 0xa1100000, 2 MiB, record 0x80000, console 0x20000, no pmsg): the stock system reads our kernel's log back after a warm reset */
++		ramoops@a1100000 {
++			compatible = "ramoops";
++			reg = <0x0 0xa1100000 0x0 0x200000>;
++			record-size = <0x80000>;
++			console-size = <0x20000>;
++		};
++	};
++
++	vph_pwr: vph-pwr-regulator {
++		compatible = "regulator-fixed";
++		regulator-name = "vph_pwr";
++		regulator-always-on;
++		regulator-boot-on;
++	};
++};
++
++/*
++ * The apps-processor (SoC) watchdog: msm8998.dtsi has none. Address and bark interrupt (SPI 3) are the downstream
++ * MSM8998 values (wdog 0x17817000), NOT measured on this phone yet. The mainline-light init opens /dev/watchdog and
++ * never pets it, so the SoC resets the phone by itself (the try's way back without hands).
++ */
++&soc {
++	watchdog@17817000 {
++		compatible = "qcom,kpss-wdt";
++		reg = <0x17817000 0x1000>;
++		clocks = <&sleep_clk>;
++		interrupts = <GIC_SPI 3 IRQ_TYPE_EDGE_RISING>;
++	};
++};
++
++/* The debug UART (the Pixel debug cable): earlycon=msm_serial_dm,0xc1b0000 */
++&blsp2_uart1 {
++	status = "okay";
++};
++
++&qusb2phy {
++	status = "okay";
++
++	vdd-supply = <&vreg_l1a_0p875>;
++	vdda-pll-supply = <&vreg_l12a_1p8>;
++	vdda-phy-dpdm-supply = <&vreg_l24a_3p075>;
++};
++
++/* The rails the USB 2.0 PHY stands on, and the rails those hang from */
++&rpm_requests {
++	regulators-0 {
++		compatible = "qcom,rpm-pm8998-regulators";
++
++		vdd_s3-supply = <&vph_pwr>;
++		vdd_s4-supply = <&vph_pwr>;
++		vdd_s5-supply = <&vph_pwr>;
++		vdd_s7-supply = <&vph_pwr>;
++		vdd_l1_l27-supply = <&vreg_s7a_1p025>;
++		vdd_l2_l8_l17-supply = <&vreg_s3a_1p35>;
++		vdd_l6-supply = <&vreg_s5a_2p04>;
++		vdd_l7_l12_l14_l15-supply = <&vreg_s5a_2p04>;
++		vdd_l20_l24-supply = <&vreg_bob>;
++		vdd_l18_l22-supply = <&vreg_bob>;
++		vdd_l26-supply = <&vreg_s3a_1p35>;
++		vdd_l16_l28-supply = <&vreg_bob>;
++		vdd_lvs1_lvs2-supply = <&vreg_s4a_1p8>;
++
++		vreg_s3a_1p35: s3 {
++			regulator-min-microvolt = <1352000>;
++			regulator-max-microvolt = <1352000>;
++		};
++
++		vreg_s4a_1p8: s4 {
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++			regulator-allow-set-load;
++		};
++
++		vreg_s5a_2p04: s5 {
++			regulator-min-microvolt = <1904000>;
++			regulator-max-microvolt = <2040000>;
++		};
++
++		vreg_s7a_1p025: s7 {
++			regulator-min-microvolt = <900000>;
++			regulator-max-microvolt = <1028000>;
++		};
++
++		vreg_l1a_0p875: l1 {
++			regulator-min-microvolt = <880000>;
++			regulator-max-microvolt = <880000>;
++		};
++
++		/* msm8998.dtsi names these rails for the display PHY and the sensor hub (both off here); l2 also feeds the UFS phy PLL */
++		vreg_l2a_1p2: l2 {
++			regulator-min-microvolt = <1200000>;
++			regulator-max-microvolt = <1200000>;
++		};
++
++		vreg_lvs2a_1p8: lvs2 {
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++		};
++
++		vreg_l12a_1p8: l12 {
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++		};
++
++		vreg_l14a_1p8: l14 {
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++		};
++
++		vreg_l22a_3p0: l22 {
++			regulator-min-microvolt = <3000000>;
++			regulator-max-microvolt = <3000000>;
++		};
++
++		/* UFS rails: VCC from l20, VCCQ and the host adapter from l26, as the OnePlus 5 and the wahoo GPL tree */
++		vreg_l20a_2p95: l20 {
++			regulator-min-microvolt = <2960000>;
++			regulator-max-microvolt = <2960000>;
++			regulator-allow-set-load;
++		};
++
++		vreg_l26a_1p2: l26 {
++			regulator-min-microvolt = <1200000>;
++			regulator-max-microvolt = <1200000>;
++			regulator-allow-set-load;
++		};
++
++		vreg_l24a_3p075: l24 {
++			regulator-min-microvolt = <3088000>;
++			regulator-max-microvolt = <3088000>;
++		};
++
++		/* The touch panel's rails: l6 its I/O, l28 its supply (the OnePlus 5's values) */
++		vreg_l6a_1p8: l6 {
++			regulator-min-microvolt = <1808000>;
++			regulator-max-microvolt = <1808000>;
++		};
++
++		vreg_l28a_3p0: l28 {
++			regulator-min-microvolt = <3008000>;
++			regulator-max-microvolt = <3008000>;
++		};
++	};
++
++	regulators-1 {
++		compatible = "qcom,rpm-pmi8998-regulators";
++
++		vdd_bob-supply = <&vph_pwr>;
++
++		vreg_bob: bob {
++			regulator-min-microvolt = <3312000>;
++			regulator-max-microvolt = <3600000>;
++		};
++	};
++};
++
++/*
++ * The type-C port is USB 3 capable, but the SuperSpeed PHY is dropped: Google's wahoo boards (kcxt,
++ * porthole) only got the gadget up at USB 2.0 speed.
++ */
++&usb3 {
++	status = "okay";
++
++	/* Operate "GCC_USB30_MASTER_CLK" in HS mode (>= 60 MHz) */
++	assigned-clock-rates = <19200000>, <60000000>;
++
++	/* Disable the USB3 pipe_clk requirement */
++	qcom,select-utmi-as-pipe-clk;
++};
++
++&usb3_dwc3 {
++	/* Drop the USB 3 PHY */
++	phys = <&qusb2phy>;
++	phy-names = "usb2-phy";
++
++	maximum-speed = "high-speed";
++
++	/* Peripheral until the type-C port is hooked up */
++	dr_mode = "peripheral";
++};
++
++&tlmm {
++	/*
++	 * GPIOs 0-3 and 81-84 are expected to belong to the secure world (TrustZone); touching them from
++	 * the non-secure side is expected to reset the phone (the mechanism is inferred, not measured here).
++	 * Source: the alive taimen dtb and porthole's walleye dtb carry exactly this property; the vendor
++	 * kernel's running fdt has none (its driver never touches those pins).
++	 */
++	gpio-reserved-ranges = <0 4>, <81 4>;
++
++	panel_active_state: panel-active-state {
++		pins = "gpio94";
++		function = "gpio";
++		drive-strength = <8>;
++		bias-disable;
++	};
++
++	panel_te_state: panel-te-state {
++		pins = "gpio10";
++		function = "mdp_vsync_a";
++		drive-strength = <2>;
++		bias-pull-down;
++	};
++};
++
++&mmss_smmu {
++	status = "okay";
++};
++
++&mdss {
++	status = "okay";
++};
++
++&mdss_mdp {
++	status = "okay";
++};
++
++&mdss_dsi0 {
++	vdd-supply = <&vreg_l1a_0p875>;
++	vdda-supply = <&vreg_l2a_1p2>;
++
++	status = "okay";
++
++	panel@0 {
++		compatible = "samsung,s6e3fa5";
++		reg = <0>;
++
++		vddio-supply = <&vreg_l14a_1p8>;
++		vci-supply = <&vreg_l22a_3p0>;
++
++		reset-gpios = <&tlmm 94 GPIO_ACTIVE_LOW>;
++
++		pinctrl-0 = <&panel_active_state &panel_te_state>;
++		pinctrl-names = "default";
++
++		port {
++			panel_in: endpoint {
++				remote-endpoint = <&mdss_dsi0_out>;
++			};
++		};
++	};
++};
++
++&mdss_dsi0_out {
++	data-lanes = <0 1 2 3>;
++	remote-endpoint = <&panel_in>;
++};
++
++&mdss_dsi0_phy {
++	vdds-supply = <&vreg_l1a_0p875>;
++
++	status = "okay";
++};
++
++/*
++ * The charger: pmi8998's SMB2 charger (qcom_smbx), its USB-input current and voltage read by
++ * the PMIC's own round-robin ADC (pmi8998.dtsi has both nodes; the charger is disabled there). The driver sets the float
++ * voltage from voltage-max-design and refuses to probe without a monitored battery. Cell facts are the vendor GPL tree's
++ * (kerneltoast/android_kernel_google_wahoo): 2700 mAh, 4.4 V max, 3.4 V cutoff, 50 mA termination. The charge level
++ * level comes from the fuel gauge below.
++ */
++&pmi8998_charger {
++	monitored-battery = <&battery>;
++	status = "okay";
++};
++
++/ {
++	battery: battery {
++		compatible = "simple-battery";
++		voltage-min-design-microvolt = <3400000>;
++		voltage-max-design-microvolt = <4400000>;
++		charge-full-design-microamp-hours = <2700000>;
++		charge-term-current-microamp = <50000>;
++	};
++};
++
++/*
++ * The GPU's smmu stays off until GPU work: its power domain is
++ * gpucc's GPU_GX_GDSC, which cannot switch on without a GFX rail nothing in this dts powers (which rail: not known yet). Left on, it
++ * logs six "gpu_gx status stuck" WARNs, defers for ever and holds gcc's and gpucc's sync_state.
++ */
++&adreno_smmu {
++	status = "disabled";
++};
++
++/*
++ * The charger's boost supply: the TI TPS61099 boost converter is switched by one PMIC pin, pm8998 gpio 5 (active high),
++ * and makes the rail "tps61099-vbus" (read from the phone's running fdt). It has no mainline driver, so it is modelled as
++ * what it is for the kernel: a fixed regulator on that pin, off until something asks for it.
++ */
++/ {
++	tps61099_vbus_regulator: regulator-tps61099-vbus {
++		compatible = "regulator-fixed";
++		regulator-name = "tps61099-vbus";
++		gpios = <&pm8998_gpios 5 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++	};
++};
++
++/*
++ * The touch panel: a Synaptics RMI4 controller on blsp1_i2c5 at 0x20, its interrupt on GPIO 125 and its reset on
++ * GPIO 89, as the OnePlus 5 (same SoC, same mainline rmi_i2c driver) and the wahoo GPL tree have them. The I/O
++ * rail is l6 and the supply l28; the phone's own dtbo adds a pmi8998 power GPIO (GPIO 2, active high), which is
++ * modelled as a fixed regulator the node takes as vdd. The panel's size is not described: the driver reads the
++ * sensor's own.
++ */
++&tlmm {
++	ts_int_active: ts-int-active-state {
++		pins = "gpio125";
++		function = "gpio";
++		drive-strength = <8>;
++		bias-pull-up;
++	};
++
++	ts_reset_active: ts-reset-active-state {
++		pins = "gpio89";
++		function = "gpio";
++		drive-strength = <8>;
++		bias-pull-up;
++	};
++};
++
++/ {
++	touch_power_regulator: regulator-touch-power {
++		compatible = "regulator-fixed";
++		regulator-name = "touch-power";
++		gpios = <&pmi8998_gpios 2 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		vin-supply = <&vreg_l28a_3p0>;
++		startup-delay-us = <20000>;
++	};
++};
++
++&blsp1_i2c5 {
++	status = "okay";
++
++	touchscreen@20 {
++		compatible = "syna,rmi4-i2c";
++		reg = <0x20>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		interrupt-parent = <&tlmm>;
++		interrupts = <125 IRQ_TYPE_EDGE_FALLING>;
++
++		pinctrl-names = "default";
++		pinctrl-0 = <&ts_int_active &ts_reset_active>;
++
++		vdd-supply = <&touch_power_regulator>;
++		vio-supply = <&vreg_l6a_1p8>;
++
++		syna,reset-delay-ms = <20>;
++		syna,startup-delay-ms = <20>;
++
++		rmi4-f01@1 {
++			reg = <0x01>;
++			syna,nosleep-mode = <1>;
++		};
++
++		rmi4_f12: rmi4-f12@12 {
++			reg = <0x12>;
++			syna,rezero-wait-ms = <20>;
++			syna,sensor-type = <1>;
++		};
++	};
++};
++
++/*
++ * The UFS storage is off: the series that matches the phone's card to the Android kernel's setup turns it on. The nodes
++ * keep the OnePlus 5's rails (same SoC, same RPM regulators: l20 2.96 V vcc, l26 1.2 V vccq and hba, s4 1.8 V vccq2;
++ * phy l1 and l2). Sony's yoshino keeps UFS off the same way (msm8998-sony-xperia-yoshino.dtsi).
++ */
++&ufshc {
++	status = "disabled";
++
++	vcc-supply = <&vreg_l20a_2p95>;
++	vccq-supply = <&vreg_l26a_1p2>;
++	vccq2-supply = <&vreg_s4a_1p8>;
++	vdd-hba-supply = <&vreg_l26a_1p2>;
++	vcc-max-microamp = <750000>;
++	vccq-max-microamp = <560000>;
++	vccq2-max-microamp = <750000>;
++};
++
++/*
++ * The UFS storage on, the board's half of that series, kept as one block: the host is enabled here over its node
++ * above and the PHY in its own node below (nothing after this block sets either back). The card's RST_n is pulsed
++ * through the reset line, as Android pulses it before it enables the host (low then high, 10-15 us each).
++ */
++&ufshc {
++	status = "okay";
++	reset-gpios = <&tlmm 153 GPIO_ACTIVE_LOW>;
++};
++
++/*
++ * UFS_RESET (pad 153) is a gpio line with the UFS series' pinctrl commit (ngpios 154); pads 150-152 (sdc2) become
++ * gpio lines with it and are reserved with the board's own, as Android does not use them.
++ */
++&tlmm {
++	gpio-ranges = <&tlmm 0 0 154>;
++	gpio-reserved-ranges = <0 4>, <81 4>, <150 3>;
++};
++
++/* The vendor kernel keeps l26 on: it is the UFS host adapter's vddp-ref-clk supply, 100 uA. */
++&vreg_l26a_1p2 {
++	regulator-always-on;
++};
++
++&ufsphy {
++	status = "okay";
++
++	vdda-phy-supply = <&vreg_l1a_0p875>;
++	vdda-pll-supply = <&vreg_l2a_1p2>;
++};
++
+diff --git a/arch/arm64/boot/dts/qcom/msm8998.dtsi b/arch/arm64/boot/dts/qcom/msm8998.dtsi
+index bd8b69e32..eb0e76db4 100644
+--- a/arch/arm64/boot/dts/qcom/msm8998.dtsi
++++ b/arch/arm64/boot/dts/qcom/msm8998.dtsi
+@@ -2835,6 +2835,7 @@ mdss: display-subsystem@c900000 {
+ 
+ 			power-domains = <&mmcc MDSS_GDSC>;
+ 			iommus = <&mmss_smmu 0>;
++			resets = <&mmcc MDSS_BCR>;
+ 
+ 			#address-cells = <1>;
+ 			#size-cells = <1>;
+diff --git a/arch/arm64/boot/dts/qcom/pm6150.dtsi b/arch/arm64/boot/dts/qcom/pm6150.dtsi
+index 59524609f..5d883a76e 100644
+--- a/arch/arm64/boot/dts/qcom/pm6150.dtsi
++++ b/arch/arm64/boot/dts/qcom/pm6150.dtsi
+@@ -61,6 +61,12 @@ pm6150_resin: resin {
+ 				bias-pull-up;
+ 				status = "disabled";
+ 			};
++
++			pm6150_wdt: watchdog {
++				compatible = "qcom,pm8998-wdt";
++				interrupts = <0x0 0x8 6 IRQ_TYPE_EDGE_RISING>;
++				status = "disabled";
++			};
+ 		};
+ 
+ 		pm6150_vbus: usb-vbus-regulator@1100 {
+diff --git a/arch/arm64/boot/dts/qcom/pm8998.dtsi b/arch/arm64/boot/dts/qcom/pm8998.dtsi
+index 3ecb33059..8b8730347 100644
+--- a/arch/arm64/boot/dts/qcom/pm8998.dtsi
++++ b/arch/arm64/boot/dts/qcom/pm8998.dtsi
+@@ -59,6 +59,12 @@ pm8998_resin: resin {
+ 				bias-pull-up;
+ 				status = "disabled";
+ 			};
++
++			pm8998_wdt: watchdog {
++				compatible = "qcom,pm8998-wdt";
++				interrupts = <0x0 0x8 6 IRQ_TYPE_EDGE_RISING>;
++				status = "disabled";
++			};
+ 		};
+ 
+ 		pm8998_temp: temp-alarm@2400 {
+diff --git a/arch/arm64/boot/dts/qcom/pmi8998.dtsi b/arch/arm64/boot/dts/qcom/pmi8998.dtsi
+index cd3f0790f..ab3bc6650 100644
+--- a/arch/arm64/boot/dts/qcom/pmi8998.dtsi
++++ b/arch/arm64/boot/dts/qcom/pmi8998.dtsi
+@@ -44,6 +44,17 @@ pmi8998_rradc: adc@4500 {
+ 			reg = <0x4500>;
+ 			#io-channel-cells = <1>;
+ 		};
++
++		pmi8998_fg: fuel-gauge@4000 {
++			compatible = "qcom,pmi8998-fg";
++			reg = <0x4000>;
++
++			interrupts = <0x2 0x40 0x3 IRQ_TYPE_EDGE_RISING>;
++			interrupt-names = "soc-delta";
++
++			status = "disabled";
++		};
++
+ 	};
+ 
+ 	pmi8998_lsid1: pmic@3 {
+diff --git a/arch/arm64/configs/defconfig b/arch/arm64/configs/defconfig
+index 7b4985b29..e66256420 100644
+--- a/arch/arm64/configs/defconfig
++++ b/arch/arm64/configs/defconfig
+@@ -91,6 +91,7 @@ CONFIG_XEN=y
+ CONFIG_COMPAT=y
+ CONFIG_RANDOMIZE_BASE=y
+ CONFIG_HIBERNATION=y
++CONFIG_PM_WAKELOCKS=y
+ CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
+ CONFIG_ENERGY_MODEL=y
+ CONFIG_ARM_PSCI_CPUIDLE=y
+@@ -555,6 +556,9 @@ CONFIG_INPUT_PWM_VIBRA=m
+ CONFIG_INPUT_RK805_PWRKEY=m
+ CONFIG_INPUT_DA9063_ONKEY=m
+ CONFIG_INPUT_HISI_POWERKEY=y
++CONFIG_RMI4_CORE=m
++CONFIG_RMI4_I2C=m
++CONFIG_RMI4_F12=y
+ # CONFIG_SERIO_SERPORT is not set
+ CONFIG_SERIO_AMBAKMI=y
+ CONFIG_LEGACY_PTY_COUNT=16
+@@ -1040,6 +1044,7 @@ CONFIG_DRM_PANEL_RAYDIUM_RM67191=m
+ CONFIG_DRM_PANEL_RAYDIUM_RM692E5=m
+ CONFIG_DRM_PANEL_RENESAS_R63419=m
+ CONFIG_DRM_PANEL_SAMSUNG_ATNA33XC20=m
++CONFIG_DRM_PANEL_SAMSUNG_S6E3FA5=m
+ CONFIG_DRM_PANEL_SITRONIX_ST7703=m
+ CONFIG_DRM_PANEL_STARTEK_KD070FHFID015=m
+ CONFIG_DRM_PANEL_EDP=m
+@@ -1813,7 +1818,7 @@ CONFIG_QUOTA=y
+ CONFIG_AUTOFS_FS=y
+ CONFIG_FUSE_FS=m
+ CONFIG_CUSE=m
+-CONFIG_OVERLAY_FS=m
++CONFIG_OVERLAY_FS=y
+ CONFIG_VFAT_FS=y
+ CONFIG_TMPFS_POSIX_ACL=y
+ CONFIG_HUGETLBFS=y
+diff --git a/drivers/clk/qcom/gpucc-msm8998.c b/drivers/clk/qcom/gpucc-msm8998.c
+index 066793e47..fb9216a62 100644
+--- a/drivers/clk/qcom/gpucc-msm8998.c
++++ b/drivers/clk/qcom/gpucc-msm8998.c
+@@ -255,6 +255,7 @@ static struct gdsc gpu_cx_gdsc = {
+ };
+ 
+ static struct gdsc gpu_gx_gdsc = {
++	.supply = "vdd-gfx",
+ 	.gdscr = 0x1094,
+ 	.clamp_io_ctrl = 0x130,
+ 	.resets = (unsigned int []){ GPU_GX_BCR },
+diff --git a/drivers/gpu/drm/msm/msm_drv.c b/drivers/gpu/drm/msm/msm_drv.c
+index 3675df277..580416c30 100644
+--- a/drivers/gpu/drm/msm/msm_drv.c
++++ b/drivers/gpu/drm/msm/msm_drv.c
+@@ -946,6 +946,7 @@ static const struct drm_driver msm_kms_driver = {
+ 	.postclose          = msm_postclose,
+ 	.dumb_create        = msm_gem_dumb_create,
+ 	.dumb_map_offset    = drm_gem_dumb_map_offset,
++	.gem_prime_import   = msm_gem_prime_import,
+ 	.gem_prime_import_sg_table = msm_gem_prime_import_sg_table,
+ #ifdef CONFIG_DEBUG_FS
+ 	.debugfs_init       = msm_debugfs_init,
+diff --git a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
+index 130ae27ee..aa3d463fc 100644
+--- a/drivers/gpu/drm/msm/msm_gem.c
++++ b/drivers/gpu/drm/msm/msm_gem.c
+@@ -54,6 +54,7 @@ static void put_iova_spaces(struct drm_gem_object *obj, struct drm_gpuvm *vm,
+ 
+ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
+ {
++	struct msm_drm_private *priv = obj->dev->dev_private;
+ 	struct msm_context *ctx = file->driver_priv;
+ 	struct drm_exec exec;
+ 
+@@ -68,6 +69,14 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
+ 	if (!ctx->vm)
+ 		return;
+ 
++	/*
++	 * On GPUs without per-file page tables, another file may still use
++	 * the same object's IOVA. Leave this VMA to the object's normal
++	 * destruction path rather than tearing it down on one handle close.
++	 */
++	if (priv->gpu && ctx->vm == priv->gpu->vm)
++		return;
++
+ 	/*
+ 	 * VM_BIND does not depend on implicit teardown of VMAs on handle
+ 	 * close, but instead on implicit teardown of the VM when the device
+diff --git a/drivers/gpu/drm/msm/msm_gem_vma.c b/drivers/gpu/drm/msm/msm_gem_vma.c
+index 8b7024220..ecc32840d 100644
+--- a/drivers/gpu/drm/msm/msm_gem_vma.c
++++ b/drivers/gpu/drm/msm/msm_gem_vma.c
+@@ -251,6 +251,8 @@ vm_unmap_op(struct msm_gem_vm *vm, const struct msm_vm_unmap_op *op)
+ 		reason = "unmap";
+ 
+ 	vm_log(vm, reason, op->iova, op->range, op->queue_id);
++	trace_msm_iova_unmap_request(dev_name(vm->mmu->dev), reason, op->iova,
++				     op->range);
+ 
+ 	vm->mmu->funcs->unmap(vm->mmu, op->iova, op->range);
+ }
+diff --git a/drivers/gpu/drm/msm/msm_gpu_trace.h b/drivers/gpu/drm/msm/msm_gpu_trace.h
+index 5417f8d38..c668d2fd0 100644
+--- a/drivers/gpu/drm/msm/msm_gpu_trace.h
++++ b/drivers/gpu/drm/msm/msm_gpu_trace.h
+@@ -8,6 +8,30 @@
+ #define TRACE_SYSTEM drm_msm_gpu
+ #define TRACE_INCLUDE_FILE msm_gpu_trace
+ 
++TRACE_EVENT(msm_iova,
++	TP_PROTO(const char *device, const char *action, u64 iova, u64 bytes),
++	TP_ARGS(device, action, iova, bytes),
++	TP_STRUCT__entry(
++		__string(device, device)
++		__string(action, action)
++		__field(u64, iova)
++		__field(u64, bytes)
++	),
++	TP_fast_assign(
++		__assign_str(device);
++		__assign_str(action);
++		__entry->iova = iova;
++		__entry->bytes = bytes;
++	),
++	TP_printk("%s %s iova=%#llx bytes=%llu", __get_str(device),
++		  __get_str(action), __entry->iova, __entry->bytes)
++);
++
++DEFINE_EVENT(msm_iova, msm_iova_unmap_request,
++	TP_PROTO(const char *device, const char *action, u64 iova, u64 bytes),
++	TP_ARGS(device, action, iova, bytes)
++);
++
+ TRACE_EVENT(msm_gpu_submit,
+ 	    TP_PROTO(pid_t pid, u32 ringid, u32 id, u32 nr_bos, u32 nr_cmds),
+ 	    TP_ARGS(pid, ringid, id, nr_bos, nr_cmds),
+diff --git a/drivers/gpu/drm/msm/msm_iommu.c b/drivers/gpu/drm/msm/msm_iommu.c
+index da6782fca..b893a1e7a 100644
+--- a/drivers/gpu/drm/msm/msm_iommu.c
++++ b/drivers/gpu/drm/msm/msm_iommu.c
+@@ -645,6 +645,7 @@ static int msm_gpu_fault_handler(struct iommu_domain *domain, struct device *dev
+ 	struct adreno_smmu_priv *adreno_smmu = dev_get_drvdata(iommu->base.dev);
+ 	struct adreno_smmu_fault_info info, *ptr = NULL;
+ 
++	trace_msm_iova(dev_name(iommu->base.dev), "fault", iova, 0);
+ 	if (adreno_smmu->get_fault_info) {
+ 		adreno_smmu->get_fault_info(adreno_smmu->cookie, &info);
+ 		ptr = &info;
+@@ -698,6 +699,8 @@ static int msm_iommu_map(struct msm_mmu *mmu, uint64_t iova,
+ 		iova |= GENMASK_ULL(63, 49);
+ 
+ 	ret = iommu_map_sgtable(iommu->domain, iova, sgt, prot);
++	if (ret > 0)
++		trace_msm_iova(dev_name(mmu->dev), "map", iova, ret);
+ 	if (ret < 0)
+ 		return ret;
+ 
+@@ -707,11 +710,13 @@ static int msm_iommu_map(struct msm_mmu *mmu, uint64_t iova,
+ static int msm_iommu_unmap(struct msm_mmu *mmu, uint64_t iova, size_t len)
+ {
+ 	struct msm_iommu *iommu = to_msm_iommu(mmu);
++	size_t unmapped;
+ 
+ 	if (iova & BIT_ULL(48))
+ 		iova |= GENMASK_ULL(63, 49);
+ 
+-	iommu_unmap(iommu->domain, iova, len);
++	unmapped = iommu_unmap(iommu->domain, iova, len);
++	trace_msm_iova(dev_name(mmu->dev), "unmap", iova, unmapped);
+ 
+ 	return 0;
+ }
+diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
+index 7a520b4d6..fbedb0820 100644
+--- a/drivers/gpu/drm/panel/Kconfig
++++ b/drivers/gpu/drm/panel/Kconfig
+@@ -1014,6 +1014,20 @@ config DRM_PANEL_SAMSUNG_LTL106HL02
+ 	  To compile this driver as a module, choose M here: the module
+ 	  will be called panel-samsung-ltl106hl02.
+ 
++config DRM_PANEL_SAMSUNG_S6E3FA5
++	tristate "Samsung S6E3FA5 command mode DSI panel"
++	depends on OF
++	depends on DRM_MIPI_DSI
++	depends on BACKLIGHT_CLASS_DEVICE
++	help
++	  Say Y here if you want to enable support for the Samsung S6E3FA5
++	  command mode AMOLED panel, 1080x1920 on four DSI lanes, as found
++	  in the Google Pixel 2 and the OnePlus 5. The panel is driven by DCS
++	  commands and its brightness is set through a backlight device.
++
++	  To compile this driver as a module, choose M here: the module will
++	  be called panel-samsung-s6e3fa5.
++
+ config DRM_PANEL_SAMSUNG_S6E3FA7
+ 	tristate "Samsung S6E3FA7 panel driver"
+ 	depends on OF
+@@ -1467,4 +1481,5 @@ config DRM_PANEL_XINPENG_XPP055C272
+ 	  Say Y here if you want to enable support for the Xinpeng
+ 	  XPP055C272 controller for 720x1280 LCD panels with MIPI/RGB/SPI
+ 	  system interfaces.
++
+ endmenu
+diff --git a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
+index da5175909..35b6c8eae 100644
+--- a/drivers/gpu/drm/panel/Makefile
++++ b/drivers/gpu/drm/panel/Makefile
+@@ -99,6 +99,7 @@ obj-$(CONFIG_DRM_PANEL_SAMSUNG_LTL106HL02) += panel-samsung-ltl106hl02.o
+ obj-$(CONFIG_DRM_PANEL_SAMSUNG_S6D16D0) += panel-samsung-s6d16d0.o
+ obj-$(CONFIG_DRM_PANEL_SAMSUNG_S6D27A1) += panel-samsung-s6d27a1.o
+ obj-$(CONFIG_DRM_PANEL_SAMSUNG_S6D7AA0) += panel-samsung-s6d7aa0.o
++obj-$(CONFIG_DRM_PANEL_SAMSUNG_S6E3FA5) += panel-samsung-s6e3fa5.o
+ obj-$(CONFIG_DRM_PANEL_SAMSUNG_S6E3FA7) += panel-samsung-s6e3fa7.o
+ obj-$(CONFIG_DRM_PANEL_SAMSUNG_S6E3FC2X01) += panel-samsung-s6e3fc2x01.o
+ obj-$(CONFIG_DRM_PANEL_SAMSUNG_S6E3HA2) += panel-samsung-s6e3ha2.o
+diff --git a/drivers/gpu/drm/panel/panel-samsung-s6e3fa5.c b/drivers/gpu/drm/panel/panel-samsung-s6e3fa5.c
+new file mode 100644
+index 000000000..24f735645
+--- /dev/null
++++ b/drivers/gpu/drm/panel/panel-samsung-s6e3fa5.c
+@@ -0,0 +1,265 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Driver for the Samsung S6E3FA5 command-mode AMOLED panel (Google Pixel 2, OnePlus 5).
++ *
++ * Structure adapted to the v7.3 panel API from Jami Kettunen's out-of-tree
++ * driver for the OnePlus 5 (GPL-2.0-only). The init sequence, reset sequence,
++ * off delays and timings are the Pixel 2's own, read as facts (register values,
++ * delays, porches) from the phone's own overlay partition (dtbo entry 3, the
++ * S6E3FA5 node) and written here in our own words.
++ */
++
++#include <linux/backlight.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regulator/consumer.h>
++
++#include <video/mipi_display.h>
++
++#include <drm/drm_mipi_dsi.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_panel.h>
++
++struct s6e3fa5 {
++	struct drm_panel panel;
++	struct mipi_dsi_device *dsi;
++	struct regulator_bulk_data supplies[2];
++	struct gpio_desc *reset_gpio;
++};
++
++static inline struct s6e3fa5 *to_s6e3fa5(struct drm_panel *panel)
++{
++	return container_of(panel, struct s6e3fa5, panel);
++}
++
++/*
++ * Reset: the stock tree's sequence is high 1 ms, low 1 ms, high 10 ms on the
++ * physical pin; the line is active low, so asserted = low.
++ */
++static void s6e3fa5_reset(struct s6e3fa5 *ctx)
++{
++	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++	usleep_range(1000, 2000);
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	usleep_range(1000, 2000);
++	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++	usleep_range(10000, 11000);
++}
++
++/*
++ * The stock tree's on-commands, in order: sleep out, 120 ms, tearing effect on,
++ * 0x53 = 0x20, one vendor register (0xbb) between the 0xf0 unlock and lock,
++ * display on.
++ */
++static int s6e3fa5_on(struct s6e3fa5 *ctx)
++{
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++
++	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++
++	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
++	mipi_dsi_msleep(&dsi_ctx, 120);
++	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbb, 0x54, 0x00, 0x36, 0x20, 0xf3);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
++	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
++
++	return dsi_ctx.accum_err;
++}
++
++static int s6e3fa5_prepare(struct drm_panel *panel)
++{
++	struct s6e3fa5 *ctx = to_s6e3fa5(panel);
++	struct device *dev = &ctx->dsi->dev;
++	int ret;
++
++	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
++	if (ret < 0) {
++		dev_err(dev, "Failed to enable regulators: %d\n", ret);
++		return ret;
++	}
++
++	s6e3fa5_reset(ctx);
++
++	ret = s6e3fa5_on(ctx);
++	if (ret < 0) {
++		dev_err(dev, "Failed to initialize panel: %d\n", ret);
++		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++		regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
++		return ret;
++	}
++
++	return 0;
++}
++
++static int s6e3fa5_unprepare(struct drm_panel *panel)
++{
++	struct s6e3fa5 *ctx = to_s6e3fa5(panel);
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++
++	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
++
++	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
++	mipi_dsi_msleep(&dsi_ctx, 10);
++	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
++	mipi_dsi_msleep(&dsi_ctx, 150);
++
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
++
++	return 0;
++}
++
++/*
++ * Command mode: the host chooses the timing; the stock tree gives 60 Hz,
++ * porches 18/82/10 and 8/16/2, 62x110 mm.
++ */
++static const struct drm_display_mode s6e3fa5_mode = {
++	.clock = (1080 + 18 + 10 + 82) * (1920 + 8 + 2 + 16) * 60 / 1000,
++	.hdisplay = 1080,
++	.hsync_start = 1080 + 18,
++	.hsync_end = 1080 + 18 + 10,
++	.htotal = 1080 + 18 + 10 + 82,
++	.vdisplay = 1920,
++	.vsync_start = 1920 + 8,
++	.vsync_end = 1920 + 8 + 2,
++	.vtotal = 1920 + 8 + 2 + 16,
++	.width_mm = 62,
++	.height_mm = 110,
++};
++
++static int s6e3fa5_get_modes(struct drm_panel *panel,
++			     struct drm_connector *connector)
++{
++	struct drm_display_mode *mode;
++
++	mode = drm_mode_duplicate(connector->dev, &s6e3fa5_mode);
++	if (!mode)
++		return -ENOMEM;
++
++	drm_mode_set_name(mode);
++	mode->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
++	connector->display_info.width_mm = mode->width_mm;
++	connector->display_info.height_mm = mode->height_mm;
++	drm_mode_probed_add(connector, mode);
++
++	return 1;
++}
++
++static const struct drm_panel_funcs s6e3fa5_panel_funcs = {
++	.prepare = s6e3fa5_prepare,
++	.unprepare = s6e3fa5_unprepare,
++	.get_modes = s6e3fa5_get_modes,
++};
++
++/*
++ * The stock tree sets the level with an 8-bit DCS write (0x51, 1..255): one
++ * byte, not the two of the 16-bit helper.
++ */
++static int s6e3fa5_bl_update_status(struct backlight_device *bl)
++{
++	struct mipi_dsi_device *dsi = bl_get_data(bl);
++	u8 brightness = backlight_get_brightness(bl);
++	int ret;
++
++	ret = mipi_dsi_dcs_write(dsi, MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
++				 &brightness, sizeof(brightness));
++
++	return ret < 0 ? ret : 0;
++}
++
++static const struct backlight_ops s6e3fa5_bl_ops = {
++	.update_status = s6e3fa5_bl_update_status,
++};
++
++static int s6e3fa5_probe(struct mipi_dsi_device *dsi)
++{
++	struct device *dev = &dsi->dev;
++	const struct backlight_properties props = {
++		.type = BACKLIGHT_RAW,
++		.brightness = 255,
++		.max_brightness = 255,
++	};
++	struct s6e3fa5 *ctx;
++	int ret;
++
++	ctx = devm_drm_panel_alloc(dev, struct s6e3fa5, panel,
++				   &s6e3fa5_panel_funcs, DRM_MODE_CONNECTOR_DSI);
++	if (IS_ERR(ctx))
++		return PTR_ERR(ctx);
++
++	ctx->supplies[0].supply = "vddio";
++	ctx->supplies[1].supply = "vci";
++	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ctx->supplies), ctx->supplies);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "Failed to get regulators\n");
++
++	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(ctx->reset_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
++				     "Failed to get reset-gpios\n");
++
++	ctx->dsi = dsi;
++	mipi_dsi_set_drvdata(dsi, ctx);
++
++	dsi->lanes = 4;
++	dsi->format = MIPI_DSI_FMT_RGB888;
++	/* command mode: no MIPI_DSI_MODE_VIDEO flag, the host reads the tearing-effect line */
++	dsi->mode_flags = MIPI_DSI_CLOCK_NON_CONTINUOUS;
++
++	ctx->panel.prepare_prev_first = true;
++
++	ctx->panel.backlight =
++		devm_backlight_device_register(dev, dev_name(dev), dev, dsi,
++					       &s6e3fa5_bl_ops, &props);
++	if (IS_ERR(ctx->panel.backlight))
++		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
++				     "Failed to create backlight\n");
++
++	drm_panel_add(&ctx->panel);
++
++	ret = mipi_dsi_attach(dsi);
++	if (ret < 0) {
++		dev_err(dev, "Failed to attach to DSI host: %d\n", ret);
++		drm_panel_remove(&ctx->panel);
++		return ret;
++	}
++
++	return 0;
++}
++
++static void s6e3fa5_remove(struct mipi_dsi_device *dsi)
++{
++	struct s6e3fa5 *ctx = mipi_dsi_get_drvdata(dsi);
++	int ret;
++
++	ret = mipi_dsi_detach(dsi);
++	if (ret < 0)
++		dev_err(&dsi->dev, "Failed to detach from DSI host: %d\n", ret);
++
++	drm_panel_remove(&ctx->panel);
++}
++
++static const struct of_device_id s6e3fa5_of_match[] = {
++	{ .compatible = "samsung,s6e3fa5" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, s6e3fa5_of_match);
++
++static struct mipi_dsi_driver s6e3fa5_driver = {
++	.probe = s6e3fa5_probe,
++	.remove = s6e3fa5_remove,
++	.driver = {
++		.name = "panel-samsung-s6e3fa5",
++		.of_match_table = s6e3fa5_of_match,
++	},
++};
++module_mipi_dsi_driver(s6e3fa5_driver);
++
++MODULE_AUTHOR("Jami Kettunen <jami.kettunen@protonmail.com>");
++MODULE_DESCRIPTION("DRM driver for the Samsung S6E3FA5 command mode AMOLED DSI panel");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
+index 795e8ec7e..227caffa0 100644
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
+@@ -409,6 +409,7 @@ static const struct of_device_id qcom_smmu_client_of_match[] __maybe_unused = {
+ 	{ .compatible = "qcom,glymur-mdss" },
+ 	{ .compatible = "qcom,mdp4" },
+ 	{ .compatible = "qcom,mdss" },
++	{ .compatible = "qcom,msm8998-mdss" },
+ 	{ .compatible = "qcom,qcm2290-mdss" },
+ 	{ .compatible = "qcom,sar2130p-mdss" },
+ 	{ .compatible = "qcom,sc7180-mdss" },
+diff --git a/drivers/iommu/arm/arm-smmu/arm-smmu.c b/drivers/iommu/arm/arm-smmu/arm-smmu.c
+index 8d50a4ad2..3c68eb36d 100644
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu.c
+@@ -57,6 +57,10 @@ static int force_stage;
+ module_param(force_stage, int, S_IRUGO);
+ MODULE_PARM_DESC(force_stage,
+ 	"Force SMMU mappings to be installed at a particular stage of translation. A value of '1' or '2' forces the corresponding stage. All other values are ignored (i.e. no stage is forced). Note that selecting a specific stage will disable support for nested translation.");
++static bool log_handled_faults;
++module_param(log_handled_faults, bool, 0400);
++MODULE_PARM_DESC(log_handled_faults, "Log status and syndrome of handled context faults");
++
+ static bool disable_bypass =
+ 	IS_ENABLED(CONFIG_ARM_SMMU_DISABLE_BYPASS_BY_DEFAULT);
+ module_param(disable_bypass, bool, S_IRUGO);
+@@ -470,6 +474,10 @@ static irqreturn_t arm_smmu_context_fault(int irq, void *dev)
+ 	ret = report_iommu_fault(&smmu_domain->domain, NULL, cfi.iova,
+ 		cfi.fsynr & ARM_SMMU_CB_FSYNR0_WNR ? IOMMU_FAULT_WRITE : IOMMU_FAULT_READ);
+ 
++	if (!ret && log_handled_faults)
++		dev_info_ratelimited(smmu->dev,
++			"handled fault: cb=%d iova=%#lx fsr=%#x fsynr=%#x cbfrsynra=%#x\n",
++			idx, cfi.iova, cfi.fsr, cfi.fsynr, cfi.cbfrsynra);
+ 	if (ret == -ENOSYS && __ratelimit(&rs))
+ 		arm_smmu_print_context_fault_info(smmu, idx, &cfi);
+ 
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-ufs.c b/drivers/phy/qualcomm/phy-qcom-qmp-ufs.c
+index 969379792..7db0eeb68 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-ufs.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-ufs.c
+@@ -1186,6 +1186,9 @@ struct qmp_phy_cfg {
+ 
+ 	/* true, if PCS block has no separate SW_RESET register */
+ 	bool no_pcs_sw_reset;
++
++	/* true, if the tx and rx tables go to lane 0 only (vendor MSM8998, host 3.0.0) */
++	bool lane0_tbls_only;
+ };
+ 
+ struct qmp_ufs {
+@@ -1237,6 +1240,151 @@ static const struct regulator_bulk_data sc8280xp_ufsphy_vreg_l[] = {
+ 	{ .supply = "vdda-pll", .init_load_uA = 18300 },
+ };
+ 
++/*
++ * MSM8998: the vendor kernel programs the PHY with one of two tables, chosen by the
++ * host's UFS_HW_VERSION (3.0.0 or 3.1.0), and refuses any other version. 3.0.0
++ * writes lane 0 only. The lists are the vendor's values, nothing else.
++ */
++static const struct qmp_phy_init_tbl msm8998_ufsphy_3_0_0_rx[] = {
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_SIGDET_LVL, 0x24),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_SIGDET_CNTRL, 0x0f),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_SIGDET_DEGLITCH_CNTRL, 0x1e),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_RX_INTERFACE_MODE, 0x40),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_UCDR_FASTLOCK_FO_GAIN, 0x0b),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_RX_TERM_BW, 0x5b),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_RX_EQU_ADAPTOR_CNTRL2, 0x06),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_RX_EQU_ADAPTOR_CNTRL3, 0x04),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_RX_EQU_ADAPTOR_CNTRL4, 0x1d),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_UCDR_SVS_SO_GAIN_HALF, 0x04),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_UCDR_SVS_SO_GAIN_QUARTER, 0x04),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_UCDR_SVS_SO_GAIN, 0x04),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_UCDR_SO_SATURATION_AND_ENABLE, 0x4b),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_UCDR_PI_CONTROLS, 0x81),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_UCDR_FASTLOCK_COUNT_LOW, 0x80),
++};
++
++static const struct qmp_phy_init_tbl msm8998_ufsphy_3_0_0_serdes[] = {
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_CMN_CONFIG, 0x06),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_SYSCLK_EN_SEL, 0xd5),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_CLK_SELECT, 0x30),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_SYS_CLK_CTRL, 0x02),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_BIAS_EN_CLKBUFLR_EN, 0x04),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_BG_TIMER, 0x0a),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_HSCLK_SEL, 0x00),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_LOCK_CMP_EN, 0x01),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_VCO_TUNE_CTRL, 0x00),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_CORE_CLK_EN, 0x00),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_VCO_TUNE_MAP, 0x04),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_SVS_MODE_CLK_SEL, 0x05),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_PLL_IVCO, 0x0f),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_VCO_TUNE_INITVAL1, 0xff),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_VCO_TUNE_INITVAL2, 0x00),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_DEC_START_MODE0, 0x82),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_CP_CTRL_MODE0, 0x08),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_PLL_RCTRL_MODE0, 0x16),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_PLL_CCTRL_MODE0, 0x34),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_INTEGLOOP_GAIN0_MODE0, 0x3f),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_INTEGLOOP_GAIN1_MODE0, 0x00),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_VCO_TUNE1_MODE0, 0xcb),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_VCO_TUNE2_MODE0, 0x01),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_LOCK_CMP1_MODE0, 0xff),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_LOCK_CMP2_MODE0, 0x0c),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_DEC_START_MODE1, 0x98),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_CP_CTRL_MODE1, 0x08),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_PLL_RCTRL_MODE1, 0x16),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_PLL_CCTRL_MODE1, 0x34),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_INTEGLOOP_GAIN0_MODE1, 0x3f),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_INTEGLOOP_GAIN1_MODE1, 0x00),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_VCO_TUNE1_MODE1, 0xb2),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_VCO_TUNE2_MODE1, 0x00),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_LOCK_CMP1_MODE1, 0x32),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_LOCK_CMP2_MODE1, 0x0f),
++};
++
++static const struct qmp_phy_init_tbl msm8998_ufsphy_3_0_0_tx[] = {
++	QMP_PHY_INIT_CFG(QSERDES_V3_TX_LANE_MODE_1, 0x06),
++};
++
++static const struct qmp_phy_init_tbl msm8998_ufsphy_3_0_0_pcs[] = {
++	QMP_PHY_INIT_CFG(QPHY_V3_PCS_UFS_RX_SIGDET_CTRL2, 0x6e),
++	QMP_PHY_INIT_CFG(QPHY_V3_PCS_UFS_TX_LARGE_AMP_DRV_LVL, 0x0a),
++	QMP_PHY_INIT_CFG(QPHY_V3_PCS_UFS_TX_SMALL_AMP_DRV_LVL, 0x02),
++	QMP_PHY_INIT_CFG(QPHY_V3_PCS_UFS_RX_SYM_RESYNC_CTRL, 0x03),
++	QMP_PHY_INIT_CFG(QPHY_V3_PCS_UFS_RX_MIN_HIBERN8_TIME, 0x9a),
++};
++
++static const struct qmp_phy_init_tbl msm8998_ufsphy_3_1_0_rx[] = {
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_SIGDET_LVL, 0x24),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_SIGDET_CNTRL, 0x0f),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_SIGDET_DEGLITCH_CNTRL, 0x1e),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_RX_INTERFACE_MODE, 0x40),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_UCDR_FASTLOCK_FO_GAIN, 0x0b),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_RX_TERM_BW, 0x5b),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_RX_EQU_ADAPTOR_CNTRL2, 0x06),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_RX_EQU_ADAPTOR_CNTRL3, 0x04),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_RX_EQU_ADAPTOR_CNTRL4, 0x1d),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_UCDR_SVS_SO_GAIN_HALF, 0x04),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_UCDR_SVS_SO_GAIN_QUARTER, 0x04),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_UCDR_SVS_SO_GAIN, 0x04),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_UCDR_SO_SATURATION_AND_ENABLE, 0x4b),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_UCDR_PI_CONTROLS, 0x81),
++	QMP_PHY_INIT_CFG(QSERDES_V3_RX_UCDR_FASTLOCK_COUNT_LOW, 0x80),
++};
++
++static const struct qmp_phy_init_tbl msm8998_ufsphy_3_1_0_serdes[] = {
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_CMN_CONFIG, 0x06),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_SYSCLK_EN_SEL, 0xd5),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_RESETSM_CNTRL, 0x20),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_CLK_SELECT, 0x30),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_SYS_CLK_CTRL, 0x02),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_BIAS_EN_CLKBUFLR_EN, 0x04),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_BG_TIMER, 0x0a),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_HSCLK_SEL, 0x00),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_LOCK_CMP_EN, 0x01),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_VCO_TUNE_CTRL, 0x00),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_CORE_CLK_EN, 0x00),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_VCO_TUNE_MAP, 0x04),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_SVS_MODE_CLK_SEL, 0x05),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_PLL_IVCO, 0x0f),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_VCO_TUNE_INITVAL1, 0xff),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_VCO_TUNE_INITVAL2, 0x00),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_DEC_START_MODE0, 0x82),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_CP_CTRL_MODE0, 0x06),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_PLL_RCTRL_MODE0, 0x16),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_PLL_CCTRL_MODE0, 0x36),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_INTEGLOOP_GAIN0_MODE0, 0x3f),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_INTEGLOOP_GAIN1_MODE0, 0x00),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_VCO_TUNE1_MODE0, 0xda),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_VCO_TUNE2_MODE0, 0x01),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_LOCK_CMP1_MODE0, 0xff),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_LOCK_CMP2_MODE0, 0x0c),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_DEC_START_MODE1, 0x98),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_CP_CTRL_MODE1, 0x06),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_PLL_RCTRL_MODE1, 0x16),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_PLL_CCTRL_MODE1, 0x36),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_INTEGLOOP_GAIN0_MODE1, 0x3f),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_INTEGLOOP_GAIN1_MODE1, 0x00),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_VCO_TUNE1_MODE1, 0xc1),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_VCO_TUNE2_MODE1, 0x00),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_LOCK_CMP1_MODE1, 0x32),
++	QMP_PHY_INIT_CFG(QSERDES_V3_COM_LOCK_CMP2_MODE1, 0x0f),
++};
++
++static const struct qmp_phy_init_tbl msm8998_ufsphy_3_1_0_tx[] = {
++	QMP_PHY_INIT_CFG(QSERDES_V3_TX_LANE_MODE_1, 0x06),
++};
++
++static const struct qmp_phy_init_tbl msm8998_ufsphy_3_1_0_pcs[] = {
++	QMP_PHY_INIT_CFG(QPHY_V3_PCS_UFS_MULTI_LANE_CTRL1, 0x02),
++	QMP_PHY_INIT_CFG(QPHY_V3_PCS_UFS_RX_SIGDET_CTRL2, 0x6e),
++	QMP_PHY_INIT_CFG(QPHY_V3_PCS_UFS_TX_LARGE_AMP_DRV_LVL, 0x0a),
++	QMP_PHY_INIT_CFG(QPHY_V3_PCS_UFS_TX_SMALL_AMP_DRV_LVL, 0x02),
++	QMP_PHY_INIT_CFG(QPHY_V3_PCS_UFS_RX_SYM_RESYNC_CTRL, 0x03),
++	QMP_PHY_INIT_CFG(QPHY_V3_PCS_UFS_TX_MID_TERM_CTRL1, 0x43),
++	QMP_PHY_INIT_CFG(QPHY_V3_PCS_UFS_RX_SIGDET_CTRL1, 0x0f),
++	QMP_PHY_INIT_CFG(QPHY_V3_PCS_UFS_RX_MIN_HIBERN8_TIME, 0x9a),
++};
++
+ static const struct regulator_bulk_data sdm845_ufsphy_vreg_l[] = {
+ 	{ .supply = "vdda-phy", .init_load_uA = 51400 },
+ 	{ .supply = "vdda-pll", .init_load_uA = 14600 },
+@@ -1502,6 +1650,62 @@ static const struct qmp_phy_cfg sdm845_ufsphy_cfg = {
+ 	.no_pcs_sw_reset	= true,
+ };
+ 
++/* the default of MSM8998 until the host says its revision: the 3.1.0 values */
++static const struct qmp_phy_cfg msm8998_ufsphy_cfg_3_1_0 = {
++	.lanes			= 2,
++
++	.offsets		= &qmp_ufs_offsets,
++	.max_supported_gear	= UFS_HS_G3,
++
++	.tbls = {
++		.serdes		= msm8998_ufsphy_3_1_0_serdes,
++		.serdes_num	= ARRAY_SIZE(msm8998_ufsphy_3_1_0_serdes),
++		.tx		= msm8998_ufsphy_3_1_0_tx,
++		.tx_num		= ARRAY_SIZE(msm8998_ufsphy_3_1_0_tx),
++		.rx		= msm8998_ufsphy_3_1_0_rx,
++		.rx_num		= ARRAY_SIZE(msm8998_ufsphy_3_1_0_rx),
++		.pcs		= msm8998_ufsphy_3_1_0_pcs,
++		.pcs_num	= ARRAY_SIZE(msm8998_ufsphy_3_1_0_pcs),
++	},
++	.tbls_hs_b = {
++		.serdes		= sdm845_ufsphy_hs_b_serdes,
++		.serdes_num	= ARRAY_SIZE(sdm845_ufsphy_hs_b_serdes),
++	},
++	.vreg_list		= sdm845_ufsphy_vreg_l,
++	.num_vregs		= ARRAY_SIZE(sdm845_ufsphy_vreg_l),
++	.regs			= ufsphy_v3_regs_layout,
++
++	.no_pcs_sw_reset	= true,
++};
++
++static const struct qmp_phy_cfg msm8998_ufsphy_cfg_3_0_0 = {
++	.lanes			= 2,
++
++	.offsets		= &qmp_ufs_offsets,
++	.max_supported_gear	= UFS_HS_G3,
++
++	.tbls = {
++		.serdes		= msm8998_ufsphy_3_0_0_serdes,
++		.serdes_num	= ARRAY_SIZE(msm8998_ufsphy_3_0_0_serdes),
++		.tx		= msm8998_ufsphy_3_0_0_tx,
++		.tx_num		= ARRAY_SIZE(msm8998_ufsphy_3_0_0_tx),
++		.rx		= msm8998_ufsphy_3_0_0_rx,
++		.rx_num		= ARRAY_SIZE(msm8998_ufsphy_3_0_0_rx),
++		.pcs		= msm8998_ufsphy_3_0_0_pcs,
++		.pcs_num	= ARRAY_SIZE(msm8998_ufsphy_3_0_0_pcs),
++	},
++	.tbls_hs_b = {
++		.serdes		= sdm845_ufsphy_hs_b_serdes,
++		.serdes_num	= ARRAY_SIZE(sdm845_ufsphy_hs_b_serdes),
++	},
++	.vreg_list		= sdm845_ufsphy_vreg_l,
++	.num_vregs		= ARRAY_SIZE(sdm845_ufsphy_vreg_l),
++	.regs			= ufsphy_v3_regs_layout,
++
++	.no_pcs_sw_reset	= true,
++	.lane0_tbls_only	= true,
++};
++
+ static const struct qmp_phy_cfg sm6115_ufsphy_cfg = {
+ 	.lanes			= 1,
+ 
+@@ -1973,7 +2177,7 @@ static void qmp_ufs_lanes_init(struct qmp_ufs *qmp, const struct qmp_phy_cfg_tbl
+ 	qmp_configure_lane(qmp->dev, tx, tbls->tx, tbls->tx_num, 1);
+ 	qmp_configure_lane(qmp->dev, rx, tbls->rx, tbls->rx_num, 1);
+ 
+-	if (cfg->lanes >= 2) {
++	if (cfg->lanes >= 2 && !cfg->lane0_tbls_only) {
+ 		qmp_configure_lane(qmp->dev, qmp->tx2, tbls->tx, tbls->tx_num, 2);
+ 		qmp_configure_lane(qmp->dev, qmp->rx2, tbls->rx, tbls->rx_num, 2);
+ 	}
+@@ -2093,6 +2297,10 @@ static int qmp_ufs_phy_calibrate(struct phy *phy)
+ 		return ret;
+ 	}
+ 
++	/* Read-only: RX line-config disable (Android PHY_OFF(0x130)) as our init leaves it; we never write it, the PCS is up here */
++	if (cfg == &msm8998_ufsphy_cfg_3_0_0 || cfg == &msm8998_ufsphy_cfg_3_1_0)
++		dev_info(qmp->dev, "UFS_PHY_LINECFG_DISABLE 0x%08x\n", readl(pcs + 0x130));
++
+ 	return 0;
+ }
+ 
+@@ -2128,6 +2336,37 @@ static int qmp_ufs_set_mode(struct phy *phy, enum phy_mode mode, int submode)
+ 	return 0;
+ }
+ 
++/*
++ * The MSM8998 tables follow the host's UFS_HW_VERSION, as the vendor kernel's
++ * do: 3.0.0 and 3.1.0 only, any other revision is refused and the PHY is
++ * left uninitialised.
++ */
++static int qmp_ufs_configure(struct phy *phy, union phy_configure_opts *opts)
++{
++	struct qmp_ufs *qmp = phy_get_drvdata(phy);
++	const struct phy_configure_opts_ufs *ver = &opts->ufs;
++
++	if (qmp->cfg != &msm8998_ufsphy_cfg_3_1_0 &&
++	    qmp->cfg != &msm8998_ufsphy_cfg_3_0_0)
++		return -EOPNOTSUPP;
++
++	if (ver->hw_ver_major == 3 && ver->hw_ver_minor == 0 && ver->hw_ver_step == 0) {
++		qmp->cfg = &msm8998_ufsphy_cfg_3_0_0;
++	} else if (ver->hw_ver_major == 3 && ver->hw_ver_minor == 1 && ver->hw_ver_step == 0) {
++		qmp->cfg = &msm8998_ufsphy_cfg_3_1_0;
++	} else {
++		dev_err(qmp->dev, "unknown UFS host version %u.%u.%u, no calibration values\n",
++			ver->hw_ver_major, ver->hw_ver_minor, ver->hw_ver_step);
++		return -ENODEV;
++	}
++
++	dev_info(qmp->dev, "UFS host %u.%u.%u: MSM8998 PHY table %s\n",
++		 ver->hw_ver_major, ver->hw_ver_minor, ver->hw_ver_step,
++		 qmp->cfg == &msm8998_ufsphy_cfg_3_0_0 ? "3.0.0" : "3.1.0");
++
++	return 0;
++}
++
+ static int qmp_ufs_phy_init(struct phy *phy)
+ {
+ 	struct qmp_ufs *qmp = phy_get_drvdata(phy);
+@@ -2163,6 +2402,7 @@ static const struct phy_ops qcom_qmp_ufs_phy_ops = {
+ 	.power_off	= qmp_ufs_power_off,
+ 	.calibrate	= qmp_ufs_phy_calibrate,
+ 	.set_mode	= qmp_ufs_set_mode,
++	.configure	= qmp_ufs_configure,
+ 	.owner		= THIS_MODULE,
+ };
+ 
+@@ -2380,7 +2620,7 @@ static const struct of_device_id qmp_ufs_of_match_table[] = {
+ 		.data = &msm8996_ufsphy_cfg,
+ 	}, {
+ 		.compatible = "qcom,msm8998-qmp-ufs-phy",
+-		.data = &sdm845_ufsphy_cfg,
++		.data = &msm8998_ufsphy_cfg_3_1_0,
+ 	}, {
+ 		.compatible = "qcom,sa8775p-qmp-ufs-phy",
+ 		.data = &sa8775p_ufsphy_cfg,
+diff --git a/drivers/pinctrl/qcom/pinctrl-msm8998.c b/drivers/pinctrl/qcom/pinctrl-msm8998.c
+index 0552c8212..a73ccaa3a 100644
+--- a/drivers/pinctrl/qcom/pinctrl-msm8998.c
++++ b/drivers/pinctrl/qcom/pinctrl-msm8998.c
+@@ -1511,7 +1511,7 @@ static const struct msm_pinctrl_soc_data msm8998_pinctrl = {
+ 	.nfunctions = ARRAY_SIZE(msm8998_functions),
+ 	.groups = msm8998_groups,
+ 	.ngroups = ARRAY_SIZE(msm8998_groups),
+-	.ngpios = 150,
++	.ngpios = 154,
+ 	.wakeirq_map = msm8998_mpm_map,
+ 	.nwakeirq_map = ARRAY_SIZE(msm8998_mpm_map),
+ };
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index ee7dc5f26..0b9b65221 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -768,6 +768,14 @@ config CHARGER_PM8916_LBC
+ 	  To compile this driver as module, choose M here: the
+ 	  module will be called pm8916_lbc.
+ 
++config BATTERY_PMI8998_FG
++	tristate "Qualcomm PMI8998 PMIC fuel gauge driver"
++	depends on MFD_SPMI_PMIC
++	help
++	  Say Y here to enable the Qualcomm PMI8998 PMIC Fuel Gauge driver.
++	  This adds support for battery fuel gauging and state of charge of
++	  battery connected to the fuel gauge.
++
+ config CHARGER_BQ2415X
+ 	tristate "TI BQ2415x battery charger driver"
+ 	depends on I2C
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index f3c0d1006..ddf93092a 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -97,6 +97,7 @@ obj-$(CONFIG_CHARGER_MT6370)	+= mt6370-charger.o
+ obj-$(CONFIG_CHARGER_QCOM_SMBB)	+= qcom_smbb.o
+ obj-$(CONFIG_BATTERY_PM8916_BMS_VM)	+= pm8916_bms_vm.o
+ obj-$(CONFIG_CHARGER_PM8916_LBC)	+= pm8916_lbc.o
++obj-$(CONFIG_BATTERY_PMI8998_FG)	+= pmi8998_fg.o
+ obj-$(CONFIG_CHARGER_BQ2415X)	+= bq2415x_charger.o
+ obj-$(CONFIG_CHARGER_BQ24190)	+= bq24190_charger.o
+ obj-$(CONFIG_CHARGER_BQ24257)	+= bq24257_charger.o
+diff --git a/drivers/power/supply/pmi8998_fg.c b/drivers/power/supply/pmi8998_fg.c
+new file mode 100644
+index 000000000..f64e380da
+--- /dev/null
++++ b/drivers/power/supply/pmi8998_fg.c
+@@ -0,0 +1,687 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright (c) 2020, The Linux Foundation. All rights reserved. */
++
++#include <linux/device.h>
++#include <linux/interrupt.h>
++#include <linux/kernel.h>
++#include <linux/math64.h>
++#include <linux/module.h>
++#include <linux/of_address.h>
++#include <linux/of_device.h>
++#include <linux/of_irq.h>
++#include <linux/platform_device.h>
++#include <linux/power_supply.h>
++#include <linux/regmap.h>
++#include <linux/types.h>
++#include <linux/workqueue.h>
++
++/* SOC */
++#define BATT_MONOTONIC_SOC		0x009
++
++/* BATT */
++#define PARAM_ADDR_BATT_TEMP		0x150
++#define BATT_INFO_JEITA_COLD		0x162
++#define BATT_INFO_JEITA_COOL		0x163
++#define BATT_INFO_JEITA_WARM		0x164
++#define BATT_INFO_JEITA_HOT		0x165
++#define PARAM_ADDR_BATT_VOLTAGE		0x1a0
++#define PARAM_ADDR_BATT_CURRENT		0x1a2
++
++/* MEMIF */
++#define MEM_INTF_IMA_CFG		0x452
++#define MEM_INTF_IMA_EXP_STS		0x455
++#define MEM_INTF_IMA_HW_STS		0x456
++#define MEM_INTF_IMA_ERR_STS		0x45f
++#define MEM_INTF_ADDR_LSB		0x461
++#define MEM_INTF_RD_DATA0		0x467
++#define MEM_INTF_WR_DATA0		0x463
++#define MEM_IF_DMA_STS			0x470
++#define MEM_IF_DMA_CTL			0x471
++
++#define BATT_TEMP_LSB_MASK		GENMASK(7, 0)
++#define BATT_TEMP_MSB_MASK		GENMASK(2, 0)
++
++struct pmi8998_fg_chip {
++	struct device *dev;
++	unsigned int base;
++	struct regmap *regmap;
++	struct notifier_block nb;
++
++	struct power_supply *batt_psy;
++	struct power_supply *chg_psy;
++	int status;
++	struct delayed_work status_changed_work;
++};
++
++/*
++ * IO functions
++ */
++
++/**
++ * @brief pmi8998_fg_read() - Read multiple registers with regmap_bulk_read
++ *
++ * @param chip Pointer to chip
++ * @param val Pointer to read values into
++ * @param addr Address to read from
++ * @param len Number of registers (bytes) to read
++ * @return int 0 on success, negative errno on error
++ */
++static int pmi8998_fg_read(struct pmi8998_fg_chip *chip, u8 *val, u16 addr, int len)
++{
++	if (((chip->base + addr) & 0xff00) == 0)
++		return -EINVAL;
++
++	dev_vdbg(chip->dev, "%s: Reading 0x%x bytes from 0x%x", __func__, len, addr);
++
++	return regmap_bulk_read(chip->regmap, chip->base + addr, val, len);
++}
++
++/**
++ * @brief pmi8998_fg_write() - Write multiple registers with regmap_bulk_write
++ *
++ * @param chip Pointer to chip
++ * @param val Pointer to write values from
++ * @param addr Address to write to
++ * @param len Number of registers (bytes) to write
++ * @return int 0 on success, negative errno on error
++ */
++static int pmi8998_fg_write(struct pmi8998_fg_chip *chip, u8 *val, u16 addr, int len)
++{
++	bool sec_access = (addr & 0xff) > 0xd0;
++	u8 sec_addr_val = 0xa5;
++	int ret;
++
++	if (((chip->base + addr) & 0xff00) == 0)
++		return -EINVAL;
++
++	dev_vdbg(chip->dev, "%s: Writing 0x%x to 0x%x", __func__, *val, addr);
++
++	if (sec_access) {
++		ret = regmap_bulk_write(chip->regmap,
++					((chip->base + addr) & 0xff00) | 0xd0,
++				&sec_addr_val, 1);
++		if (ret)
++			return ret;
++	}
++
++	return regmap_bulk_write(chip->regmap, chip->base + addr, val, len);
++}
++
++/**
++ * @brief pmi8998_fg_masked_write() - like pmi8998_fg_write but applies
++ * a mask first.
++ *
++ * @param chip Pointer to chip
++ * @param val Pointer to write values from
++ * @param addr Address to write to
++ * @param len Number of registers (bytes) to write
++ * @return int 0 on success, negative errno on error
++ */
++static int pmi8998_fg_masked_write(struct pmi8998_fg_chip *chip, u16 addr, u8 mask, u8 val)
++{
++	u8 reg;
++	int ret;
++
++	ret = pmi8998_fg_read(chip, &reg, addr, 1);
++	if (ret)
++		return ret;
++
++	reg &= ~mask;
++	reg |= val & mask;
++
++	return pmi8998_fg_write(chip, &reg, addr, 1);
++}
++
++/*
++ * Battery status
++ */
++
++/**
++ * @brief pmi8998_fg_get_capacity() - Get remaining capacity of battery
++ *
++ * @param chip Pointer to chip
++ * @param val Pointer to store value at
++ * @return int 0 on success, negative errno on error
++ */
++static int pmi8998_fg_get_capacity(struct pmi8998_fg_chip *chip, int *val)
++{
++	u8 cap[2];
++	int ret;
++
++	ret = pmi8998_fg_read(chip, cap, BATT_MONOTONIC_SOC, 2);
++	if (ret) {
++		dev_err(chip->dev, "Failed to read capacity: %d", ret);
++		return ret;
++	}
++
++	if (cap[0] != cap[1])
++		cap[0] = cap[0] < cap[1] ? cap[0] : cap[1];
++
++	*val = DIV_ROUND_CLOSEST((cap[0] - 1) * 98, 0xff - 2) + 1;
++
++	return 0;
++}
++
++/**
++ * @brief pmi8998_fg_get_temperature() - Get temperature of battery
++ *
++ * @param chip Pointer to chip
++ * @param val Pointer to store value at
++ * @return int 0 on success, negative errno on error
++ */
++static int pmi8998_fg_get_temperature(struct pmi8998_fg_chip *chip, int *val)
++{
++	int ret, temp;
++	u8 readval[2];
++
++	ret = pmi8998_fg_read(chip, readval, PARAM_ADDR_BATT_TEMP, 2);
++	if (ret) {
++		dev_err(chip->dev, "Failed to read temperature: %d\n", ret);
++		return ret;
++	}
++
++	temp = ((readval[1] & BATT_TEMP_MSB_MASK) << 8) |
++		(readval[0] & BATT_TEMP_LSB_MASK);
++	temp = DIV_ROUND_CLOSEST(temp * 10, 4);
++
++	*val = temp - 2730;
++
++	return 0;
++}
++
++/**
++ * @brief pmi8998_fg_get_current() - Get current being drawn from battery
++ *
++ * @param chip Pointer to chip
++ * @param val Pointer to store value at
++ * @return int 0 on success, negative errno on error
++ */
++static int pmi8998_fg_get_current(struct pmi8998_fg_chip *chip, int *val)
++{
++	s16 temp;
++	u8 readval[2];
++	int ret;
++
++	ret = pmi8998_fg_read(chip, readval, PARAM_ADDR_BATT_CURRENT, 2);
++	if (ret) {
++		dev_err(chip->dev, "Failed to read current: %d\n", ret);
++		return ret;
++	}
++
++	/* handle rev 1 too */
++	temp = (s16)(readval[1] << 8 | readval[0]);
++	*val = div_s64((s64)temp * 488281, 1000);
++
++	/*
++	 * PSY API expects charging batteries to report a positive current, which is inverted
++	 * to what the PMIC reports.
++	 */
++	*val = -*val;
++
++	return 0;
++}
++
++/**
++ * @brief pmi8998_fg_get_voltage() - Get voltage of battery
++ *
++ * @param chip Pointer to chip
++ * @param val Pointer to store value at
++ * @return int 0 on success, negative errno on error
++ */
++static int pmi8998_fg_get_voltage(struct pmi8998_fg_chip *chip, int *val)
++{
++	int temp;
++	u8 readval[2];
++	int ret;
++
++	ret = pmi8998_fg_read(chip, readval, PARAM_ADDR_BATT_VOLTAGE, 2);
++	if (ret) {
++		dev_err(chip->dev, "Failed to read voltage: %d\n", ret);
++		return ret;
++	}
++
++	/* handle rev 1 too */
++	temp = readval[1] << 8 | readval[0];
++	*val = div_u64((u64)temp * 122070, 1000);
++
++	return 0;
++}
++
++/**
++ * @brief pmi8998_fg_get_temp_threshold() - Get configured temperature thresholds
++ *
++ * @param chip Pointer to chip
++ * @param psp Power supply property of temperature limit
++ * @param val Pointer to store value at
++ * @return int 0 on success, negative errno on error
++ */
++static int pmi8998_fg_get_temp_threshold(struct pmi8998_fg_chip *chip,
++					 enum power_supply_property psp, int *val)
++{
++	u8 temp;
++	u16 reg;
++	int ret;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_TEMP_MIN:
++		reg = BATT_INFO_JEITA_COLD;
++		break;
++	case POWER_SUPPLY_PROP_TEMP_MAX:
++		reg = BATT_INFO_JEITA_HOT;
++		break;
++	case POWER_SUPPLY_PROP_TEMP_ALERT_MIN:
++		reg = BATT_INFO_JEITA_COOL;
++		break;
++	case POWER_SUPPLY_PROP_TEMP_ALERT_MAX:
++		reg = BATT_INFO_JEITA_WARM;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	ret = pmi8998_fg_read(chip, &temp, reg, 1);
++	if (ret < 0) {
++		dev_err(chip->dev, "Failed to read JEITA property %d level: %d\n", psp, ret);
++		return ret;
++	}
++
++	/* Resolution is 0.5C. Base is -30C. */
++	*val = (((5 * temp) / 10) - 30) * 10;
++
++	return 0;
++}
++
++/*
++ * Battery power supply
++ */
++
++static enum power_supply_property pmi8998_fg_props[] = {
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_TECHNOLOGY,
++	POWER_SUPPLY_PROP_CAPACITY,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_TEMP,
++	POWER_SUPPLY_PROP_TEMP_MIN,
++	POWER_SUPPLY_PROP_TEMP_MAX,
++	POWER_SUPPLY_PROP_TEMP_ALERT_MIN,
++	POWER_SUPPLY_PROP_TEMP_ALERT_MAX,
++};
++
++static int pmi8998_fg_get_property(struct power_supply *psy,
++				   enum power_supply_property psp,
++				   union power_supply_propval *val)
++{
++	struct pmi8998_fg_chip *chip = power_supply_get_drvdata(psy);
++	int temp, ret = 0;
++
++	dev_dbg(chip->dev, "Getting property: %d", psp);
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_STATUS:
++		/* Get status from charger if available */
++		if (chip->chg_psy &&
++		    chip->status != POWER_SUPPLY_STATUS_UNKNOWN) {
++			val->intval = chip->status;
++		} else {
++			/*
++			 * Fall back to capacity and current-based
++			 * status checking
++			 */
++			ret = pmi8998_fg_get_capacity(chip, &temp);
++			if (ret) {
++				val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
++				break;
++			}
++			if (temp == 100) {
++				val->intval = POWER_SUPPLY_STATUS_FULL;
++				break;
++			}
++
++			ret = pmi8998_fg_get_current(chip, &temp);
++			if (ret) {
++				val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
++				break;
++			}
++			if (temp < 0)
++				val->intval = POWER_SUPPLY_STATUS_CHARGING;
++			else if (temp > 0)
++				val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
++			else
++				val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
++		}
++
++		break;
++	case POWER_SUPPLY_PROP_TECHNOLOGY:
++		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
++		break;
++	case POWER_SUPPLY_PROP_CAPACITY:
++		ret = pmi8998_fg_get_capacity(chip, &val->intval);
++		break;
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++		ret = pmi8998_fg_get_current(chip, &val->intval);
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		ret = pmi8998_fg_get_voltage(chip, &val->intval);
++		break;
++	case POWER_SUPPLY_PROP_PRESENT:
++		val->intval = 1;
++		break;
++	case POWER_SUPPLY_PROP_TEMP:
++		ret = pmi8998_fg_get_temperature(chip, &val->intval);
++		break;
++	case POWER_SUPPLY_PROP_TEMP_MIN:
++	case POWER_SUPPLY_PROP_TEMP_MAX:
++	case POWER_SUPPLY_PROP_TEMP_ALERT_MIN:
++	case POWER_SUPPLY_PROP_TEMP_ALERT_MAX:
++		ret = pmi8998_fg_get_temp_threshold(chip, psp, &val->intval);
++		break;
++	default:
++		dev_err(chip->dev, "invalid property: %d\n", psp);
++		return -EINVAL;
++	}
++
++	return ret;
++}
++
++static const struct power_supply_desc batt_psy_desc = {
++	.name = "qcom-battery",
++	.type = POWER_SUPPLY_TYPE_BATTERY,
++	.properties = pmi8998_fg_props,
++	.num_properties = ARRAY_SIZE(pmi8998_fg_props),
++	.get_property = pmi8998_fg_get_property,
++};
++
++/*
++ * Init functions
++ */
++
++static int pmi8998_fg_iacs_clear_sequence(struct pmi8998_fg_chip *chip)
++{
++	u8 temp;
++	int ret;
++
++	/* clear the error */
++	ret = pmi8998_fg_masked_write(chip, MEM_INTF_IMA_CFG, BIT(2), BIT(2));
++	if (ret) {
++		dev_err(chip->dev, "Failed to write IMA_CFG: %d\n", ret);
++		return ret;
++	}
++
++	temp = 0x4;
++	ret = pmi8998_fg_write(chip, &temp, MEM_INTF_ADDR_LSB + 1, 1);
++	if (ret) {
++		dev_err(chip->dev, "Failed to write MEM_INTF_ADDR_MSB: %d\n", ret);
++		return ret;
++	}
++
++	temp = 0x0;
++	ret = pmi8998_fg_write(chip, &temp, MEM_INTF_WR_DATA0 + 3, 1);
++	if (ret) {
++		dev_err(chip->dev, "Failed to write WR_DATA3: %d\n", ret);
++		return ret;
++	}
++
++	ret = pmi8998_fg_read(chip, &temp, MEM_INTF_RD_DATA0 + 3, 1);
++	if (ret) {
++		dev_err(chip->dev, "Failed to write RD_DATA3: %d\n", ret);
++		return ret;
++	}
++
++	ret = pmi8998_fg_masked_write(chip, MEM_INTF_IMA_CFG, BIT(2), 0);
++	if (ret) {
++		dev_err(chip->dev, "Failed to write IMA_CFG: %d\n", ret);
++		return ret;
++	}
++
++	return 0;
++}
++
++static int pmi8998_fg_clear_ima(struct pmi8998_fg_chip *chip, bool check_hw_sts)
++{
++	u8 err_sts, exp_sts, hw_sts;
++	bool run_err_clr_seq = false;
++	int ret;
++
++	ret = pmi8998_fg_read(chip, &err_sts, MEM_INTF_IMA_ERR_STS, 1);
++	if (ret) {
++		dev_err(chip->dev, "Failed to read IMA_ERR_STS: %d\n", ret);
++		return ret;
++	}
++
++	ret = pmi8998_fg_read(chip, &exp_sts,
++			      MEM_INTF_IMA_EXP_STS, 1);
++	if (ret) {
++		dev_err(chip->dev, "Failed to read IMA_EXP_STS: %d\n", ret);
++		return ret;
++	}
++
++	if (check_hw_sts) {
++		ret = pmi8998_fg_read(chip, &hw_sts,
++				      MEM_INTF_IMA_HW_STS, 1);
++		if (ret) {
++			dev_err(chip->dev, "Failed to read IMA_HW_STS: %d\n", ret);
++			return ret;
++		}
++		/*
++		 * Lower nibble should be equal to upper nibble before SRAM
++		 * transactions begins from SW side.
++		 */
++		if ((hw_sts & 0x0f) != hw_sts >> 4) {
++			dev_dbg(chip->dev, "IMA HW not in correct state, hw_sts=%x\n",
++				hw_sts);
++			run_err_clr_seq = true;
++		}
++	}
++
++	if (exp_sts & (BIT(0) | BIT(1) | BIT(3) |
++		BIT(4) | BIT(5) | BIT(6) |
++		BIT(7))) {
++		dev_dbg(chip->dev, "IMA exception bit set, exp_sts=%x\n", exp_sts);
++		run_err_clr_seq = true;
++	}
++
++	if (run_err_clr_seq) {
++		ret = pmi8998_fg_iacs_clear_sequence(chip);
++		if (!ret)
++			return -EAGAIN;
++	}
++
++	return 0;
++}
++
++static irqreturn_t pmi8998_fg_handle_soc_delta(int irq, void *data)
++{
++	struct pmi8998_fg_chip *chip = data;
++
++	/* Signal change in state of charge */
++	power_supply_changed(chip->batt_psy);
++	dev_dbg(chip->dev, "SOC changed");
++
++	return IRQ_HANDLED;
++}
++
++static void pmi8998_fg_status_changed_worker(struct work_struct *work)
++{
++	struct pmi8998_fg_chip *chip = container_of(work, struct pmi8998_fg_chip,
++						    status_changed_work.work);
++
++	power_supply_changed(chip->batt_psy);
++}
++
++static int pmi8998_fg_notifier_call(struct notifier_block *nb, unsigned long val, void *v)
++{
++	struct pmi8998_fg_chip *chip = container_of(nb, struct pmi8998_fg_chip, nb);
++	struct power_supply *psy = v;
++	union power_supply_propval propval;
++	int ret;
++
++	if (psy == chip->chg_psy) {
++		ret = power_supply_get_property(psy,
++						POWER_SUPPLY_PROP_STATUS, &propval);
++		if (ret)
++			chip->status = POWER_SUPPLY_STATUS_UNKNOWN;
++		else
++			chip->status = propval.intval;
++
++		power_supply_changed(chip->batt_psy);
++
++		if (chip->status == POWER_SUPPLY_STATUS_UNKNOWN) {
++			/*
++			 * REVISIT: Find better solution or remove current-based
++			 * status checking once checking is properly implemented
++			 * in charger drivers
++
++			 * Sometimes it take a while for current to stabilize,
++			 * so signal property change again later to make sure
++			 * current-based status is properly detected.
++			 */
++			cancel_delayed_work_sync(&chip->status_changed_work);
++			schedule_delayed_work(&chip->status_changed_work,
++					      msecs_to_jiffies(1000));
++		}
++	}
++
++	return NOTIFY_OK;
++}
++
++static int pmi8998_fg_probe(struct platform_device *pdev)
++{
++	struct power_supply_config supply_config = {};
++	struct pmi8998_fg_chip *chip;
++	const __be32 *prop_addr;
++	int irq;
++	u8 dma_status;
++	bool error_present;
++	int ret;
++
++	chip = devm_kzalloc(&pdev->dev, sizeof(*chip), GFP_KERNEL);
++	if (!chip)
++		return -ENOMEM;
++
++	chip->dev = &pdev->dev;
++
++	chip->regmap = dev_get_regmap(pdev->dev.parent, NULL);
++	if (!chip->regmap) {
++		dev_err(chip->dev, "Failed to locate the regmap\n");
++		return -ENODEV;
++	}
++
++	/* Get base address */
++	prop_addr = of_get_address(pdev->dev.of_node, 0, NULL, NULL);
++	if (!prop_addr) {
++		dev_err(chip->dev, "Failed to read SOC base address from dt\n");
++		return -EINVAL;
++	}
++	chip->base = be32_to_cpu(*prop_addr);
++
++	/*
++	 * Change the FG_MEM_INT interrupt to track IACS_READY
++	 * condition instead of end-of-transaction. This makes sure
++	 * that the next transaction starts only after the hw is ready.
++	 * IACS_INTR_SRC_SLCT is BIT(3)
++	 */
++	ret = pmi8998_fg_masked_write(chip, MEM_INTF_IMA_CFG, BIT(3), BIT(3));
++	if (ret) {
++		dev_err(chip->dev,
++			"Failed to configure interrupt sourete: %d\n", ret);
++		return ret;
++	}
++
++	ret = pmi8998_fg_clear_ima(chip, true);
++	if (ret && ret != -EAGAIN) {
++		dev_err(chip->dev, "Failed to clear IMA exception: %d\n", ret);
++		return ret;
++	}
++
++	/* Check and clear DMA errors */
++	ret = pmi8998_fg_read(chip, &dma_status, MEM_IF_DMA_STS, 1);
++	if (ret < 0) {
++		dev_err(chip->dev, "Failed to read dma_status: %d\n", ret);
++		return ret;
++	}
++
++	error_present = dma_status & (BIT(1) | BIT(2));
++	ret = pmi8998_fg_masked_write(chip, MEM_IF_DMA_CTL, BIT(0),
++				      error_present ? BIT(0) : 0);
++	if (ret < 0) {
++		dev_err(chip->dev, "Failed to write dma_ctl: %d\n", ret);
++		return ret;
++	}
++
++	supply_config.drv_data = chip;
++	supply_config.fwnode = dev_fwnode(&pdev->dev);
++
++	chip->batt_psy = devm_power_supply_register(chip->dev,
++						    &batt_psy_desc, &supply_config);
++	if (IS_ERR(chip->batt_psy)) {
++		if (PTR_ERR(chip->batt_psy) != -EPROBE_DEFER)
++			dev_err(&pdev->dev, "Failed to register battery\n");
++		return PTR_ERR(chip->batt_psy);
++	}
++
++	platform_set_drvdata(pdev, chip);
++
++	/* Get soc-delta IRQ */
++	irq = of_irq_get_byname(pdev->dev.of_node, "soc-delta");
++	if (irq < 0) {
++		dev_err(&pdev->dev, "Failed to get irq soc-delta byname: %d\n",
++			irq);
++		return irq;
++	}
++
++	ret = devm_request_threaded_irq(chip->dev, irq, NULL,
++					pmi8998_fg_handle_soc_delta,
++					IRQF_ONESHOT, "soc-delta", chip);
++	if (ret < 0) {
++		dev_err(&pdev->dev, "Failed to request soc-delta IRQ: %d\n", ret);
++		return ret;
++	}
++
++	/* Optional: Get charger power supply for status checking */
++	chip->chg_psy = power_supply_get_by_reference(of_fwnode_handle(chip->dev->of_node),
++						      "power-supplies");
++	if (IS_ERR(chip->chg_psy)) {
++		ret = PTR_ERR(chip->chg_psy);
++		dev_warn(chip->dev, "Failed to get charger supply: %d\n", ret);
++		chip->chg_psy = NULL;
++	}
++
++	if (chip->chg_psy) {
++		INIT_DELAYED_WORK(&chip->status_changed_work,
++				  pmi8998_fg_status_changed_worker);
++
++		chip->nb.notifier_call = pmi8998_fg_notifier_call;
++		ret = power_supply_reg_notifier(&chip->nb);
++		if (ret) {
++			dev_err(chip->dev,
++				"Failed to register notifier: %d\n", ret);
++			return ret;
++		}
++	}
++
++	return 0;
++}
++
++static const struct of_device_id fg_match_id_table[] = {
++	{ .compatible = "qcom,pmi8998-fg" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, fg_match_id_table);
++
++static struct platform_driver pmi8998_fg_driver = {
++	.probe = pmi8998_fg_probe,
++	.driver = {
++		.name = "pmi8998-fg",
++		.of_match_table = fg_match_id_table,
++	},
++};
++
++module_platform_driver(pmi8998_fg_driver);
++
++MODULE_AUTHOR("Casey Connolly <casey@connolly.tech>");
++MODULE_AUTHOR("Joel Selvaraj <foss@joelselvaraj.com>");
++MODULE_AUTHOR("Yassine Oudjana <y.oudjana@protonmail.com>");
++MODULE_DESCRIPTION("Qualcomm PMI8998 Fuel Gauge Driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+index c9b2eefbd..8dfb43e73 100644
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -3108,6 +3108,35 @@ static int ufshcd_init_cmd_priv(struct Scsi_Host *host, struct scsi_cmnd *cmd)
+ 	return 0;
+ }
+ 
++/* Only discovery, reads and power transitions are needed by the inventory
++ * probe. Filter before building a UPIU, even before userspace starts.
++ */
++static bool walleye_inventory_cmd(const unsigned char *cdb)
++{
++	switch (cdb[0]) {
++	case TEST_UNIT_READY:
++	case REQUEST_SENSE:
++	case INQUIRY:
++	case REPORT_LUNS:
++	case READ_CAPACITY:
++	case MODE_SENSE:
++	case MODE_SENSE_10:
++	case LOG_SENSE:
++	case READ_6:
++	case READ_10:
++	case READ_12:
++	case READ_16:
++	case START_STOP:
++		return true;
++	case SERVICE_ACTION_IN_16:
++		return (cdb[1] & 0x1f) == SAI_READ_CAPACITY_16;
++	case MAINTENANCE_IN:
++		return (cdb[1] & 0x1f) == MI_REPORT_SUPPORTED_OPERATION_CODES;
++	default:
++		return false;
++	}
++}
++
+ /**
+  * ufshcd_queuecommand - main entry point for SCSI requests
+  * @host: SCSI host pointer
+@@ -3123,6 +3152,12 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
+ 	int err = 0;
+ 	struct ufs_hw_queue *hwq = NULL;
+ 
++	if (!walleye_inventory_cmd(cmd->cmnd)) {
++		scsi_set_sense(cmd, 0, DATA_PROTECT, LU_SOFTWARE_WRITE_PROTECTED);
++		scsi_done(cmd);
++		return 0;
++	}
++
+ 	switch (hba->ufshcd_state) {
+ 	case UFSHCD_STATE_OPERATIONAL:
+ 		break;
+@@ -3494,6 +3529,27 @@ static int ufshcd_query_flag_retry(struct ufs_hba *hba,
+ 	return ret;
+ }
+ 
++/*
++ * A write of fPurgeEnable (set, clear or toggle) must not reach a device that
++ * carries UFS_DEVICE_QUIRK_NO_PURGE, by any path that builds the query.
++ */
++static bool ufshcd_purge_refused(struct ufs_hba *hba, u8 opcode, u8 idn)
++{
++	if (idn != QUERY_FLAG_IDN_PURGE_ENABLE ||
++	    !(hba->dev_quirks & UFS_DEVICE_QUIRK_NO_PURGE))
++		return false;
++
++	switch (opcode) {
++	case UPIU_QUERY_OPCODE_SET_FLAG:
++	case UPIU_QUERY_OPCODE_CLEAR_FLAG:
++	case UPIU_QUERY_OPCODE_TOGGLE_FLAG:
++		dev_warn_ratelimited(hba->dev, "%s: purge refused on this device\n", __func__);
++		return true;
++	default:
++		return false;
++	}
++}
++
+ /**
+  * ufshcd_query_flag() - API function for sending flag query requests
+  * @hba: per-adapter instance
+@@ -3515,6 +3571,9 @@ int ufshcd_query_flag(struct ufs_hba *hba, enum query_opcode opcode,
+ 
+ 	BUG_ON(!hba);
+ 
++	if (ufshcd_purge_refused(hba, opcode, idn))
++		return -EPERM;
++
+ 	ufshcd_dev_man_lock(hba);
+ 
+ 	ufshcd_init_query(hba, &request, &response, opcode, idn, index,
+@@ -7760,6 +7819,13 @@ static int ufshcd_issue_devman_upiu_cmd(struct ufs_hba *hba,
+ 	if (WARN_ON_ONCE(!cmd))
+ 		return -ENOMEM;
+ 
++	/* the UPIU is judged by what the device receives, not by the caller's msgcode */
++	if ((req_upiu->header.transaction_code & 0x3f) == UPIU_TRANSACTION_QUERY_REQ &&
++	    ufshcd_purge_refused(hba, req_upiu->qr.opcode, req_upiu->qr.idn)) {
++		err = -EPERM;
++		goto put_dev_mgmt_cmd;
++	}
++
+ 	tag = scsi_cmd_to_rq(cmd)->tag;
+ 
+ 	ufshcd_setup_dev_cmd(hba, cmd, cmd_type, 0, tag);
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+index a9ee9cd97..c840decfb 100644
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -516,6 +516,28 @@ static u32 ufs_qcom_get_hs_gear(struct ufs_hba *hba)
+ 	return UFS_HS_G3;
+ }
+ 
++/*
++ * A PHY whose tables follow the host's revision learns it here: before it is
++ * powered on, and once at init so that a revision it refuses stops the probe
++ * before the card is reset and the host enabled.
++ */
++static int ufs_qcom_phy_configure(struct ufs_qcom_host *host)
++{
++	union phy_configure_opts phy_opts;
++	int ret;
++
++	phy_opts.ufs.hw_ver_major = host->hw_ver.major;
++	phy_opts.ufs.hw_ver_minor = host->hw_ver.minor;
++	phy_opts.ufs.hw_ver_step = host->hw_ver.step;
++	ret = phy_configure(host->generic_phy, &phy_opts);
++	if (ret && ret != -EOPNOTSUPP) {
++		dev_err(host->hba->dev, "phy configure failed, ret = %d\n", ret);
++		return ret;
++	}
++
++	return 0;
++}
++
+ static int ufs_qcom_power_up_sequence(struct ufs_hba *hba)
+ {
+ 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+@@ -555,6 +577,10 @@ static int ufs_qcom_power_up_sequence(struct ufs_hba *hba)
+ 	if (ret)
+ 		goto out_disable_phy;
+ 
++	ret = ufs_qcom_phy_configure(host);
++	if (ret)
++		goto out_disable_phy;
++
+ 	/* power on phy - start serdes and phy's power and clocks */
+ 	ret = phy_power_on(phy);
+ 	if (ret) {
+@@ -1312,9 +1338,15 @@ static int ufs_qcom_apply_dev_quirks(struct ufs_hba *hba)
+ 
+ /* UFS device-specific quirks */
+ static struct ufs_dev_quirk ufs_qcom_dev_fixups[] = {
++	/*
++	 * The Pixel 2's card. The vendor kernel runs it with this one quirk
++	 * (its Hynix entries match other model prefixes), and the purge guard
++	 * is ours: Android never sends fPurgeEnable to it.
++	 */
+ 	{ .wmanufacturerid = UFS_VENDOR_SKHYNIX,
+-	  .model = UFS_ANY_MODEL,
+-	  .quirk = UFS_DEVICE_QUIRK_DELAY_BEFORE_LPM },
++	  .model = "H28U74301AMR",
++	  .quirk = UFS_DEVICE_QUIRK_HOST_PA_SAVECONFIGTIME |
++		   UFS_DEVICE_QUIRK_NO_PURGE },
+ 	{ .wmanufacturerid = UFS_VENDOR_WDC,
+ 	  .model = UFS_ANY_MODEL,
+ 	  .quirk = UFS_DEVICE_QUIRK_HOST_PA_TACTIVATE },
+@@ -1656,6 +1688,21 @@ static int ufs_qcom_init(struct ufs_hba *hba)
+ 	ufs_qcom_get_controller_revision(hba, &host->hw_ver.major,
+ 		&host->hw_ver.minor, &host->hw_ver.step);
+ 
++	dev_info(dev, "UFS_HW_VERSION %u.%u.%u\n", host->hw_ver.major,
++		 host->hw_ver.minor, host->hw_ver.step);
++
++	/*
++	 * Read-only: what the bootloader left running, read at the same point
++	 * and clock state as UFS_HW_VERSION above (rails and clocks are on).
++	 */
++	dev_info(dev, "UFS_HOST_LEFT HCS 0x%08x HCE 0x%08x\n",
++		 ufshcd_readl(hba, REG_CONTROLLER_STATUS),
++		 ufshcd_readl(hba, REG_CONTROLLER_ENABLE));
++
++	err = ufs_qcom_phy_configure(host);
++	if (err)
++		goto out_variant_clear;
++
+ 	host->dev_ref_clk_ctrl_mmio = hba->mmio_base + REG_UFS_CFG1;
+ 	host->dev_ref_clk_en_mask = BIT(26);
+ 
+diff --git a/drivers/watchdog/pm8916_wdt.c b/drivers/watchdog/pm8916_wdt.c
+index 16778c67d..0695a0234 100644
+--- a/drivers/watchdog/pm8916_wdt.c
++++ b/drivers/watchdog/pm8916_wdt.c
+@@ -1,11 +1,13 @@
+ // SPDX-License-Identifier: GPL-2.0
+ #include <linux/bitops.h>
++#include <linux/delay.h>
+ #include <linux/interrupt.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/property.h>
+ #include <linux/platform_device.h>
++#include <linux/pm_wakeirq.h>
+ #include <linux/regmap.h>
+ #include <linux/watchdog.h>
+ 
+@@ -15,6 +17,9 @@
+ #define PON_POFF_REASON2_UVLO		BIT(5)
+ #define PON_POFF_REASON2_OTST3		BIT(6)
+ 
++/* Second generation PON (PM8998 and later): the reasons moved, PMIC_WD kept its bit */
++#define PON_GEN2_POFF_REASON1		0xc5
++
+ #define PON_INT_RT_STS			0x10
+ #define PMIC_WD_BARK_STS_BIT		BIT(6)
+ 
+@@ -25,6 +30,7 @@
+ #define RESET_TYPE_WARM			0x01
+ #define RESET_TYPE_SHUTDOWN		0x04
+ #define RESET_TYPE_HARD			0x07
++#define RESET_TYPE_MASK			GENMASK(3, 0)
+ 
+ #define PON_PMIC_WD_RESET_S2_CTL2	0x57
+ #define S2_RESET_EN_BIT			BIT(7)
+@@ -36,10 +42,16 @@
+ #define PM8916_WDT_MIN_TIMEOUT		1
+ #define PM8916_WDT_MAX_TIMEOUT		127
+ 
++struct pm8916_wdt_data {
++	unsigned int poff_reason;	/* the first power-off reason register */
++	bool poff_reason2;		/* a second follows it: UVLO, OTST3 */
++};
++
+ struct pm8916_wdt {
+ 	struct regmap *regmap;
+ 	struct watchdog_device wdev;
+ 	u32 baseaddr;
++	bool armed_in_suspend;
+ };
+ 
+ static int pm8916_wdt_start(struct watchdog_device *wdev)
+@@ -84,6 +96,57 @@ static int pm8916_wdt_configure_timers(struct watchdog_device *wdev)
+ 			    wdev->pretimeout);
+ }
+ 
++/*
++ * The PON takes a new S2 reset type only while S2 is disabled, and needs
++ * about ten sleep-clock cycles (32 kHz) between the two writes: the same
++ * dance the PON's other S2 resets need. Written blind while the firmware
++ * left the watchdog running, the type the firmware chose stays, and that
++ * may be a shutdown. Read it back so a type that did not take fails loudly.
++ */
++static int pm8916_wdt_set_reset_type(struct pm8916_wdt *wdt,
++				     struct device *dev, bool running)
++{
++	unsigned int ctl;
++	int err;
++
++	if (running) {
++		err = regmap_update_bits(wdt->regmap,
++					 wdt->baseaddr + PON_PMIC_WD_RESET_S2_CTL2,
++					 S2_RESET_EN_BIT, 0);
++		if (err)
++			return err;
++		usleep_range(500, 1000);
++	}
++
++	err = regmap_read(wdt->regmap, wdt->baseaddr + PON_PMIC_WD_RESET_S2_CTL,
++			  &ctl);
++	if (err)
++		return err;
++	dev_dbg(dev, "S2 reset control was %#x\n", ctl);
++
++	err = regmap_update_bits(wdt->regmap,
++				 wdt->baseaddr + PON_PMIC_WD_RESET_S2_CTL,
++				 RESET_TYPE_MASK, RESET_TYPE_HARD);
++	if (err)
++		return err;
++
++	err = regmap_read(wdt->regmap, wdt->baseaddr + PON_PMIC_WD_RESET_S2_CTL,
++			  &ctl);
++	if (err)
++		return err;
++	if ((ctl & RESET_TYPE_MASK) != RESET_TYPE_HARD)
++		return -EIO;
++
++	if (running) {
++		usleep_range(500, 1000);
++		return regmap_update_bits(wdt->regmap,
++					  wdt->baseaddr + PON_PMIC_WD_RESET_S2_CTL2,
++					  S2_RESET_EN_BIT, S2_RESET_EN_BIT);
++	}
++
++	return 0;
++}
++
+ static int pm8916_wdt_set_timeout(struct watchdog_device *wdev,
+ 				  unsigned int timeout)
+ {
+@@ -109,8 +172,19 @@ static irqreturn_t pm8916_wdt_isr(int irq, void *arg)
+ 	if (err)
+ 		return IRQ_HANDLED;
+ 
+-	if (sts & PMIC_WD_BARK_STS_BIT)
+-		watchdog_notify_pretimeout(&wdt->wdev);
++	if (!(sts & PMIC_WD_BARK_STS_BIT))
++		return IRQ_HANDLED;
++
++	/*
++	 * A bark while the watchdog was kept running through suspend is the
++	 * wakeup asked for: the system is awake again, so pet it.
++	 */
++	if (READ_ONCE(wdt->armed_in_suspend)) {
++		pm8916_wdt_ping(&wdt->wdev);
++		return IRQ_HANDLED;
++	}
++
++	watchdog_notify_pretimeout(&wdt->wdev);
+ 
+ 	return IRQ_HANDLED;
+ }
+@@ -141,10 +215,15 @@ static int pm8916_wdt_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+ 	struct pm8916_wdt *wdt;
++	const struct pm8916_wdt_data *data;
+ 	struct device *parent;
+ 	unsigned int val;
+ 	int err, irq;
+-	u8 poff[2];
++	u8 poff[2] = { };
++
++	data = device_get_match_data(dev);
++	if (!data)
++		return -ENODEV;
+ 
+ 	wdt = devm_kzalloc_obj(dev, *wdt);
+ 	if (!wdt)
+@@ -177,6 +256,18 @@ static int pm8916_wdt_probe(struct platform_device *pdev)
+ 		if (err)
+ 			return err;
+ 
++		/*
++		 * Capable of waking the system, but not enabled to: keeping
++		 * the watchdog running through suspend is the user's choice
++		 * (power/wakeup), as it wakes the system every pretimeout.
++		 */
++		if (device_property_read_bool(dev, "wakeup-source")) {
++			device_set_wakeup_capable(dev, true);
++			err = devm_pm_set_wake_irq(dev, irq);
++			if (err)
++				return err;
++		}
++
+ 		wdt->wdev.info = &pm8916_wdt_pt_ident;
+ 	} else {
+ 		if (irq == -EPROBE_DEFER)
+@@ -185,8 +276,8 @@ static int pm8916_wdt_probe(struct platform_device *pdev)
+ 		wdt->wdev.info = &pm8916_wdt_ident;
+ 	}
+ 
+-	err = regmap_bulk_read(wdt->regmap, wdt->baseaddr + PON_POFF_REASON1,
+-			       &poff, ARRAY_SIZE(poff));
++	err = regmap_bulk_read(wdt->regmap, wdt->baseaddr + data->poff_reason,
++			       &poff, data->poff_reason2 ? 2 : 1);
+ 	if (err) {
+ 		dev_err(dev, "failed to read POFF reason: %d\n", err);
+ 		return err;
+@@ -209,12 +300,9 @@ static int pm8916_wdt_probe(struct platform_device *pdev)
+ 	if (val & S2_RESET_EN_BIT)
+ 		set_bit(WDOG_HW_RUNNING, &wdt->wdev.status);
+ 
+-	/* Configure watchdog to hard-reset mode */
+-	err = regmap_write(wdt->regmap,
+-			   wdt->baseaddr + PON_PMIC_WD_RESET_S2_CTL,
+-			   RESET_TYPE_HARD);
++	err = pm8916_wdt_set_reset_type(wdt, dev, val & S2_RESET_EN_BIT);
+ 	if (err) {
+-		dev_err(dev, "failed configure watchdog\n");
++		dev_err(dev, "failed configure watchdog: %d\n", err);
+ 		return err;
+ 	}
+ 
+@@ -230,6 +318,13 @@ static int pm8916_wdt_probe(struct platform_device *pdev)
+ 	watchdog_init_timeout(&wdt->wdev, 0, dev);
+ 	pm8916_wdt_configure_timers(&wdt->wdev);
+ 
++	/*
++	 * S2 outlives a reset of the SoC: left enabled, it bites the next
++	 * kernel, and one without this driver resets every timeout seconds.
++	 */
++	watchdog_stop_on_reboot(&wdt->wdev);
++	watchdog_stop_on_unregister(&wdt->wdev);
++
+ 	return devm_watchdog_register_device(dev, &wdt->wdev);
+ }
+ 
+@@ -237,27 +332,53 @@ static int pm8916_wdt_suspend(struct device *dev)
+ {
+ 	struct pm8916_wdt *wdt = dev_get_drvdata(dev);
+ 
+-	if (watchdog_active(&wdt->wdev))
+-		return pm8916_wdt_stop(&wdt->wdev);
++	if (!watchdog_active(&wdt->wdev))
++		return 0;
+ 
+-	return 0;
++	/*
++	 * Allowed to wake the system, and given a pretimeout to do it by:
++	 * keep counting through suspend. The bark wakes the system, which
++	 * pets the watchdog; a system that does not come back is reset by
++	 * the bite, pretimeout seconds later.
++	 */
++	if (device_may_wakeup(dev) && wdt->wdev.pretimeout) {
++		WRITE_ONCE(wdt->armed_in_suspend, true);
++		return pm8916_wdt_ping(&wdt->wdev);
++	}
++
++	return pm8916_wdt_stop(&wdt->wdev);
+ }
+ 
+ static int pm8916_wdt_resume(struct device *dev)
+ {
+ 	struct pm8916_wdt *wdt = dev_get_drvdata(dev);
+ 
+-	if (watchdog_active(&wdt->wdev))
+-		return pm8916_wdt_start(&wdt->wdev);
++	if (!watchdog_active(&wdt->wdev))
++		return 0;
+ 
+-	return 0;
++	if (READ_ONCE(wdt->armed_in_suspend)) {
++		WRITE_ONCE(wdt->armed_in_suspend, false);
++		return pm8916_wdt_ping(&wdt->wdev);
++	}
++
++	return pm8916_wdt_start(&wdt->wdev);
+ }
+ 
+ static DEFINE_SIMPLE_DEV_PM_OPS(pm8916_wdt_pm_ops, pm8916_wdt_suspend,
+ 			 pm8916_wdt_resume);
+ 
++static const struct pm8916_wdt_data pm8916_wdt_data = {
++	.poff_reason = PON_POFF_REASON1,
++	.poff_reason2 = true,
++};
++
++static const struct pm8916_wdt_data pm8998_wdt_data = {
++	.poff_reason = PON_GEN2_POFF_REASON1,
++};
++
+ static const struct of_device_id pm8916_wdt_id_table[] = {
+-	{ .compatible = "qcom,pm8916-wdt" },
++	{ .compatible = "qcom,pm8916-wdt", .data = &pm8916_wdt_data },
++	{ .compatible = "qcom,pm8998-wdt", .data = &pm8998_wdt_data },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, pm8916_wdt_id_table);
+diff --git a/include/linux/phy/phy-ufs.h b/include/linux/phy/phy-ufs.h
+new file mode 100644
+index 000000000..7239765a0
+--- /dev/null
++++ b/include/linux/phy/phy-ufs.h
+@@ -0,0 +1,27 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * UFS host controller revision, handed to a UFS PHY that needs it.
++ */
++
++#ifndef __PHY_UFS_H_
++#define __PHY_UFS_H_
++
++#include <linux/types.h>
++
++/**
++ * struct phy_configure_opts_ufs - UFS PHY configuration set
++ * @hw_ver_major:	Major number of the host's UFS_HW_VERSION (bits 31:28).
++ * @hw_ver_minor:	Minor number (bits 27:16).
++ * @hw_ver_step:	Step number (bits 15:0).
++ *
++ * Some QMP UFS PHYs are programmed with a table that depends on the
++ * revision of the UFS host they sit next to. The host driver reads the
++ * revision and passes it here before the PHY is powered on.
++ */
++struct phy_configure_opts_ufs {
++	u8	hw_ver_major;
++	u16	hw_ver_minor;
++	u16	hw_ver_step;
++};
++
++#endif /* __PHY_UFS_H_ */
+diff --git a/include/linux/phy/phy.h b/include/linux/phy/phy.h
+index c480d6cb4..46281b3dd 100644
+--- a/include/linux/phy/phy.h
++++ b/include/linux/phy/phy.h
+@@ -21,6 +21,7 @@
+ #include <linux/phy/phy-lvds.h>
+ #include <linux/phy/phy-mipi-dphy.h>
+ #include <linux/phy/phy-thunderbolt.h>
++#include <linux/phy/phy-ufs.h>
+ 
+ struct phy;
+ 
+@@ -75,12 +76,15 @@ union phy_notify {
+  *		the LVDS phy mode.
+  * @hdmi:	Configuration set applicable for phys supporting
+  *		the HDMI phy mode.
++ * @ufs:	Configuration set applicable for phys supporting
++ *		UFS, the revision of the host next to them.
+  */
+ union phy_configure_opts {
+ 	struct phy_configure_opts_mipi_dphy	mipi_dphy;
+ 	struct phy_configure_opts_dp		dp;
+ 	struct phy_configure_opts_lvds		lvds;
+ 	struct phy_configure_opts_hdmi		hdmi;
++	struct phy_configure_opts_ufs		ufs;
+ };
+ 
+ /**
+diff --git a/include/ufs/ufs_quirks.h b/include/ufs/ufs_quirks.h
+index e9c59ec1c..31b03f44e 100644
+--- a/include/ufs/ufs_quirks.h
++++ b/include/ufs/ufs_quirks.h
+@@ -109,4 +109,11 @@ struct ufs_dev_quirk {
+ /* Some UFS 4 devices do not support the qTimestamp attribute */
+ #define UFS_DEVICE_QUIRK_NO_TIMESTAMP_SUPPORT	(1 << 13)
+ 
++/*
++ * Never send the purge flag (fPurgeEnable) to this device. A Hynix card on
++ * a Qualcomm host is reported (not verified here) to lose its bootloader to a
++ * purge; Sony kernels are not known to send it.
++ */
++#define UFS_DEVICE_QUIRK_NO_PURGE		(1 << 14)
++
+ #endif /* UFS_QUIRKS_H_ */

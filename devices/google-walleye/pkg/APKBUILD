@@ -1,0 +1,21 @@
+# Maintainer: Henrik Vatnar <1126010+henrik-vatnar@users.noreply.github.com>
+pkgname=cheip-device-google-walleye
+pkgver=0.1.0
+pkgrel=0
+pkgdesc="Cheip OS display settings and camera buffer access for the Google Pixel 2"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends="cheip-shell"
+source="shell.env 70-walleye-camera.rules"
+options="!check"
+
+package() {
+	install -Dm644 "$srcdir/shell.env" "$pkgdir/var/lib/cheip/shell.env"
+	install -Dm644 "$srcdir/70-walleye-camera.rules" "$pkgdir/usr/lib/udev/rules.d/70-walleye-camera.rules"
+}
+
+sha512sums="
+00ce5df42992027b8540afe0407433ee8be5e91b1add0fa1ce92d656d9cc7494ac7b11dd0652ad2e7fe610d929eab09aa09077edd13173e9c7fd490cb82be6e5  shell.env
+f415da2bc0fedf2183969c4b282e9fe6e2938fb224cc208084b6b4328a08dffb51140af26738fb0cc174125b0510ba0aafb035b103c7c7edd5d7f2fc435a969c  70-walleye-camera.rules
+"

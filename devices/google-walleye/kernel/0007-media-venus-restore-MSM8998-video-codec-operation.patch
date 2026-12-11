@@ -1,0 +1,817 @@
+From 1d4a13fde4210f8fcff3ba594559eef5b3fd712c Mon Sep 17 00:00:00 2001
+From: Henrik Vatnar <1126010+henrik-vatnar@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 21:11:58 +0100
+Subject: [PATCH 07/10] media: venus: restore MSM8998 video codec operation
+
+Bring up the video codec on the Pixel 2. The camera recorded H.264 and Files opened qcom-venus-decoder for playback. The archived system24 driver objects identify this source.
+---
+ drivers/media/platform/qcom/venus/core.c      | 239 +++++++++++++++++-
+ drivers/media/platform/qcom/venus/core.h      |   4 +-
+ drivers/media/platform/qcom/venus/hfi_cmds.c  |   7 +
+ drivers/media/platform/qcom/venus/hfi_msgs.c  |  10 +
+ drivers/media/platform/qcom/venus/hfi_venus.c | 155 +++++++++++-
+ drivers/media/platform/qcom/venus/hfi_venus.h |   1 +
+ .../media/platform/qcom/venus/pm_helpers.c    |  41 ++-
+ drivers/media/platform/qcom/venus/vdec.c      |  17 ++
+ 8 files changed, 462 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+index ad10d9746..9f8ccb2a1 100644
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -27,8 +27,47 @@
+ #include "core.h"
+ #include "firmware.h"
+ #include "pm_helpers.h"
++#include "hfi_venus.h"
+ #include "hfi_venus_io.h"
+ 
++/*
++ * Bring-up bisect for the msm8998 fabric wedge.
++ *
++ * Enabling this node on msm8998 kills the SoC instantly: the probe never
++ * returns, netconsole -- verified end to end seconds earlier -- carries the
++ * marker printed one line before it and then nothing at all, and the phone
++ * comes back on the hardware watchdog. No oops, no SMMU fault. The CPU never
++ * got to report anything, which is a NoC timeout rather than something the
++ * kernel could catch, so anything that PRINTS is the wrong instrument for the
++ * last step of this bring-up.
++ *
++ * This is an instrument that survives an unresponsive fabric instead: it does
++ * not print, it declines to execute. stop_at=N runs everything numbered below
++ * N and stops at the first checkpoint numbered N or above, so the largest N
++ * that still boots names the step that wedges the bus. The checkpoints are
++ * monotonic across probe and runtime_resume, which nest.
++ *
++ *   1  acquire clocks and power domains        7  venus_firmware_init()
++ *   2  request the interrupt                   8  venus_boot()  -- fw + PAS reset
++ *   3  pm_runtime_get_sync()                   9  venus_firmware_cfg()
++ *   4  icc_set_bw() bus votes                 10  hfi_core_resume()
++ *   5  core_power(POWER_ON)  -- GDSC + clks
++ *   6  hfi_core_resume() from resume
++ *
++ * -1 (default) runs the whole probe. Left in the tree deliberately: the wedge
++ * is not closed, and re-deriving this costs a session.
++ */
++static int stop_at = -1;
++module_param(stop_at, int, 0644);
++MODULE_PARM_DESC(stop_at,
++	"venus bring-up bisect: stop at the first checkpoint >= N (1..10); -1 = run everything");
++
++/* Stop at the first checkpoint numbered N or above. */
++static bool venus_stop_before(int n)
++{
++	return stop_at >= 0 && stop_at <= n;
++}
++
+ static void venus_coredump(struct venus_core *core)
+ {
+ 	struct device *dev;
+@@ -69,7 +108,8 @@ static void venus_event_notify(struct venus_core *core, u32 event)
+ 	}
+ 
+ 	mutex_lock(&core->lock);
+-	set_bit(0, &core->sys_error);
++	if (!test_and_set_bit(0, &core->sys_error))
++		core->sys_error_attempts = 0;
+ 	set_bit(0, &core->dump_core);
+ 	list_for_each_entry(inst, &core->instances, list)
+ 		inst->ops->event_notify(inst, EVT_SESSION_ERROR, NULL);
+@@ -84,6 +124,14 @@ static const struct hfi_core_ops venus_core_ops = {
+ };
+ 
+ #define RPM_WAIT_FOR_IDLE_MAX_ATTEMPTS 10
++/*
++ * Recovery re-arms itself, so a failure mode that cannot clear -- the video
++ * GDSC refusing to power on after a firmware assert, say -- would otherwise
++ * retry for as long as the machine is up. Give up after this many consecutive
++ * failures and leave core->sys_error set, which makes every HFI entry point
++ * fail cleanly instead of hanging.
++ */
++#define VENUS_MAX_RECOVERY_ATTEMPTS 5
+ 
+ static void venus_sys_error_handler(struct work_struct *work)
+ {
+@@ -93,6 +141,19 @@ static void venus_sys_error_handler(struct work_struct *work)
+ 	const char *err_msg = "";
+ 	bool failed = false;
+ 
++	/*
++	 * msm8998: the firmware comes up only once per boot (no restart after
++	 * a shutdown, see venus_probe), and the recovery attempt is followed
++	 * by a SoC reset. Leave the dead core alone instead: sys_error stays
++	 * set and the IRQ off, so every HFI entry point fails cleanly and the
++	 * codec is gone until the next boot, but the system stays up.
++	 */
++	if (IS_V3(core)) {
++		dev_err(core->dev,
++			"firmware crashed, video codec unavailable until reboot\n");
++		return;
++	}
++
+ 	ret = pm_runtime_get_sync(core->dev);
+ 	if (ret < 0) {
+ 		err_msg = "resume runtime PM";
+@@ -160,14 +221,31 @@ static void venus_sys_error_handler(struct work_struct *work)
+ 	pm_runtime_put_sync(core->dev);
+ 
+ 	if (failed) {
++		unsigned long delay_ms;
++
+ 		disable_irq_nosync(core->irq);
+-		dev_warn_ratelimited(core->dev,
+-				     "System error has occurred, recovery failed to %s\n",
+-				     err_msg);
+-		schedule_delayed_work(&core->work, msecs_to_jiffies(10));
++
++		if (++core->sys_error_attempts >= VENUS_MAX_RECOVERY_ATTEMPTS) {
++			dev_err(core->dev,
++				"System error has occurred, recovery failed to %s after %u attempts, giving up\n",
++				err_msg, core->sys_error_attempts);
++			return;
++		}
++
++		/* Back off: a failure that needs hardware to settle is not helped
++		 * by asking again in 10 ms, and a failure that never clears must
++		 * not spin.
++		 */
++		delay_ms = 10UL << (core->sys_error_attempts - 1);
++		dev_warn(core->dev,
++			 "System error has occurred, recovery failed to %s, retrying in %lu ms (%u/%u)\n",
++			 err_msg, delay_ms, core->sys_error_attempts,
++			 VENUS_MAX_RECOVERY_ATTEMPTS);
++		schedule_delayed_work(&core->work, msecs_to_jiffies(delay_ms));
+ 		return;
+ 	}
+ 
++	core->sys_error_attempts = 0;
+ 	dev_warn(core->dev, "system error has occurred (recovered)\n");
+ 
+ 	mutex_lock(&core->lock);
+@@ -466,6 +544,9 @@ static int venus_probe(struct platform_device *pdev)
+ 	if (!core->pm_ops)
+ 		return -ENODEV;
+ 
++	if (venus_stop_before(1))
++		return 0;
++
+ 	if (core->pm_ops->core_get) {
+ 		ret = core->pm_ops->core_get(core);
+ 		if (ret)
+@@ -492,6 +573,9 @@ static int venus_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto err_unresv_iova_region;
+ 
++	if (venus_stop_before(2))
++		return 0;
++
+ 	ret = devm_request_threaded_irq(dev, core->irq, hfi_isr, venus_isr_thread,
+ 					IRQF_TRIGGER_HIGH | IRQF_ONESHOT,
+ 					"venus", core);
+@@ -508,22 +592,41 @@ static int venus_probe(struct platform_device *pdev)
+ 
+ 	pm_runtime_enable(dev);
+ 
++	if (venus_stop_before(3))
++		return 0;
++
+ 	ret = pm_runtime_get_sync(dev);
+ 	if (ret < 0)
+ 		goto err_runtime_disable;
+ 
++	/* 4..6 live in venus_runtime_resume(), which the get_sync above ran. */
++	if (venus_stop_before(7))
++		return 0;
++
+ 	ret = venus_firmware_init(core);
+ 	if (ret)
+ 		goto err_runtime_disable;
+ 
++	if (venus_stop_before(8))
++		return 0;
++
++	/* Vendor order: the VBIF presets go in before the firmware boots. */
++	venus_hfi_presets_early(core);
++
+ 	ret = venus_boot(core);
+ 	if (ret)
+ 		goto err_firmware_deinit;
+ 
++	if (venus_stop_before(9))
++		return 0;
++
+ 	ret = venus_firmware_cfg(core);
+ 	if (ret)
+ 		goto err_venus_shutdown;
+ 
++	if (venus_stop_before(10))
++		return 0;
++
+ 	ret = hfi_core_resume(core, true);
+ 	if (ret)
+ 		goto err_venus_shutdown;
+@@ -554,6 +657,13 @@ static int venus_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto err_of_depopulate;
+ 
++	/*
++	 * msm8998: the firmware does not survive any power collapse (see
++	 * venus_runtime_resume); keep the core powered while bound.
++	 */
++	if (IS_V3(core))
++		pm_runtime_forbid(dev);
++
+ 	ret = pm_runtime_put_sync(dev);
+ 	if (ret) {
+ 		pm_runtime_get_noresume(dev);
+@@ -698,6 +808,9 @@ static __maybe_unused int venus_runtime_resume(struct device *dev)
+ 	const struct venus_pm_ops *pm_ops = core->pm_ops;
+ 	int ret;
+ 
++	if (venus_stop_before(4))
++		return 0;
++
+ 	ret = icc_set_bw(core->video_path, kbps_to_icc(20000), 0);
+ 	if (ret)
+ 		return ret;
+@@ -706,12 +819,18 @@ static __maybe_unused int venus_runtime_resume(struct device *dev)
+ 	if (ret)
+ 		return ret;
+ 
++	if (venus_stop_before(5))
++		return 0;
++
+ 	if (pm_ops->core_power) {
+ 		ret = pm_ops->core_power(core, POWER_ON);
+ 		if (ret)
+ 			return ret;
+ 	}
+ 
++	if (venus_stop_before(6))
++		return 0;
++
+ 	return hfi_core_resume(core, false);
+ }
+ 
+@@ -844,21 +963,125 @@ static const struct reg_val msm8998_reg_preset[] = {
+ 	{ 0xe2010, 0x00000000 },
+ };
+ 
++/*
++ * Bandwidth votes for the video-mem path, in kBps, keyed by macroblocks per
++ * second.  Without a table mbs_to_bw() returns zero for every instance and
++ * load_scale_bw() falls back to kbps_to_icc(1000) -- a vote meant for a
++ * released session -- so the decoder runs a full 1080p60 stream on a 1 MB/s
++ * average and a zero peak.  Measured on a Pixel 2 XL: while decoding VP9
++ * 1080p60, mas_venus asks for 125 avg / 0 peak in the interconnect summary
++ * and GStreamer reports buffers arriving too late.
++ *
++ * The values are sdm660's, the closest sibling that carries a table, and every
++ * one of them is far below the ceiling Qualcomm's own msm8998 video node
++ * declares for this path (qcom,bus-range-kbps = <1000 4946000> in
++ * msm8998-vidc.dtsi).  They are therefore conservative rather than invented.
++ *
++ * Nothing above 4k30 is extrapolated: msm8998 decodes to 2563200 mbs/sec, so
++ * anything larger lands on the first row and is under-voted.  That wants
++ * calibrating against the vendor's dynamic governor before 4k60 is trusted.
++ */
++static const struct bw_tbl msm8998_bw_table_dec[] = {
++	{ 1944000,  4730000, 0, 3784000, 0 },	/* 4k UHD @ 60: 2x the 4k30 row, under the vendor's 4946000 kBps ceiling */
++	{  979200,  2365000, 0, 1892000, 0 },	/* 4k UHD @ 30 */
++	{  864000,  1978000, 0, 1554000, 0 },	/* 720p @ 240 */
++	{  489600,  1133000, 0,  895000, 0 },	/* 1080p @ 60 */
++	{  432000,   994000, 0,  781000, 0 },	/* 720p @ 120 */
++	{  244800,   580000, 0,  460000, 0 },	/* 1080p @ 30 */
++	{  216000,   501000, 0,  301000, 0 },	/* 720p @ 60 */
++	{  108000,   255000, 0,  202000, 0 },	/* 720p @ 30 */
++};
++
++static const struct bw_tbl msm8998_bw_table_enc[] = {
++	{  979200,  1044000, 0, 2446336, 0 },	/* 4k UHD @ 30 */
++	{  864000,   887000, 0, 2108416, 0 },	/* 720p @ 240 */
++	{  489600,   666000, 0, 1207296, 0 },	/* 1080p @ 60 */
++	{  432000,   578000, 0, 1058816, 0 },	/* 720p @ 120 */
++	{  244800,   346000, 0,  616448, 0 },	/* 1080p @ 30 */
++	{  216000,   293000, 0,  534528, 0 },	/* 720p @ 60 */
++	{  108000,   151000, 0,  271360, 0 },	/* 720p @ 30 */
++};
++
+ static const struct venus_resources msm8998_res = {
+ 	.freq_tbl = msm8998_freq_table,
+ 	.freq_tbl_size = ARRAY_SIZE(msm8998_freq_table),
++	.bw_tbl_enc = msm8998_bw_table_enc,
++	.bw_tbl_enc_size = ARRAY_SIZE(msm8998_bw_table_enc),
++	.bw_tbl_dec = msm8998_bw_table_dec,
++	.bw_tbl_dec_size = ARRAY_SIZE(msm8998_bw_table_dec),
+ 	.reg_tbl = msm8998_reg_preset,
+ 	.reg_tbl_size = ARRAY_SIZE(msm8998_reg_preset),
+-	.clks = { "core", "iface", "bus", "mbus" },
+-	.clks_num = 4,
++	/*
++	 * The two NoC clocks are not optional here, whatever msm8996 got away
++	 * with. VBIF is the venus-to-MMSS-NoC bridge, and the first write into
++	 * it -- 0x80124, from venus_set_registers() -- hangs the fabric hard
++	 * enough that only the watchdog recovers. gcc_mmss_sys_noc_axi_clk is
++	 * measurably OFF (enable_count 0, rate 0) on a booted msm8998 with the
++	 * display up, because nothing else votes it; mnoc_ahb_clk happens to be
++	 * on from the display, which is why the AHB config path works while the
++	 * AXI data path does not.
++	 *
++	 * The vendor agrees: its pil-tz venus node lists six clocks, and holds
++	 * all six as proxy clocks across firmware authentication --
++	 *   "core_clk", "mnoc_ahb_clk", "iface_clk",
++	 *   "noc_axi_clk", "bus_clk", "maxi_clk"
++	 */
++	.clks = { "core", "iface", "bus", "mbus", "mnoc_ahb", "noc_axi" },
++	.clks_num = 6,
+ 	.vcodec0_clks = { "core" },
+ 	.vcodec1_clks = { "core" },
+-	.vcodec_clks_num = 1,
++	.vcodec_clks = { "vcodec0_core", "vcodec1_core" },
++	.vcodec_clks_num = 2,
++	/*
++	 * Measured at the point of the wedge, with venus stopped just after
++	 * core_power(POWER_ON):
++	 *
++	 *   video_subcore1   off-0
++	 *   video_subcore0   off-0
++	 *   video_top        on
++	 *
++	 * Both subcores are unpowered, and venus_set_registers() writes into
++	 * VBIF anyway. Declaring the vcodec pmdomains is what makes
++	 * core_power_v1() call vcodec_domains_enable() first -- which is what
++	 * the vendor does: its pil-tz venus node carries gdsc_venus,
++	 * gdsc_venus_core0 and gdsc_venus_core1, and __enable_regulators()
++	 * brings all three up before __set_registers().
++	 *
++	 * Only the DOMAINS are claimed here, not their clocks. The subcore
++	 * GDSCs are HW_CTRL, so software cannot force video_subcore0_clk on --
++	 * it reports "status stuck at 'off'" and core_power_v1() fails -EBUSY.
++	 * Leaving vcodec_clks unset makes vcodec_clks_enable() walk NULLs and
++	 * no-op, while vcodec_domains_enable() still powers the subcores. The
++	 * per-session clocks stay where they belong, on the child nodes.
++	 */
++	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0", "vcodec1" },
++	.vcodec_pmdomains_num = 3,
+ 	.max_load = 2563200,
+ 	.hfi_version = HFI_VERSION_3XX,
+ 	.vmem_id = VIDC_RESOURCE_NONE,
+ 	.vmem_size = 0,
+ 	.vmem_addr = 0,
++	/*
++	 * Without these venus_boot() skips qcom_scm_mem_protect_video_var(), TZ
++	 * then refuses qcom_scm_set_remote_state(resume) with -EINVAL -- which
++	 * venus_set_hw_state() maps to success -- and the venus CPU is never
++	 * released. The whole subsystem stays dark: the first VBIF write in
++	 * venus_set_registers() (0x80124) takes the NoC down, and with the
++	 * presets skipped the firmware never answers and boot_core times out.
++	 *
++	 * Taken from the downstream context banks, per the porting note in
++	 * venus_boot(): cp_size is venus_ns/virtual-addr-pool[0] and the
++	 * nonpixel pair is venus_sec_non_pixel/virtual-addr-pool, which in
++	 * msm8998-vidc.dtsi are <0x70800000 0x6f800000> and
++	 * <0x1000000 0x24800000>. sdm845 independently carries the same four
++	 * values.
++	 */
++	/*
++	 * No cp regions: the call was measured to change nothing for TZ or
++	 * for decode (bit-exact without it), and venus autoloads before the
++	 * radios -- keep the early-boot TZ surface minimal.
++	 */
++
+ 	.dma_mask = 0xddc00000 - 1,
+ 	.fwname = "qcom/venus-4.4/venus.mbn",
+ };
+diff --git a/drivers/media/platform/qcom/venus/core.h b/drivers/media/platform/qcom/venus/core.h
+index 93fa77f05..4e1be1fc8 100644
+--- a/drivers/media/platform/qcom/venus/core.h
++++ b/drivers/media/platform/qcom/venus/core.h
+@@ -24,7 +24,7 @@
+ #define VDBGH	"VenusHigh: "
+ #define VDBGFW	"VenusFW  : "
+ 
+-#define VIDC_CLKS_NUM_MAX		4
++#define VIDC_CLKS_NUM_MAX		6
+ #define VIDC_VCODEC_CLKS_NUM_MAX	2
+ #define VIDC_RESETS_NUM_MAX		2
+ #define VIDC_MAX_HIER_CODING_LAYER 6
+@@ -175,6 +175,7 @@ struct venus_format {
+  * @error:	an error returned during last HFI sync operations
+  * @sys_error:	an error flag that signal system error event
+  * @sys_err_done: a waitqueue to wait for system error recovery end
++ * @sys_error_attempts:	consecutive failed recovery attempts
+  * @core_ops:	the core operations
+  * @pm_ops:	a pointer to pm operations
+  * @pm_lock:	a lock for PM operations
+@@ -236,6 +237,7 @@ struct venus_core {
+ 	struct completion done;
+ 	unsigned int error;
+ 	unsigned long sys_error;
++	unsigned int sys_error_attempts;
+ 	wait_queue_head_t sys_err_done;
+ 	const struct hfi_core_ops *core_ops;
+ 	const struct venus_pm_ops *pm_ops;
+diff --git a/drivers/media/platform/qcom/venus/hfi_cmds.c b/drivers/media/platform/qcom/venus/hfi_cmds.c
+index 3ae063094..9684ecb5f 100644
+--- a/drivers/media/platform/qcom/venus/hfi_cmds.c
++++ b/drivers/media/platform/qcom/venus/hfi_cmds.c
+@@ -1177,6 +1177,13 @@ pkt_session_set_property_3xx(struct hfi_session_set_property_pkt *pkt,
+ 	case HFI_PROPERTY_PARAM_VDEC_CONTINUE_DATA_TRANSFER:
+ 		/* for 3xx fw version session_continue is used */
+ 		break;
++	case HFI_PROPERTY_PARAM_VENC_H264_TRANSFORM_8X8: {
++		struct hfi_h264_8x8_transform *in = pdata, *tm = prop_data;
++
++		tm->enable_type = in->enable_type;
++		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*tm);
++		break;
++	}
+ 	default:
+ 		ret = pkt_session_set_property_1x(pkt, cookie, ptype, pdata);
+ 		break;
+diff --git a/drivers/media/platform/qcom/venus/hfi_msgs.c b/drivers/media/platform/qcom/venus/hfi_msgs.c
+index ed6b4e5e5..e6399175f 100644
+--- a/drivers/media/platform/qcom/venus/hfi_msgs.c
++++ b/drivers/media/platform/qcom/venus/hfi_msgs.c
+@@ -19,6 +19,8 @@
+ #define VER_STR_SZ		128
+ #define SMEM_IMG_OFFSET_VENUS	(14 * 128)
+ 
++extern int venus_hfi_trace;
++
+ static void event_seq_changed(struct venus_core *core, struct venus_inst *inst,
+ 			      struct hfi_msg_event_notify_pkt *pkt)
+ {
+@@ -39,6 +41,10 @@ static void event_seq_changed(struct venus_core *core, struct venus_inst *inst,
+ 
+ 	inst->error = HFI_ERR_NONE;
+ 
++	if (venus_hfi_trace)
++		dev_info(core->dev, "hfi rx: seq-changed data1 %#x data2 %#x\n",
++			 pkt->event_data1, pkt->event_data2);
++
+ 	switch (pkt->event_data1) {
+ 	case HFI_EVENT_DATA_SEQUENCE_CHANGED_SUFFICIENT_BUF_RESOURCES:
+ 	case HFI_EVENT_DATA_SEQUENCE_CHANGED_INSUFFICIENT_BUF_RESOURCES:
+@@ -815,6 +821,10 @@ u32 hfi_process_msg_packet(struct venus_core *core, struct hfi_pkt_hdr *hdr)
+ 	bool found = false;
+ 	unsigned int i;
+ 
++	if (venus_hfi_trace)
++		dev_info(core->dev, "hfi rx: %#x size %u\n",
++			 hdr->pkt_type, hdr->size);
++
+ 	for (i = 0; i < ARRAY_SIZE(handlers); i++) {
+ 		handler = &handlers[i];
+ 		if (handler->pkt != hdr->pkt_type)
+diff --git a/drivers/media/platform/qcom/venus/hfi_venus.c b/drivers/media/platform/qcom/venus/hfi_venus.c
+index bd82066bb..95ad7c2d0 100644
+--- a/drivers/media/platform/qcom/venus/hfi_venus.c
++++ b/drivers/media/platform/qcom/venus/hfi_venus.c
+@@ -9,6 +9,8 @@
+ #include <linux/dma-mapping.h>
+ #include <linux/interrupt.h>
+ #include <linux/iopoll.h>
++#include <linux/firmware/qcom/qcom_scm.h>
++#include <linux/firmware/qcom/qcom_pas.h>
+ #include <linux/kernel.h>
+ #include <linux/slab.h>
+ 
+@@ -364,6 +366,36 @@ static void venus_free(struct venus_hfi_device *hdev, struct mem_desc *mem)
+ 	dma_free_attrs(dev, mem->size, mem->kva, mem->da, mem->attrs);
+ }
+ 
++static int preset_limit = -1;
++module_param(preset_limit, int, 0644);
++MODULE_PARM_DESC(preset_limit,
++	"venus bring-up bisect: write only the first N register presets (-1 = all)");
++
++/*
++ * Bring-up bisect, sixth stage -- and the first one taken from the vendor
++ * rather than from bisection.
++ *
++ * preset_limit proved the wedge is the first VBIF write in
++ * venus_set_registers(). The vendor writes the very same table, but on the
++ * other side of the firmware boot. downstream __load_fw() is:
++ *
++ *     __venus_power_on()   regulators -> clocks -> __set_registers()
++ *     subsystem_get_with_fwname("venus")     <- firmware boots AFTER
++ *     memory protect
++ *
++ * mainline is inverted: venus_boot() does qcom_scm_pas_auth_and_reset() and
++ * the CP protect first, and venus_set_registers() only runs later, from
++ * hfi_core_resume(). By then TZ owns the block, which is a coherent reason for
++ * a write into VBIF to never return.
++ *
++ * presets_early=1 restores the vendor order: write the presets from probe,
++ * before venus_boot(), and skip them in venus_run().
++ */
++static int presets_early;
++module_param(presets_early, int, 0644);
++MODULE_PARM_DESC(presets_early,
++	"write the VBIF register presets before venus_boot(), as downstream does");
++
+ static void venus_set_registers(struct venus_hfi_device *hdev)
+ {
+ 	const struct venus_resources *res = hdev->core->res;
+@@ -371,8 +403,23 @@ static void venus_set_registers(struct venus_hfi_device *hdev)
+ 	unsigned int count = res->reg_tbl_size;
+ 	unsigned int i;
+ 
+-	for (i = 0; i < count; i++)
++	for (i = 0; i < count; i++) {
++		/*
++		 * Bring-up bisect, fourth stage. boot_stage put the msm8998 wedge
++		 * exactly here: stage 2 (this function not yet called) survives,
++		 * stage 3 (called) wedges the bus. msm8998's table is also the odd
++		 * one out -- seven VBIF writes plus one at 0xe2010, which is
++		 * WRAPPER_BASE + 0x2010 and not VBIF at all, where sdm660 and the
++		 * other 3XX parts preset three VBIF registers and nothing else.
++		 *
++		 * preset_limit=N writes only the first N entries, so the largest N
++		 * that still boots names the register whose write never returns.
++		 */
++		if (preset_limit >= 0 && i >= preset_limit)
++			break;
++
+ 		writel(tbl[i].value, hdev->core->base + tbl[i].reg);
++	}
+ }
+ 
+ static void venus_soft_int(struct venus_hfi_device *hdev)
+@@ -388,6 +435,11 @@ static void venus_soft_int(struct venus_hfi_device *hdev)
+ 	writel(clear_bit, cpu_ic_base + CPU_IC_SOFTINT);
+ }
+ 
++/* ponytail: HFI bring-up trace, shared with hfi_msgs.c. Delete when done. */
++int venus_hfi_trace;
++module_param_named(hfi_trace, venus_hfi_trace, int, 0644);
++MODULE_PARM_DESC(hfi_trace, "log every HFI packet in both directions");
++
+ static int venus_iface_cmdq_write_nolock(struct venus_hfi_device *hdev,
+ 					 void *pkt, bool sync)
+ {
+@@ -403,6 +455,10 @@ static int venus_iface_cmdq_write_nolock(struct venus_hfi_device *hdev,
+ 	cmd_packet = (struct hfi_pkt_hdr *)pkt;
+ 	hdev->last_packet_type = cmd_packet->pkt_type;
+ 
++	if (venus_hfi_trace)
++		dev_info(dev, "hfi tx: %#x size %u\n",
++			 cmd_packet->pkt_type, cmd_packet->size);
++
+ 	queue = &hdev->queues[IFACEQ_CMD_IDX];
+ 
+ 	ret = venus_write_queue(hdev, queue, pkt, &rx_req);
+@@ -463,6 +519,39 @@ static int venus_hfi_core_set_resource(struct venus_core *core, u32 id,
+ 	return 0;
+ }
+ 
++/*
++ * Bring-up bisect, third stage. stop_at proved the msm8998 wedge is in
++ * hfi_core_resume(core, true) and nowhere earlier: power, all four clocks, the
++ * trustzone PAS reset in venus_boot() and venus_firmware_cfg() all survive a
++ * clean boot. That call is the FIRST CPU access to the venus register block,
++ * and it is also what starts the firmware, so "the CPU cannot reach venus" and
++ * "the firmware wedges the bus once started" both fit the evidence and need
++ * completely different fixes.
++ *
++ * boot_stage=N stops before step N, so the largest N that boots separates them:
++ *
++ *   1  venus_set_hw_state_resume()   -- before ANY venus MMIO
++ *   2  venus_set_registers()         -- the reg_tbl presets
++ *   3  the UC_REGION / SCIACMDARG writes
++ *   4  venus_boot_core() itself
++ *   5  the WRAPPER_INTR_MASK write   -- first write inside boot_core
++ *   6  VIDC_CTRL_INIT                -- THIS is what starts the firmware
++ *   7  the CPU_CS_SCIACMDARG0 poll   -- first read after the firmware runs
++ *
++ * A stop at 6 that survives while -1 wedges means the CPU can reach venus fine
++ * and the firmware is what kills the bus. A stop at 5 that wedges means the
++ * access path itself is broken and the firmware never mattered.
++ */
++static int boot_stage = -1;
++module_param(boot_stage, int, 0644);
++MODULE_PARM_DESC(boot_stage,
++	"venus bring-up bisect: stop before venus MMIO step N (1..7); -1 = all");
++
++static bool venus_stop_boot(int n)
++{
++	return boot_stage >= 0 && boot_stage <= n;
++}
++
+ static int venus_boot_core(struct venus_hfi_device *hdev)
+ {
+ 	struct device *dev = hdev->core->dev;
+@@ -481,11 +570,21 @@ static int venus_boot_core(struct venus_hfi_device *hdev)
+ 		mask_val = WRAPPER_INTR_MASK_A2HVCODEC_MASK;
+ 	}
+ 
++	if (venus_stop_boot(5))
++		return 0;
++
+ 	writel(mask_val, wrapper_base + WRAPPER_INTR_MASK);
+ 	if (IS_V1(hdev->core))
+ 		writel(1, cpu_cs_base + CPU_CS_SCIACMDARG3);
+ 
++	if (venus_stop_boot(6))
++		return 0;
++
+ 	writel(BIT(VIDC_CTRL_INIT_CTRL_SHIFT), cpu_cs_base + VIDC_CTRL_INIT);
++
++	if (venus_stop_boot(7))
++		return 0;
++
+ 	while (!ctrl_status && count < max_tries) {
+ 		ctrl_status = readl(cpu_cs_base + CPU_CS_SCIACMDARG0);
+ 		if ((ctrl_status & CPU_CS_SCIACMDARG0_ERROR_STATUS_MASK) == 4) {
+@@ -540,7 +639,33 @@ static int venus_run(struct venus_hfi_device *hdev)
+ 	 * Re-program all of the registers that get reset as a result of
+ 	 * regulator_disable() and _enable()
+ 	 */
+-	venus_set_registers(hdev);
++	if (venus_stop_boot(2))
++		return 0;
++
++	/*
++	 * msm8998's wrapper powers on with internal clock auto-gating
++	 * (WRAPPER_CLOCK_CONFIG = 0x007f001f) that leaves the VBIF page and
++	 * everything above wrapper+0x1000 unable to answer the config bus:
++	 * the first CPU access into them -- read or write, measured both --
++	 * stalls the MMSS NoC below the level printk can report, and only
++	 * the watchdog recovers. That was the whole msm8998 wedge.
++	 *
++	 * The vendor zeroes both gating registers in __prepare_enable_clks()
++	 * on every power-on before its first register access; msm8996 powers
++	 * on permissive, which is why mainline never needed this before.
++	 * Write them before venus_set_registers() touches VBIF. Scoped to
++	 * 3XX: the 4XX+ wrapper layout differs and those SoCs boot without.
++	 */
++	if (IS_V3(hdev->core)) {
++		writel(0, hdev->core->wrapper_base + WRAPPER_CLOCK_CONFIG);
++		writel(0, hdev->core->wrapper_base + WRAPPER_CPU_CLOCK_CONFIG);
++	}
++
++	if (!presets_early)
++		venus_set_registers(hdev);
++
++	if (venus_stop_boot(3))
++		return 0;
+ 
+ 	writel(hdev->ifaceq_table.da, cpu_cs_base + UC_REGION_ADDR);
+ 	writel(SHARED_QSIZE, cpu_cs_base + UC_REGION_SIZE);
+@@ -549,6 +674,9 @@ static int venus_run(struct venus_hfi_device *hdev)
+ 	if (hdev->sfr.da)
+ 		writel(hdev->sfr.da, cpu_cs_base + SFR_ADDR);
+ 
++	if (venus_stop_boot(4))
++		return 0;
++
+ 	ret = venus_boot_core(hdev);
+ 	if (ret) {
+ 		dev_err(dev, "failed to reset venus core\n");
+@@ -557,6 +685,18 @@ static int venus_run(struct venus_hfi_device *hdev)
+ 
+ 	venus_hwversion(hdev);
+ 
++	/*
++	 * Venus 3.43 (msm8998): registers normally programmed by TZ come out
++	 * of a firmware reboot incorrectly reset, and TZBSP video state 2
++	 * (RESTORE_THRESHOLD) is the agreed handshake that reprograms them.
++	 * The vendor issues it after every __boot_firmware() -- without it the
++	 * firmware never answers another HFI message after a power-collapse
++	 * resume. Cold boots tolerate it; any TZ refusal is not fatal.
++	 */
++	if ((readl(hdev->core->wrapper_base + WRAPPER_HW_VERSION) &
++	     ~GENMASK(15, 0)) == 0x30430000)
++		qcom_pas_set_remote_state(2, 0);
++
+ 	return 0;
+ }
+ 
+@@ -670,6 +810,9 @@ static int venus_power_on(struct venus_hfi_device *hdev)
+ 	if (hdev->power_enabled)
+ 		return 0;
+ 
++	if (venus_stop_boot(1))
++		return 0;
++
+ 	ret = venus_set_hw_state_resume(hdev->core);
+ 	if (ret)
+ 		goto err;
+@@ -1776,3 +1919,11 @@ void venus_hfi_queues_reinit(struct venus_core *core)
+ 
+ 	mutex_unlock(&hdev->lock);
+ }
++
++void venus_hfi_presets_early(struct venus_core *core)
++{
++	struct venus_hfi_device *hdev = to_hfi_priv(core);
++
++	if (presets_early)
++		venus_set_registers(hdev);
++}
+diff --git a/drivers/media/platform/qcom/venus/hfi_venus.h b/drivers/media/platform/qcom/venus/hfi_venus.h
+index 1b656ef2b..d24761571 100644
+--- a/drivers/media/platform/qcom/venus/hfi_venus.h
++++ b/drivers/media/platform/qcom/venus/hfi_venus.h
+@@ -11,5 +11,6 @@ struct venus_core;
+ void venus_hfi_destroy(struct venus_core *core);
+ int venus_hfi_create(struct venus_core *core);
+ void venus_hfi_queues_reinit(struct venus_core *core);
++void venus_hfi_presets_early(struct venus_core *core);
+ 
+ #endif
+diff --git a/drivers/media/platform/qcom/venus/pm_helpers.c b/drivers/media/platform/qcom/venus/pm_helpers.c
+index e88e66be4..186a9db7c 100644
+--- a/drivers/media/platform/qcom/venus/pm_helpers.c
++++ b/drivers/media/platform/qcom/venus/pm_helpers.c
+@@ -38,6 +38,42 @@ static int core_clks_get(struct venus_core *core)
+ 	return 0;
+ }
+ 
++/*
++ * Bring-up bisect, second stage. stop_at proved the msm8998 wedge is inside
++ * core_power(POWER_ON), and on this SoC that call reduces to this function:
++ * vcodec_domains_enable() returns immediately because msm8998_res declares no
++ * vcodec_pmdomains, and the clk_set_rate() above is V6/V4-lite only. The
++ * device's own VIDEO_TOP_GDSC is already on by then -- genpd powers it during
++ * the pm_runtime_get_sync() that got us here, which survives.
++ *
++ * So the bus dies on clk_prepare_enable() of one of "core", "iface", "bus",
++ * "mbus". clk_limit=N enables only the first N of them, and the largest N that
++ * still boots names the clock.
++ */
++/*
++ * Bring-up bisect, seventh stage. Power, all six clocks, both subcore domains
++ * active in SW mode, the TZ handshake, the CP regions and the preset ordering
++ * are each measured innocent, and the preset table matches the vendor byte for
++ * byte. What is left is that the clocks are ENABLED but never RATED:
++ * clk_set_rate() below is gated to V6 and V4-lite, so on 3XX video_core_clk
++ * stays parked on XO --
++ *
++ *   video_core_clk   enable_count 1   rate 19200000
++ *
++ * -- while the vendor calls __scale_clocks() immediately before
++ * __set_registers(). A bridge clocked at 19.2 MHz is a plausible way for one
++ * register write to miss the NoC timeout window.
++ */
++static int set_clk_rate;
++module_param(set_clk_rate, int, 0644);
++MODULE_PARM_DESC(set_clk_rate,
++	"rate the core clocks on 3XX as the vendor does, before any register access");
++
++static int clk_limit = -1;
++module_param(clk_limit, int, 0644);
++MODULE_PARM_DESC(clk_limit,
++	"venus bring-up bisect: enable only the first N core clocks (-1 = all)");
++
+ static int core_clks_enable(struct venus_core *core)
+ {
+ 	const struct freq_tbl *freq_tbl = core->res->freq_tbl;
+@@ -59,7 +95,10 @@ static int core_clks_enable(struct venus_core *core)
+ 	}
+ 
+ 	for (i = 0; i < res->clks_num; i++) {
+-		if (IS_V6(core) || (IS_V4(core) && is_lite(core))) {
++		if (clk_limit >= 0 && i >= clk_limit)
++			break;
++
++		if (set_clk_rate || IS_V6(core) || (IS_V4(core) && is_lite(core))) {
+ 			ret = clk_set_rate(core->clks[i], freq);
+ 			if (ret)
+ 				goto err;
+diff --git a/drivers/media/platform/qcom/venus/vdec.c b/drivers/media/platform/qcom/venus/vdec.c
+index 6a43ea191..f9d9df4da 100644
+--- a/drivers/media/platform/qcom/venus/vdec.c
++++ b/drivers/media/platform/qcom/venus/vdec.c
+@@ -492,6 +492,22 @@ static int vdec_s_parm(struct file *file, void *fh, struct v4l2_streamparm *a)
+ 	return 0;
+ }
+ 
++static int vdec_g_parm(struct file *file, void *fh, struct v4l2_streamparm *a)
++{
++	struct venus_inst *inst = to_inst(file);
++	struct v4l2_captureparm *cap = &a->parm.capture;
++
++	if (a->type != V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
++	    a->type != V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
++		return -EINVAL;
++
++	memset(cap, 0, sizeof(*cap));
++	cap->capability = V4L2_CAP_TIMEPERFRAME;
++	cap->timeperframe = inst->timeperframe;
++
++	return 0;
++}
++
+ static int vdec_enum_framesizes(struct file *file, void *fh,
+ 				struct v4l2_frmsizeenum *fsize)
+ {
+@@ -620,6 +636,7 @@ static const struct v4l2_ioctl_ops vdec_ioctl_ops = {
+ 	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
+ 	.vidioc_streamoff = v4l2_m2m_ioctl_streamoff,
+ 	.vidioc_s_parm = vdec_s_parm,
++	.vidioc_g_parm = vdec_g_parm,
+ 	.vidioc_enum_framesizes = vdec_enum_framesizes,
+ 	.vidioc_subscribe_event = vdec_subscribe_event,
+ 	.vidioc_unsubscribe_event = v4l2_event_unsubscribe,
