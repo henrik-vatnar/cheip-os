@@ -58,17 +58,32 @@ def devices():
     return out
 
 
+def first_header(block, src):
+    """abuild may put a POSIX extended header with timestamps before the file."""
+    if block[156:157] != tarfile.XHDTYPE:
+        return block
+    try:
+        with tarfile.open(fileobj=io.BytesIO(block), mode="r:") as archive:
+            member = archive.next()
+            if member is None or not member.isreg() or member.pax_headers.keys() - {"atime", "ctime", "mtime"}:
+                raise SystemExit(f"{src}: expected a regular file with timestamp headers only")
+            # Keep checking the actual file header, just like a non-PAX build.
+            return block[member.offset_data - tarfile.BLOCKSIZE:]
+    except tarfile.TarError as err:
+        raise SystemExit(f"{src}: invalid package header: {err}") from err
+
+
 def unsign(src, dst, code):
     """An .apk is three gzip streams: signature, control, data. Keep the last
     two, after reading the name from the control one"""
     data = open(src, "rb").read()
     d = zlib.decompressobj(31)
-    first = d.decompress(data)
+    first = first_header(d.decompress(data), src)
     rest = d.unused_data
     if not first[:100].rstrip(b"\0").startswith(b".SIGN."):
         raise SystemExit(f"{src}: no signature stream at the start")
     d2 = zlib.decompressobj(31)
-    control = d2.decompress(rest)
+    control = first_header(d2.decompress(rest), src)
     if control[:100].rstrip(b"\0") != b".PKGINFO":
         raise SystemExit(f"{src}: no .PKGINFO after the signature")
     size = int(control[124:136].rstrip(b"\0 ") or b"0", 8)
