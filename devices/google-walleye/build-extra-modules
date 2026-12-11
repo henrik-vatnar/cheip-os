@@ -32,6 +32,7 @@ cp "$src/walleye-radio-smem.c" radio/
 echo 'obj-m := walleye-radio-smem.o' > radio/Makefile
 build radio
 cp /module-linux/drivers/slimbus/qcom-ngd-ctrl.c /module-linux/drivers/slimbus/slimbus.h ngd/
+patch --batch --fuzz=0 -d ngd -p1 < "$src/slimbus-late-discovery.patch"
 printf '%s\n' 'obj-m := slim-qcom-ngd-ctrl.o' 'slim-qcom-ngd-ctrl-y := qcom-ngd-ctrl.o' > ngd/Makefile
 build ngd
 cp -R /module-linux/drivers/net/ipa .
@@ -44,8 +45,9 @@ cp -R /module-linux/drivers/misc/easel .
 mkdir -p include/linux/regulator include/uapi/linux
 cp /module-linux/include/linux/regulator/bcm15602-easel.h include/linux/regulator/
 cp /module-linux/include/uapi/linux/google-easel-comm.h include/uapi/linux/
-build regulator KCPPFLAGS="-I$out/include -include $out/include/linux/regulator/bcm15602-easel.h"
+easel_cppflags="-DCONFIG_EASEL_FIRMWARE_MODULE=1 -I$out/include -include $out/include/linux/regulator/bcm15602-easel.h"
+build regulator KCPPFLAGS="$easel_cppflags"
 cp /module-linux/drivers/misc/easel-mipi.c mipi/
 echo 'obj-m := easel-mipi.o' > mipi/Makefile
-build mipi KCPPFLAGS="-I$out/include -include $out/include/linux/regulator/bcm15602-easel.h" KBUILD_EXTRA_SYMBOLS="$out/regulator/Module.symvers"
-build easel CONFIG_EASEL_FIRMWARE=m KCPPFLAGS="-DCONFIG_GOOGLE_EASEL_AP=1 -I$out/include -include $out/include/linux/regulator/bcm15602-easel.h" KBUILD_EXTRA_SYMBOLS="$out/regulator/Module.symvers $out/mipi/Module.symvers"
+build mipi KCPPFLAGS="$easel_cppflags" KBUILD_EXTRA_SYMBOLS="$out/regulator/Module.symvers"
+build easel CONFIG_EASEL_FIRMWARE=m KCPPFLAGS="-DCONFIG_GOOGLE_EASEL_AP=1 $easel_cppflags" KBUILD_EXTRA_SYMBOLS="$out/regulator/Module.symvers $out/mipi/Module.symvers"

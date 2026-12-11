@@ -1,0 +1,13 @@
+--- a/qcom-ngd-ctrl.c
++++ b/qcom-ngd-ctrl.c
+@@ -1477,7 +1477,10 @@ static int qcom_slim_ngd_qmi_new_server(struct qmi_handle *hdl,
+ 	qmi->svc_info.sq_node = service->node;
+ 	qmi->svc_info.sq_port = service->port;
+ 
++	dev_info(ctrl->dev, "SLIM service at %u:%u\n", service->node, service->port);
+ 	complete(&ctrl->qmi_up);
++	/* The installed audio modules attach after ADSP power-up. */
++	schedule_work(&ctrl->ngd_up_work);
+ 
+ 	return 0;
+ }
