@@ -1,0 +1,199 @@
+From 2564088aa83b0bc65c67538d3061207a4df5ec44 Mon Sep 17 00:00:00 2001
+From: Henrik Vatnar <1126010+henrik-vatnar@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 21:11:57 +0100
+Subject: [PATCH 03/10] drm/msm: restore walleye display pacing and buffer
+ reclamation
+
+Use the command-mode panel event and free inactive mappings on FD540. Checked GPU desktop, physical swipes and sustained camera preview on the Pixel 2.
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c      | 11 ++++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h   |  1 +
+ .../drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c  | 21 +++++++
+ drivers/gpu/drm/msm/msm_gem.c                 | 56 ++++++++++++++-----
+ drivers/gpu/drm/msm/msm_gem.h                 |  6 +-
+ 5 files changed, 80 insertions(+), 15 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index 77a2d1f67..4679f2aee 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -723,6 +723,17 @@ void dpu_crtc_frame_event_cb(struct drm_crtc *crtc, u32 event)
+ 	if (event & DPU_ENCODER_FRAME_EVENT_IDLE)
+ 		return;
+ 
++	/*
++	 * Frame latched into the panel transfer (cmd mode): send the pending
++	 * pageflip now so userspace can pipeline the next frame into the
++	 * ongoing transfer. complete_commit()'s later call is a no-op once
++	 * the event has been sent.
++	 */
++	if (event & DPU_ENCODER_FRAME_EVENT_STARTED) {
++		_dpu_crtc_complete_flip(crtc);
++		return;
++	}
++
+ 	dpu_crtc = to_dpu_crtc(crtc);
+ 	priv = crtc->dev->dev_private;
+ 	crtc_id = drm_crtc_index(crtc);
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
+index 4942097e7..3964bb185 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
+@@ -16,6 +16,7 @@
+ #define DPU_ENCODER_FRAME_EVENT_ERROR			BIT(1)
+ #define DPU_ENCODER_FRAME_EVENT_PANEL_DEAD		BIT(2)
+ #define DPU_ENCODER_FRAME_EVENT_IDLE			BIT(3)
++#define DPU_ENCODER_FRAME_EVENT_STARTED		BIT(4)
+ 
+ #define IDLE_TIMEOUT	(66 - 16/2)
+ 
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
+index 45079ee59..0e03b1746 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
+@@ -121,6 +121,27 @@ static void dpu_encoder_phys_cmd_te_rd_ptr_irq(void *arg)
+ 
+ 	dpu_encoder_vblank_callback(phys_enc->parent, phys_enc);
+ 
++	/*
++	 * The read pointer has started this frame's transfer, so the previous
++	 * framebuffer is no longer referenced -- which is the pageflip event
++	 * semantic. Delivering it here rather than at transfer *completion*
++	 * lets the compositor render the next frame while this one is still
++	 * being pushed over DSI. Without it the whole session is locked to
++	 * half the panel rate: a 14.6 ms transfer inside a 16.7 ms TE slot,
++	 * with the flip at +14.6 ms, serialises everything to 33.4 ms.
++	 *
++	 * Gated on a kickoff being in flight: the tearcheck read pointer also
++	 * ticks on bare TE with no commit pending, and signalling a flip then
++	 * would release a buffer the panel is still being fed from.
++	 *
++	 * MSM8998 cannot use the CTL_START interrupt for this -- it has none
++	 * (see dpu_3_0_msm8998.h) -- but rd_ptr is already its vblank source,
++	 * and DRM delivers pageflip events at vblank anyway.
++	 */
++	if (atomic_read(&phys_enc->pending_kickoff_cnt))
++		dpu_encoder_frame_done_callback(phys_enc->parent, phys_enc,
++						DPU_ENCODER_FRAME_EVENT_STARTED);
++
+ 	atomic_add_unless(&cmd_enc->pending_vblank_cnt, -1, 0);
+ 	wake_up_all(&cmd_enc->pending_vblank_wq);
+ 	DPU_ATRACE_END("rd_ptr_irq");
+diff --git a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
+index aa3d463fc..a5b64cc4b 100644
+--- a/drivers/gpu/drm/msm/msm_gem.c
++++ b/drivers/gpu/drm/msm/msm_gem.c
+@@ -59,6 +59,17 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
+ 	struct drm_exec exec;
+ 
+ 	update_ctx_mem(file, -obj->size);
++	/*
++	 * Multiple files can use the same GPU page table. In that case
++	 * defer teardown to the last VMA user, as we do for scanout.
++	 * Remember this even if the last put comes from a dma-buf export
++	 * or a framebuffer rather than a GPU file.
++	 */
++	if (priv->gpu && ctx->vm && ctx->vm == priv->gpu->vm) {
++		WRITE_ONCE(to_msm_bo(obj)->shared_gpu_vma, true);
++		msm_gem_vma_put(obj);
++		return;
++	}
+ 	msm_gem_vma_put(obj);
+ 
+ 	/*
+@@ -69,14 +80,6 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
+ 	if (!ctx->vm)
+ 		return;
+ 
+-	/*
+-	 * On GPUs without per-file page tables, another file may still use
+-	 * the same object's IOVA. Leave this VMA to the object's normal
+-	 * destruction path rather than tearing it down on one handle close.
+-	 */
+-	if (priv->gpu && ctx->vm == priv->gpu->vm)
+-		return;
+-
+ 	/*
+ 	 * VM_BIND does not depend on implicit teardown of VMAs on handle
+ 	 * close, but instead on implicit teardown of the VM when the device
+@@ -98,7 +101,7 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
+ }
+ 
+ /*
+- * Get/put for kms->vm VMA
++ * Get/put for shared VMAs
+  */
+ 
+ void msm_gem_vma_get(struct drm_gem_object *obj)
+@@ -106,21 +109,48 @@ void msm_gem_vma_get(struct drm_gem_object *obj)
+ 	atomic_inc(&to_msm_bo(obj)->vma_ref);
+ }
+ 
++static void put_shared_gpu_vma(struct drm_gem_object *obj, struct drm_gpuvm *vm)
++{
++	struct drm_exec exec;
++
++	for (;;) {
++		/* Recovery may need these locks to retire a hung submit. */
++		dma_resv_wait_timeout(obj->resv, DMA_RESV_USAGE_BOOKKEEP,
++				      false, MAX_SCHEDULE_TIMEOUT);
++
++		msm_gem_lock_vm_and_obj(&exec, obj, vm);
++		if (atomic_read(&to_msm_bo(obj)->vma_ref))
++			break;
++		if (dma_resv_test_signaled(obj->resv, DMA_RESV_USAGE_BOOKKEEP)) {
++			put_iova_spaces(obj, vm, true, "last GPU user");
++			break;
++		}
++		/* Reopened, submitted and closed again while we waited. */
++		drm_exec_fini(&exec);
++	}
++	drm_exec_fini(&exec);
++}
++
+ void msm_gem_vma_put(struct drm_gem_object *obj)
+ {
+ 	struct msm_drm_private *priv = obj->dev->dev_private;
++	struct msm_gem_object *bo = to_msm_bo(obj);
+ 
+-	if (atomic_dec_return(&to_msm_bo(obj)->vma_ref))
++	if (!atomic_dec_and_test(&bo->vma_ref))
+ 		return;
+ 
+-	if (!priv->kms)
+-		return;
++	if (READ_ONCE(bo->shared_gpu_vma))
++		put_shared_gpu_vma(obj, priv->gpu->vm);
+ 
+ #ifdef CONFIG_DRM_MSM_KMS
+ 	struct drm_exec exec;
+ 
++	if (!priv->kms)
++		return;
++
+ 	msm_gem_lock_vm_and_obj(&exec, obj, priv->kms->vm);
+-	put_iova_spaces(obj, priv->kms->vm, true, "vma_put");
++	if (!atomic_read(&bo->vma_ref))
++		put_iova_spaces(obj, priv->kms->vm, true, "vma_put");
+ 	drm_exec_fini(&exec);     /* drop locks */
+ #endif
+ }
+diff --git a/drivers/gpu/drm/msm/msm_gem.h b/drivers/gpu/drm/msm/msm_gem.h
+index d8ec696d8..fea85ce7c 100644
+--- a/drivers/gpu/drm/msm/msm_gem.h
++++ b/drivers/gpu/drm/msm/msm_gem.h
+@@ -255,10 +255,12 @@ struct msm_gem_object {
+ 	 * VMA will not prevent the BO from being freed.  (Or rather, the
+ 	 * reference loop is harmless in this case.)
+ 	 *
+-	 * When the @vma_ref drops to zero, then kms->vm VMA will be
+-	 * torn down.
++	 * When the @vma_ref drops to zero, tear down the KMS VMA and any
++	 * GPU VMA shared between files.
+ 	 */
+ 	atomic_t vma_ref;
++	/** @shared_gpu_vma: A file using the global GPU VM closed a handle. */
++	bool shared_gpu_vma;
+ };
+ #define to_msm_bo(x) container_of(x, struct msm_gem_object, base)
+ 

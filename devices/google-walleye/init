@@ -1,0 +1,61 @@
+#!/bin/sh
+# Slot B initramfs: reject a different device, slot, partition or filesystem.
+set -eu
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+trap 'sleep 5; reboot -f' EXIT
+mount -t devtmpfs devtmpfs /dev
+exec >/dev/kmsg 2>&1
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+tr '\0' '\n' < /sys/firmware/devicetree/base/compatible | grep -Fxq google,walleye
+grep -Eq '(^| )androidboot.slot_suffix=_b( |$)' /proc/cmdline
+test "$(cat /sys/module/ufshcd_core/parameters/walleye_system_b_rw)" = Y
+if grep -Eq '(^| )androidboot.mode=charger( |$)' /proc/cmdline; then
+    # The built-in PMI8998 driver handles charging. Keep storage unmounted
+    # and the compositor, radios and display off on a charger-initiated boot.
+    echo 'walleye: charger-only boot; unplug, then press Power to boot normally'
+    if [ -c /dev/watchdog ]; then watchdog -F -T 10 -t 2 /dev/watchdog & fi
+    charger=/sys/class/power_supply/pmi8998-charger
+    blank=/sys/class/graphics/fb0/blank
+    # Allow asynchronous display and charger probes to settle at startup.
+    sleep 5
+    offline=0
+    while :; do
+        if [ -w "$blank" ] && [ "$(cat "$blank" 2>/dev/null)" != 4 ]; then
+            echo 4 > "$blank" || :
+        fi
+        case "$(cat "$charger/online" 2>/dev/null || :)" in
+            1) offline=0 ;;
+            0) offline=$((offline + 1)) ;;
+            *) offline=0 ;; # A read error is not a cable removal.
+        esac
+        if [ "$offline" -ge 6 ]; then
+            echo 'walleye: charger offline; powering off'
+            poweroff -f || :
+        fi
+        sleep 2
+    done
+fi
+i=0
+until [ -e /sys/block/sdf/sdf1/partition ]; do
+    i=$((i+1)); test "$i" -lt 30; sleep 1
+done
+root=/dev/sda43
+p=/sys/block/sda/sda43
+grep -Fxq PARTNAME=system_b "$p/uevent"
+test "$(cat "$p/start")" = 7955840
+test "$(cat "$p/size")" = 5242880
+for disk in /sys/block/sd?; do
+    if [ "$disk" != /sys/block/sda ]; then blockdev --setro "/dev/${disk##*/}"; fi
+    for part in "$disk"/*/partition; do
+        [ -e "$part" ] || continue
+        part=${part%/partition}
+        if [ "$part" != "$p" ]; then blockdev --setro "/dev/${part##*/}"; fi
+    done
+done
+blkid "$root" | grep -Fq 'LABEL="cheip-walleye"'
+mkdir /newroot
+mount -t ext4 -o rw,noatime,nodiscard,errors=remount-ro "$root" /newroot
+test -x /newroot/usr/libexec/walleye/start
+for fs in proc sys dev; do mount --move "/$fs" "/newroot/$fs"; done
+exec switch_root /newroot /bin/busybox init

@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Split only the stock walleye PIL IPA/GPU reservation. Both MDT loaders
+// relocate their first segment to the beginning of the supplied resource.
+// Keep the GPU at the tested 1 MiB-aligned base. IPA needs 4 KiB alignment.
+&ipa_gpu_mem {
+	reg = <0x0 0x95b00000 0x0 0x80000>;
+};
+
+&{/reserved-memory} {
+	walleye_ipa_mem: memory@95b80000 {
+		reg = <0x0 0x95b80000 0x0 0x80000>;
+		no-map;
+	};
+};

@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+#include <dt-bindings/clock/qcom,gcc-msm8998.h>
+#include <dt-bindings/clock/qcom,mmcc-msm8998.h>
+
+&venus {
+	power-domains = <&mmcc VIDEO_TOP_GDSC>,
+			<&mmcc VIDEO_SUBCORE0_GDSC>,
+			<&mmcc VIDEO_SUBCORE1_GDSC>;
+	power-domain-names = "venus", "vcodec0", "vcodec1";
+	clocks = <&mmcc VIDEO_CORE_CLK>,
+		 <&mmcc VIDEO_AHB_CLK>,
+		 <&mmcc VIDEO_AXI_CLK>,
+		 <&mmcc VIDEO_MAXI_CLK>,
+		 <&mmcc MNOC_AHB_CLK>,
+		 <&gcc GCC_MMSS_SYS_NOC_AXI_CLK>,
+		 <&mmcc VIDEO_SUBCORE0_CLK>,
+		 <&mmcc VIDEO_SUBCORE1_CLK>;
+	clock-names = "core", "iface", "bus", "mbus",
+		      "mnoc_ahb", "noc_axi",
+		      "vcodec0_core", "vcodec1_core";
+	iommus = <&mmss_smmu 0x400>,
+		 <&mmss_smmu 0x401>,
+		 <&mmss_smmu 0x40a>,
+		 <&mmss_smmu 0x407>,
+		 <&mmss_smmu 0x40e>,
+		 <&mmss_smmu 0x40f>,
+		 <&mmss_smmu 0x408>,
+		 <&mmss_smmu 0x409>,
+		 <&mmss_smmu 0x40b>,
+		 <&mmss_smmu 0x40c>,
+		 <&mmss_smmu 0x40d>,
+		 <&mmss_smmu 0x410>,
+		 <&mmss_smmu 0x421>,
+		 <&mmss_smmu 0x428>,
+		 <&mmss_smmu 0x429>,
+		 <&mmss_smmu 0x42b>,
+		 <&mmss_smmu 0x42c>,
+		 <&mmss_smmu 0x42d>,
+		 <&mmss_smmu 0x411>,
+		 <&mmss_smmu 0x431>;
+
+};

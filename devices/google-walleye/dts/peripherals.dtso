@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+&{/aliases} { serial2 = "/soc@0/serial@c171000"; };
+
+&blsp1_uart3 {
+	status = "okay";
+
+	bluetooth {
+		compatible = "qcom,wcn3990-bt";
+		vddio-supply = <&vreg_s3a_1p35>;
+		vddxo-supply = <&wlan_l7>;
+		vddrf-supply = <&wlan_l17>;
+		vddch0-supply = <&wlan_l25>;
+		max-speed = <3200000>;
+	};
+};
+
+&blsp2_i2c2 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	nfc@28 {
+		compatible = "nxp,nxp-nci-i2c";
+		reg = <0x28>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <92 4>;
+		enable-gpios = <&tlmm 12 0>;
+		firmware-gpios = <&tlmm 93 0>;
+	};
+};

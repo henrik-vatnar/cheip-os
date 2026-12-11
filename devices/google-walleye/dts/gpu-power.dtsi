@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "pm8005.dtsi"
+
+// PM8005 S1 supplies the GPU GX domain through the downstream gfx CPR
+// regulator. Use the installed walleye DT's rail limits; leave OPPs alone
+// while exercising only the SMMU. No GPU command processor is started.
+&pm8005_regulators {
+	vdd_s1-supply = <&vph_pwr>;
+
+	walleye_vdd_gfx: s1 {
+		regulator-name = "walleye-vdd-gfx";
+		regulator-min-microvolt = <516000>;
+		regulator-max-microvolt = <1088000>;
+		regulator-enable-ramp-delay = <500>;
+	};
+};
+
+&gpucc {
+	vdd-gfx-supply = <&walleye_vdd_gfx>;
+};
+
+&adreno_smmu {
+	status = "okay";
+};

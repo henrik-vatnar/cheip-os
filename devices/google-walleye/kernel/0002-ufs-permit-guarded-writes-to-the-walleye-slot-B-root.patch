@@ -1,0 +1,80 @@
+From 6e35a811757687785ec475aec53eddb5d65525a7 Mon Sep 17 00:00:00 2001
+From: Henrik Vatnar <1126010+henrik-vatnar@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 21:11:57 +0100
+Subject: [PATCH 02/10] ufs: permit guarded writes to the walleye slot-B root
+
+Allow writes only to the observed system_b extent with the explicit kernel parameter. The installed ext4 root persisted files across reboots; boot_a and userdata stayed intact.
+---
+ drivers/ufs/core/ufshcd.c | 52 ++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 51 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+index 8dfb43e73..cdf887f77 100644
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -3137,6 +3137,56 @@ static bool walleye_inventory_cmd(const unsigned char *cdb)
+ 	}
+ }
+ 
++/* The install image opts in; inventory and RAM boots stay read-only. */
++static bool walleye_system_b_rw;
++module_param(walleye_system_b_rw, bool, 0444);
++
++static bool walleye_system_b_cmd(struct scsi_cmnd *cmd)
++{
++	const unsigned char *cdb = cmd->cmnd;
++	struct gendisk *disk = cmd->device->request_queue->disk;
++	struct block_device *part;
++	sector_t first, blocks;
++	u64 lba;
++	u32 count;
++	bool allowed = false;
++
++	if (!walleye_system_b_rw || cmd->device->lun != 0 ||
++	    cmd->device->sector_size != 4096 || !disk)
++		return false;
++
++	switch (cdb[0]) {
++	case SYNCHRONIZE_CACHE:
++	case SYNCHRONIZE_CACHE_16:
++		return true;
++	case WRITE_10:
++		lba = get_unaligned_be32(cdb + 2);
++		count = get_unaligned_be16(cdb + 7);
++		break;
++	case WRITE_16:
++		lba = get_unaligned_be64(cdb + 2);
++		count = get_unaligned_be32(cdb + 10);
++		break;
++	default:
++		return false;
++	}
++
++	/* Check the command sent to the device, including passthrough I/O. */
++	rcu_read_lock();
++	part = xa_load(&disk->part_tbl, 43);
++	if (part && part->bd_meta_info &&
++	    !strcmp(part->bd_meta_info->volname, "system_b") &&
++	    IS_ALIGNED(part->bd_start_sect, 8) &&
++	    bdev_nr_sectors(part) == 5242880) {
++		first = part->bd_start_sect >> 3;
++		blocks = bdev_nr_sectors(part) >> 3;
++		allowed = lba >= first && lba - first < blocks &&
++			  count <= blocks - (lba - first);
++	}
++	rcu_read_unlock();
++	return allowed;
++}
++
+ /**
+  * ufshcd_queuecommand - main entry point for SCSI requests
+  * @host: SCSI host pointer
+@@ -3152,7 +3202,7 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
+ 	int err = 0;
+ 	struct ufs_hw_queue *hwq = NULL;
+ 
+-	if (!walleye_inventory_cmd(cmd->cmnd)) {
++	if (!walleye_inventory_cmd(cmd->cmnd) && !walleye_system_b_cmd(cmd)) {
+ 		scsi_set_sense(cmd, 0, DATA_PROTECT, LU_SOFTWARE_WRITE_PROTECTED);
+ 		scsi_done(cmd);
+ 		return 0;

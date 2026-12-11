@@ -1,0 +1,3461 @@
+From d972698528dc4a6d78a53662d4672729ef7695ed Mon Sep 17 00:00:00 2001
+From: Henrik Vatnar <1126010+henrik-vatnar@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 21:11:57 +0100
+Subject: [PATCH 04/10] ASoC: qcom: restore the tested MSM8998 and TAS2557
+ audio paths
+
+The installed image routes MultiMedia1 to the speakers and MultiMedia2 to the microphones. Recorded a speaker tone through the microphone and exercised video playback with running audio. Source: the archived 7.4 audio build and the 52c36105f76e reference port.
+---
+ drivers/slimbus/qcom-ngd-ctrl.c           |   33 +
+ drivers/slimbus/stream.c                  |   17 +-
+ include/dt-bindings/sound/msm8998-lpass.h |    9 +
+ include/linux/mfd/wcd934x/registers.h     |    5 +
+ sound/soc/codecs/Kconfig                  |    8 +
+ sound/soc/codecs/Makefile                 |    2 +
+ sound/soc/codecs/tas2557.c                | 1710 +++++++++++++++++++++
+ sound/soc/codecs/wcd-mbhc-v2.c            |   19 +-
+ sound/soc/codecs/wcd934x.c                |  323 +++-
+ sound/soc/qcom/Kconfig                    |   18 +
+ sound/soc/qcom/Makefile                   |    4 +
+ sound/soc/qcom/lpass-msm8998.c            |  326 ++++
+ sound/soc/qcom/msm8998.c                  |  587 +++++++
+ sound/soc/qcom/qdsp6/q6afe.c              |   10 +-
+ 14 files changed, 3002 insertions(+), 69 deletions(-)
+ create mode 100644 include/dt-bindings/sound/msm8998-lpass.h
+ create mode 100644 sound/soc/codecs/tas2557.c
+ create mode 100644 sound/soc/qcom/lpass-msm8998.c
+ create mode 100644 sound/soc/qcom/msm8998.c
+
+diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
+index 8da75c4b5..46554199e 100644
+--- a/drivers/slimbus/qcom-ngd-ctrl.c
++++ b/drivers/slimbus/qcom-ngd-ctrl.c
+@@ -173,6 +173,8 @@ struct qcom_slim_ngd_ctrl {
+ 	void *notifier;
+ 	struct pdr_handle *pdr;
+ 	enum qcom_slim_ngd_state state;
++	/* set only while the SSR notifier tears the children down under tx_lock */
++	bool ssr_teardown;
+ 	dma_addr_t rx_phys_base;
+ 	dma_addr_t tx_phys_base;
+ 	void *rx_base;
+@@ -802,6 +804,30 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
+ 	u8 la = txn->la;
+ 	bool usr_msg = false;
+ 
++	/*
++	 * Refuse transfers issued from inside the SSR teardown, before touching
++	 * tx_lock.
++	 *
++	 * qcom_slim_ngd_ssr_pdr_notify() takes tx_lock and, still holding it,
++	 * calls qcom_slim_ngd_down() -> slim_report_absent() for every child.
++	 * A codec driver removing its own children from there makes their
++	 * free_irq() flush the interrupt masks back out over SLIMbus, i.e.
++	 * straight back into this function. Taking tx_lock again from the
++	 * thread that already holds it deadlocks the teardown for good, and
++	 * hung-task detection then takes the machine down some 30 seconds
++	 * later. The bus is gone by that point, so failing fast costs nothing.
++	 *
++	 * This is keyed on the teardown flag rather than on the DOWN state
++	 * because the state is also DOWN for the whole of bring-up, where
++	 * refusing transfers would break enumeration.
++	 */
++	if (ctrl->ssr_teardown) {
++		dev_err_ratelimited(ctrl->dev,
++				    "SSR teardown, refusing xfer mc:0x%x mt:0x%x\n",
++				    txn->mc, txn->mt);
++		return -ENOTCONN;
++	}
++
+ 	if (txn->mt == SLIM_MSG_MT_CORE &&
+ 		(txn->mc >= SLIM_MSG_MC_BEGIN_RECONFIGURATION &&
+ 		 txn->mc <= SLIM_MSG_MC_RECONFIGURE_NOW))
+@@ -1551,8 +1577,15 @@ static int qcom_slim_ngd_ssr_pdr_notify(struct qcom_slim_ngd_ctrl *ctrl,
+ 		if (ctrl->state != QCOM_SLIM_NGD_CTRL_DOWN) {
+ 			pm_runtime_get_noresume(ctrl->ctrl.dev);
+ 			ctrl->state = QCOM_SLIM_NGD_CTRL_DOWN;
++			/*
++			 * Everything up to the reset below runs with tx_lock
++			 * held and can re-enter xfer_msg through the children's
++			 * teardown; see the comment there.
++			 */
++			ctrl->ssr_teardown = true;
+ 			qcom_slim_ngd_down(ctrl);
+ 			qcom_slim_ngd_exit_dma(ctrl);
++			ctrl->ssr_teardown = false;
+ 		}
+ 		break;
+ 	case QCOM_SSR_AFTER_POWERUP:
+diff --git a/drivers/slimbus/stream.c b/drivers/slimbus/stream.c
+index b4e70a7ed..630f0887a 100644
+--- a/drivers/slimbus/stream.c
++++ b/drivers/slimbus/stream.c
+@@ -206,7 +206,7 @@ int slim_stream_prepare(struct slim_stream_runtime *rt,
+ {
+ 	struct slim_controller *ctrl = rt->dev->ctrl;
+ 	struct slim_port *port;
+-	int num_ports, i, port_id, prrate;
++	int num_ports, i, port_id, prrate, ret;
+ 
+ 	if (rt->ports) {
+ 		dev_err(&rt->dev->dev, "Stream already Prepared\n");
+@@ -227,6 +227,8 @@ int slim_stream_prepare(struct slim_stream_runtime *rt,
+ 	if (prrate < 0) {
+ 		dev_err(&rt->dev->dev, "Cannot get presence rate for rate %d Hz\n",
+ 			cfg->rate);
++		kfree(rt->ports);
++		rt->ports = NULL;
+ 		return prrate;
+ 	}
+ 
+@@ -261,7 +263,18 @@ int slim_stream_prepare(struct slim_stream_runtime *rt,
+ 		else
+ 			port->direction = SLIM_PORT_SOURCE;
+ 
+-		slim_connect_port_channel(rt, port);
++		ret = slim_connect_port_channel(rt, port);
++		if (ret) {
++			dev_err(&rt->dev->dev,
++				"Failed to connect port %d to channel %d: %d\n",
++				port->id, port->ch.id, ret);
++			while (i--)
++				slim_disconnect_port(rt, &rt->ports[i]);
++			kfree(rt->ports);
++			rt->ports = NULL;
++			rt->num_ports = 0;
++			return ret;
++		}
+ 		i++;
+ 	}
+ 
+diff --git a/include/dt-bindings/sound/msm8998-lpass.h b/include/dt-bindings/sound/msm8998-lpass.h
+new file mode 100644
+index 000000000..79fc5cb48
+--- /dev/null
++++ b/include/dt-bindings/sound/msm8998-lpass.h
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef __DT_MSM8998_LPASS_H
++#define __DT_MSM8998_LPASS_H
++
++#include <dt-bindings/sound/qcom,lpass.h>
++
++/* NOTE: Use qcom,lpass.h to define any AIF ID's for LPASS */
++
++#endif /* __DT_MSM8998_LPASS_H */
+diff --git a/include/linux/mfd/wcd934x/registers.h b/include/linux/mfd/wcd934x/registers.h
+index 76a943c83..72cc85ed5 100644
+--- a/include/linux/mfd/wcd934x/registers.h
++++ b/include/linux/mfd/wcd934x/registers.h
+@@ -203,6 +203,7 @@
+ #define WCD934X_EXT_CLK_BUF_EN_MASK	BIT(7)
+ #define WCD934X_EXT_CLK_BUF_EN		BIT(7)
+ #define WCD934X_EXT_CLK_DIV_RATIO_MASK	GENMASK(5, 4)
++#define WCD934X_EXT_CLK_DIV_BY_1	0x00
+ #define WCD934X_EXT_CLK_DIV_BY_2	0x10
+ #define WCD934X_MCLK_SRC_MASK		BIT(1)
+ #define WCD934X_MCLK_SRC_EXT_CLK	0
+@@ -579,6 +580,10 @@
+ /* ports range from 10-16 */
+ #define WCD934X_SLIM_PGD_TX_PORT_MULTI_CHNL_1(p)		(0x101 + 4 * p)
+ #define WCD934X_SLIM_PGD_RX_PORT_MULTI_CHNL_0(p)		(0x140 + 4 * p)
++/* Per-TX-port hardware over/underflow auto-recovery */
++#define WCD934X_SLIM_PGD_TX_PORT_OR_UR_CFG(p)			(0x1f0 + (p))
++#define WCD934X_SLIM_TX_UNDERFLOW_RECOVERY_EN			BIT(0)
++#define WCD934X_SLIM_TX_OVERFLOW_RECOVERY_EN			BIT(1)
+ 
+ #define SLIM_MANF_ID_QCOM			0x217
+ #define SLIM_PROD_CODE_WCD9340			0x250
+diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
+index ba59dabee..4b4da2397 100644
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -2211,6 +2211,14 @@ config SND_SOC_TAS2552
+ 	tristate "Texas Instruments TAS2552 Mono Audio amplifier"
+ 	depends on I2C
+ 
++config SND_SOC_TAS2557
++	tristate "Texas Instruments TAS2557 smart amplifier"
++	depends on I2C
++	help
++	  Enable support for the Texas Instruments TAS2557 mono/dual-mono
++	  smart amplifier. The part needs a firmware image: its PLL setup and
++	  DSP program exist only there, so it stays mute without one.
++
+ config SND_SOC_TAS2562
+ 	tristate "Texas Instruments TAS2562 Mono Audio amplifier"
+ 	depends on I2C
+diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
+index 3826f9e4f..02c897ffd 100644
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -439,6 +439,7 @@ snd-soc-max9877-y := max9877.o
+ snd-soc-max98504-y := max98504.o
+ snd-soc-simple-amplifier-y := simple-amplifier.o
+ snd-soc-tpa6130a2-y := tpa6130a2.o
++snd-soc-tas2557-y := tas2557.o
+ snd-soc-tas2552-y := tas2552.o
+ snd-soc-tas2562-y := tas2562.o
+ snd-soc-tas2764-y := tas2764.o
+@@ -765,6 +766,7 @@ obj-$(CONFIG_SND_SOC_STA529)   += snd-soc-sta529.o
+ obj-$(CONFIG_SND_SOC_STAC9766)	+= snd-soc-stac9766.o
+ obj-$(CONFIG_SND_SOC_STI_SAS)	+= snd-soc-sti-sas.o
+ obj-$(CONFIG_SND_SOC_TAC5XX2_SDW)	+= snd-soc-tac5xx2-sdw.o
++obj-$(CONFIG_SND_SOC_TAS2557)	+= snd-soc-tas2557.o
+ obj-$(CONFIG_SND_SOC_TAS2552)	+= snd-soc-tas2552.o
+ obj-$(CONFIG_SND_SOC_TAS2562)	+= snd-soc-tas2562.o
+ obj-$(CONFIG_SND_SOC_TAS2764)	+= snd-soc-tas2764.o
+diff --git a/sound/soc/codecs/tas2557.c b/sound/soc/codecs/tas2557.c
+new file mode 100644
+index 000000000..23c245c42
+--- /dev/null
++++ b/sound/soc/codecs/tas2557.c
+@@ -0,0 +1,1710 @@
++// SPDX-License-Identifier: GPL-2.0-only
++//
++// TI TAS2557 smart amplifier, dual-mono pair
++//
++// Ported from the wahoo downstream driver (sound/soc/codecs/tas2557/, ~7100
++// lines) down to the part that makes sound. Dropped: the misc/tiload debug
++// character devices, the YRAM (coefficient) CRC verification, die-temperature
++// and VBoost management, and per-unit calibration -- taimen's /persist copy of
++// tas2557_cal.bin is a 30-byte symlink, so there is nothing to apply.
++//
++// Two things about this part shape the whole driver:
++//
++//   1. Registers are addressed by book/page/offset, and the selects live at
++//      fixed offsets *inside* the current page, so every access is up to three
++//      i2c writes. The current book and page are cached per device.
++//   2. It cannot be brought up by writing registers. The PLL setup and the DSP
++//      program exist only inside a firmware blob; without one parsed, the part
++//      stays mute. taimen's is tas2557s_PG21_uCDSP.bin -- see tools/tk-tas-fw.py.
++
++#include <linux/bitfield.h>
++#include <linux/delay.h>
++#include <linux/firmware.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/slab.h>
++#include <linux/unaligned.h>
++#include <sound/pcm_params.h>
++#include <sound/soc.h>
++#include <sound/soc-dapm.h>
++#include <sound/tlv.h>
++
++#define TAS2557_REG(book, page, reg)	(((book) * 256 * 128) + ((page) * 128) + (reg))
++#define TAS2557_BOOK(reg)		((u8)((reg) / (256 * 128)))
++#define TAS2557_PAGE(reg)		((u8)(((reg) % (256 * 128)) / 128))
++#define TAS2557_OFFSET(reg)		((u8)(((reg) % (256 * 128)) % 128))
++
++/* Selects. PAGECTL lives in every page; BOOKCTL only in page 0. */
++#define TAS2557_PAGECTL_REG		0
++#define TAS2557_BOOKCTL_REG		127
++
++#define TAS2557_SW_RESET_REG		TAS2557_REG(0, 0, 1)
++#define TAS2557_SAR_ADC2_REG		TAS2557_REG(0, 0, 21)
++#define TAS2557_REV_PGID_REG		TAS2557_REG(0, 0, 3)
++#define TAS2557_POWER_CTRL1_REG		TAS2557_REG(0, 0, 4)
++#define TAS2557_POWER_CTRL2_REG		TAS2557_REG(0, 0, 5)
++#define TAS2557_SPK_CTRL_REG		TAS2557_REG(0, 0, 6)
++#define TAS2557_DAC_GAIN_MASK		GENMASK(6, 3)
++#define TAS2557_DAC_GAIN_MAX		0x0f
++#define TAS2557_MUTE_REG		TAS2557_REG(0, 0, 7)
++#define TAS2557_CRC_CHECKSUM_REG	TAS2557_REG(0, 0, 32)
++#define TAS2557_CRC_RESET_REG		TAS2557_REG(0, 0, 33)
++#define TAS2557_SAFE_GUARD_REG		TAS2557_REG(0, 0, 37)
++#define TAS2557_CLK_ERR_CTRL		TAS2557_REG(0, 0, 44)
++#define TAS2557_CLK_ERR_CTRL2		TAS2557_REG(0, 0, 45)
++#define TAS2557_CLK_ERR_CTRL3		TAS2557_REG(0, 0, 46)
++#define TAS2557_ASI1_DAC_FORMAT_REG	TAS2557_REG(0, 1, 1)
++#define TAS2557_ASI1_WORD_LEN_MASK	GENMASK(4, 3)
++#define TAS2557_GPIO1_PIN_REG		TAS2557_REG(0, 1, 61)
++#define TAS2557_GPIO2_PIN_REG		TAS2557_REG(0, 1, 62)
++#define TAS2557_GPI_PIN_REG		TAS2557_REG(0, 1, 77)
++#define TAS2557_TEST_MODE_REG		TAS2557_REG(0, 253, 13)
++#define TAS2557_BROADCAST_REG		TAS2557_REG(0, 253, 54)
++#define TAS2557_SOFT_MUTE_REG		TAS2557_REG(100, 0, 7)
++
++#define TAS2557_SAFE_GUARD_PATTERN	0x5a
++#define TAS2557_PG_VERSION_2P1		0xa0
++
++/* Pseudo-registers in the power sequences below */
++#define TAS2557_UDELAY			0xfffffffe
++#define TAS2557_END			0xffffffff
++
++/* Broadcast writes go to the left device's address; both listen once armed. */
++#define TAS2557_BROADCAST_ADDR		0x4c
++
++/* Channel selectors, matching the firmware's own encoding */
++#define TAS_CHAN_LEFT			BIT(0)
++#define TAS_CHAN_RIGHT			BIT(1)
++#define TAS_CHAN_BOTH			(TAS_CHAN_LEFT | TAS_CHAN_RIGHT)
++#define TAS_CHAN_BROADCAST		BIT(2)
++
++/* Firmware block types */
++#define TAS2557_BLOCK_PLL		0x00
++#define TAS2557_BLOCK_PGM_DEV_A		0x01
++#define TAS2557_BLOCK_CFG_COEFF_DEV_A	0x03
++#define TAS2557_BLOCK_CFG_PRE_DEV_A	0x04
++#define TAS2557_BLOCK_PGM_DEV_B		0x08
++#define TAS2557_BLOCK_CFG_COEFF_DEV_B	0x0a
++#define TAS2557_BLOCK_CFG_PRE_DEV_B	0x0b
++#define TAS2557_BLOCK_PGM_ALL		0x0d
++
++/* Blocks gained four checksum bytes at this firmware driver version */
++#define TAS2557_PPC_DRIVER_CRCCHK	0x00000200
++#define TAS2557_PPC_DRIVER_CONFDEV	0x00000300
++
++struct tas2557_block {
++	u32 type;
++	u32 ncommands;
++	bool pcrc_present;
++	u8 pcrc;		/* PRAM checksum the image expects */
++	const u8 *data;		/* points into the firmware image */
++};
++
++struct tas2557_data {
++	char name[65];
++	u16 nblocks;
++	struct tas2557_block *blocks;
++};
++
++struct tas2557_pll {
++	char name[65];
++	struct tas2557_block block;
++};
++
++struct tas2557_program {
++	char name[65];
++	struct tas2557_data data;
++};
++
++struct tas2557_config {
++	char name[65];
++	u16 devices;
++	u8 program;
++	u8 pll;
++	u32 rate;
++	struct tas2557_data data;
++};
++
++struct tas2557_fw {
++	u32 driver_version;
++	u16 npll, nprogram, nconfig;
++	struct tas2557_pll *plls;
++	struct tas2557_program *programs;
++	struct tas2557_config *configs;
++};
++
++struct tas2557 {
++	struct device *dev;
++	struct i2c_client *client[2];	/* [0] left 0x4c, [1] right 0x4d */
++	struct i2c_client *broadcast;
++	struct gpio_desc *reset_gpio;
++
++	u8 cur_book[2], cur_page[2];
++	u8 broadcast_set[2];
++
++	const struct firmware *fw_entry;
++	struct tas2557_fw fw;
++
++	int cur_program;
++	int cur_config;
++	int want_config;		/* -1 until userspace picks one */
++	const char **config_texts;
++	unsigned int *config_index;	/* enum item -> index into fw.configs */
++	unsigned int nconfig_texts;
++	int loaded_config;
++	unsigned int width;
++	u8 gain[2];			/* DAC gain per amp; the part forgets it */
++	bool muted;			/* likewise, and the sequences undo it */
++	bool powered;
++};
++
++/* ------------------------------------------------------------------ i2c */
++
++static int tas2557_select(struct tas2557 *tas, int idx, u32 reg)
++{
++	struct i2c_client *c = tas->client[idx];
++	u8 book = TAS2557_BOOK(reg), page = TAS2557_PAGE(reg);
++	int ret;
++
++	if (tas->cur_book[idx] != book) {
++		ret = i2c_smbus_write_byte_data(c, TAS2557_PAGECTL_REG, 0);
++		if (ret < 0)
++			return ret;
++		tas->cur_page[idx] = 0;
++
++		ret = i2c_smbus_write_byte_data(c, TAS2557_BOOKCTL_REG, book);
++		if (ret < 0)
++			return ret;
++		tas->cur_book[idx] = book;
++	}
++
++	if (tas->cur_page[idx] != page) {
++		ret = i2c_smbus_write_byte_data(c, TAS2557_PAGECTL_REG, page);
++		if (ret < 0)
++			return ret;
++		tas->cur_page[idx] = page;
++	}
++
++	return 0;
++}
++
++/*
++ * A broadcast write reaches both devices, so neither device's cached book/page
++ * can be trusted afterwards -- invalidate both rather than track them.
++ */
++static int tas2557_select_broadcast(struct tas2557 *tas, u32 reg)
++{
++	int ret;
++
++	ret = i2c_smbus_write_byte_data(tas->broadcast, TAS2557_PAGECTL_REG, 0);
++	if (ret < 0)
++		return ret;
++
++	ret = i2c_smbus_write_byte_data(tas->broadcast, TAS2557_BOOKCTL_REG,
++					TAS2557_BOOK(reg));
++	if (ret < 0)
++		return ret;
++
++	ret = i2c_smbus_write_byte_data(tas->broadcast, TAS2557_PAGECTL_REG,
++					TAS2557_PAGE(reg));
++	if (ret < 0)
++		return ret;
++
++	tas->cur_book[0] = tas->cur_book[1] = TAS2557_BOOK(reg);
++	tas->cur_page[0] = tas->cur_page[1] = TAS2557_PAGE(reg);
++
++	return 0;
++}
++
++static int tas2557_write(struct tas2557 *tas, unsigned int chan, u32 reg, u8 val)
++{
++	int idx, ret;
++
++	if (chan & TAS_CHAN_BROADCAST) {
++		ret = tas2557_select_broadcast(tas, reg);
++		if (ret < 0)
++			return ret;
++
++		return i2c_smbus_write_byte_data(tas->broadcast,
++						 TAS2557_OFFSET(reg), val);
++	}
++
++	for (idx = 0; idx < 2; idx++) {
++		if (!(chan & BIT(idx)))
++			continue;
++
++		ret = tas2557_select(tas, idx, reg);
++		if (ret < 0)
++			return ret;
++
++		ret = i2c_smbus_write_byte_data(tas->client[idx],
++						TAS2557_OFFSET(reg), val);
++		if (ret < 0)
++			return ret;
++	}
++
++	return 0;
++}
++
++/*
++ * Not i2c_smbus_write_i2c_block_data(): that caps at I2C_SMBUS_BLOCK_MAX (32)
++ * bytes and would silently truncate the firmware's longer bulk writes. Build
++ * the offset+payload buffer and hand it to the adapter directly.
++ */
++static int tas2557_bulk_write(struct tas2557 *tas, unsigned int chan, u32 reg,
++			      const u8 *data, u32 len)
++{
++	u8 *buf;
++	int idx, ret = 0;
++
++	buf = kmalloc(len + 1, GFP_KERNEL);
++	if (!buf)
++		return -ENOMEM;
++
++	buf[0] = TAS2557_OFFSET(reg);
++	memcpy(buf + 1, data, len);
++
++	if (chan & TAS_CHAN_BROADCAST) {
++		ret = tas2557_select_broadcast(tas, reg);
++		if (ret < 0)
++			goto out;
++
++		ret = i2c_master_send(tas->broadcast, buf, len + 1);
++		goto out;
++	}
++
++	for (idx = 0; idx < 2; idx++) {
++		if (!(chan & BIT(idx)))
++			continue;
++
++		ret = tas2557_select(tas, idx, reg);
++		if (ret < 0)
++			goto out;
++
++		ret = i2c_master_send(tas->client[idx], buf, len + 1);
++		if (ret < 0)
++			goto out;
++	}
++
++	ret = 0;
++out:
++	kfree(buf);
++
++	return ret < 0 ? ret : 0;
++}
++
++static int tas2557_update_bits(struct tas2557 *tas, unsigned int chan, u32 reg,
++			       u8 mask, u8 val);
++static int tas2557_set_word_len(struct tas2557 *tas, unsigned int width);
++
++static int tas2557_read(struct tas2557 *tas, int idx, u32 reg, u8 *val)
++{
++	int ret;
++
++	/*
++	 * Always re-select rather than trusting the cache. Reads are rare, and
++	 * the cache only tracks writes this driver made -- a broadcast write,
++	 * or anything else that has touched the part, leaves it stale, and a
++	 * read from the wrong page silently returns a plausible wrong value
++	 * instead of failing.
++	 */
++	tas->cur_book[idx] = 0xff;
++	tas->cur_page[idx] = 0xff;
++
++	ret = tas2557_select(tas, idx, reg);
++	if (ret < 0)
++		return ret;
++
++	ret = i2c_smbus_read_byte_data(tas->client[idx], TAS2557_OFFSET(reg));
++	if (ret < 0)
++		return ret;
++
++	*val = ret;
++
++	return 0;
++}
++
++static int tas2557_update_bits(struct tas2557 *tas, unsigned int chan, u32 reg,
++			       u8 mask, u8 val)
++{
++	int idx, ret;
++	u8 old;
++
++	for (idx = 0; idx < 2; idx++) {
++		if (!(chan & BIT(idx)))
++			continue;
++
++		ret = tas2557_read(tas, idx, reg, &old);
++		if (ret < 0)
++			return ret;
++
++		ret = tas2557_write(tas, BIT(idx), reg, (old & ~mask) | (val & mask));
++		if (ret < 0)
++			return ret;
++	}
++
++	return 0;
++}
++
++/* --------------------------------------------------- register sequences */
++
++/*
++ * Written once after reset. The safe-guard register is the interesting one: it
++ * is not a status bit but a scratch register that the driver stamps with a
++ * known pattern and reads back before each power-up, so a device that has
++ * silently reset or fallen off the bus is caught before it is driven.
++ */
++static const u32 tas2557_init_seq[] = {
++	TAS2557_SAR_ADC2_REG,	0x05,	/* enable SAR ADC */
++	TAS2557_CLK_ERR_CTRL2,	0x21,	/* clock hysteresis and halt timing */
++	TAS2557_CLK_ERR_CTRL3,	0x21,
++	TAS2557_SAFE_GUARD_REG,	TAS2557_SAFE_GUARD_PATTERN,
++	TAS2557_END,		TAS2557_END,
++};
++
++static const u32 tas2557_startup_seq[] = {
++	TAS2557_GPI_PIN_REG,	0x15,	/* DIN, MCLK, CCI */
++	TAS2557_GPIO1_PIN_REG,	0x01,	/* BCLK */
++	TAS2557_GPIO2_PIN_REG,	0x01,	/* WCLK */
++	TAS2557_POWER_CTRL2_REG, 0xa0,	/* class-D and boost up */
++	TAS2557_POWER_CTRL2_REG, 0xa3,	/* plus IV sense */
++	TAS2557_POWER_CTRL1_REG, 0xf8,	/* PLL, DSP, dividers up */
++	TAS2557_UDELAY,		2000,
++	TAS2557_CLK_ERR_CTRL,	0x2b,	/* clock error detection on */
++	TAS2557_END,		TAS2557_END,
++};
++
++static const u32 tas2557_unmute_seq[] = {
++	TAS2557_MUTE_REG,	0x00,
++	TAS2557_SOFT_MUTE_REG,	0x00,
++	TAS2557_END,		TAS2557_END,
++};
++
++static const u32 tas2557_shutdown_seq[] = {
++	TAS2557_CLK_ERR_CTRL,	0x00,
++	TAS2557_SOFT_MUTE_REG,	0x01,
++	TAS2557_UDELAY,		10000,
++	TAS2557_MUTE_REG,	0x03,
++	TAS2557_POWER_CTRL1_REG, 0x60,	/* DSP down */
++	TAS2557_UDELAY,		2000,
++	TAS2557_POWER_CTRL2_REG, 0x00,
++	TAS2557_POWER_CTRL1_REG, 0x00,
++	TAS2557_GPIO1_PIN_REG,	0x00,
++	TAS2557_GPIO2_PIN_REG,	0x00,
++	TAS2557_GPI_PIN_REG,	0x00,
++	TAS2557_END,		TAS2557_END,
++};
++
++static int tas2557_run_seq(struct tas2557 *tas, unsigned int chan,
++			   const u32 *seq)
++{
++	int i, ret;
++
++	for (i = 0; seq[i] != TAS2557_END; i += 2) {
++		if (seq[i] == TAS2557_UDELAY) {
++			usleep_range(seq[i + 1], seq[i + 1] + 100);
++			continue;
++		}
++
++		ret = tas2557_write(tas, chan, seq[i], seq[i + 1]);
++		if (ret < 0)
++			return ret;
++	}
++
++	return 0;
++}
++
++/* ------------------------------------------------------ firmware parsing */
++
++struct tas2557_parser {
++	const u8 *data;
++	size_t size;
++	size_t pos;
++	struct device *dev;
++};
++
++static int tas2557_need(struct tas2557_parser *p, size_t n)
++{
++	if (p->pos + n > p->size) {
++		dev_err(p->dev, "firmware truncated at %zu\n", p->pos);
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++static u32 tas2557_get_u32(struct tas2557_parser *p)
++{
++	u32 v = get_unaligned_be32(p->data + p->pos);
++
++	p->pos += 4;
++
++	return v;
++}
++
++static u16 tas2557_get_u16(struct tas2557_parser *p)
++{
++	u16 v = get_unaligned_be16(p->data + p->pos);
++
++	p->pos += 2;
++
++	return v;
++}
++
++static void tas2557_get_name(struct tas2557_parser *p, char *dst)
++{
++	memcpy(dst, p->data + p->pos, 64);
++	dst[64] = '\0';
++	p->pos += 64;
++}
++
++/* Descriptions are NUL-terminated and unbounded; skip rather than keep them. */
++static int tas2557_skip_string(struct tas2557_parser *p)
++{
++	while (p->pos < p->size && p->data[p->pos])
++		p->pos++;
++
++	if (p->pos >= p->size)
++		return -EINVAL;
++
++	p->pos++;
++
++	return 0;
++}
++
++static int tas2557_parse_block(struct tas2557_parser *p, u32 driver_version,
++			       struct tas2557_block *b)
++{
++	int ret;
++
++	ret = tas2557_need(p, 8);
++	if (ret)
++		return ret;
++
++	b->type = tas2557_get_u32(p);
++
++	if (driver_version >= TAS2557_PPC_DRIVER_CRCCHK) {
++		/* P-present, P-checksum, Y-present, Y-checksum */
++		b->pcrc_present = p->data[p->pos];
++		b->pcrc = p->data[p->pos + 1];
++		p->pos += 4;
++	}
++
++	ret = tas2557_need(p, 4);
++	if (ret)
++		return ret;
++
++	b->ncommands = tas2557_get_u32(p);
++
++	ret = tas2557_need(p, (size_t)b->ncommands * 4);
++	if (ret)
++		return ret;
++
++	b->data = p->data + p->pos;
++	p->pos += (size_t)b->ncommands * 4;
++
++	return 0;
++}
++
++static int tas2557_parse_data(struct tas2557_parser *p, u32 driver_version,
++			      struct tas2557_data *d, struct device *dev)
++{
++	int i, ret;
++
++	ret = tas2557_need(p, 64);
++	if (ret)
++		return ret;
++
++	tas2557_get_name(p, d->name);
++
++	ret = tas2557_skip_string(p);
++	if (ret)
++		return ret;
++
++	ret = tas2557_need(p, 2);
++	if (ret)
++		return ret;
++
++	d->nblocks = tas2557_get_u16(p);
++
++	d->blocks = devm_kcalloc(dev, d->nblocks, sizeof(*d->blocks), GFP_KERNEL);
++	if (!d->blocks)
++		return -ENOMEM;
++
++	for (i = 0; i < d->nblocks; i++) {
++		ret = tas2557_parse_block(p, driver_version, &d->blocks[i]);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
++static int tas2557_parse_fw(struct tas2557 *tas, const struct firmware *fw)
++{
++	static const u8 magic[4] = { 0x35, 0x35, 0x35, 0x32 };
++	struct tas2557_parser p = {
++		.data = fw->data,
++		.size = fw->size,
++		.dev = tas->dev,
++	};
++	struct tas2557_fw *f = &tas->fw;
++	u32 size, family, device;
++	char ddc[65];
++	int i, ret;
++
++	if (fw->size < 104 || memcmp(fw->data, magic, sizeof(magic))) {
++		dev_err(tas->dev, "not a TAS firmware image\n");
++		return -EINVAL;
++	}
++
++	p.pos = 4;
++	size = tas2557_get_u32(&p);
++	if (size != fw->size)
++		dev_warn(tas->dev, "header says %u bytes, file is %zu\n",
++			 size, fw->size);
++
++	tas2557_get_u32(&p);				/* checksum */
++	tas2557_get_u32(&p);				/* PPC version */
++	tas2557_get_u32(&p);				/* firmware version */
++	f->driver_version = tas2557_get_u32(&p);
++	tas2557_get_u32(&p);				/* timestamp */
++
++	tas2557_get_name(&p, ddc);
++
++	ret = tas2557_skip_string(&p);			/* description */
++	if (ret)
++		return ret;
++
++	family = tas2557_get_u32(&p);
++	device = tas2557_get_u32(&p);
++	if (family != 0 || device != 3) {
++		dev_err(tas->dev, "family %u device %u, not a TAS2557 dual mono\n",
++			family, device);
++		return -EINVAL;
++	}
++
++	/* PLLs */
++	f->npll = tas2557_get_u16(&p);
++	f->plls = devm_kcalloc(tas->dev, f->npll, sizeof(*f->plls), GFP_KERNEL);
++	if (!f->plls)
++		return -ENOMEM;
++
++	for (i = 0; i < f->npll; i++) {
++		tas2557_get_name(&p, f->plls[i].name);
++
++		ret = tas2557_skip_string(&p);
++		if (ret)
++			return ret;
++
++		ret = tas2557_parse_block(&p, f->driver_version,
++					  &f->plls[i].block);
++		if (ret)
++			return ret;
++	}
++
++	/* programs */
++	f->nprogram = tas2557_get_u16(&p);
++	f->programs = devm_kcalloc(tas->dev, f->nprogram, sizeof(*f->programs),
++				   GFP_KERNEL);
++	if (!f->programs)
++		return -ENOMEM;
++
++	for (i = 0; i < f->nprogram; i++) {
++		tas2557_get_name(&p, f->programs[i].name);
++
++		ret = tas2557_skip_string(&p);
++		if (ret)
++			return ret;
++
++		p.pos += 1;		/* app mode */
++		p.pos += 2;		/* boost */
++
++		ret = tas2557_parse_data(&p, f->driver_version,
++					 &f->programs[i].data, tas->dev);
++		if (ret)
++			return ret;
++	}
++
++	/* configurations */
++	f->nconfig = tas2557_get_u16(&p);
++	f->configs = devm_kcalloc(tas->dev, f->nconfig, sizeof(*f->configs),
++				  GFP_KERNEL);
++	if (!f->configs)
++		return -ENOMEM;
++
++	for (i = 0; i < f->nconfig; i++) {
++		struct tas2557_config *c = &f->configs[i];
++
++		tas2557_get_name(&p, c->name);
++
++		ret = tas2557_skip_string(&p);
++		if (ret)
++			return ret;
++
++		if (f->driver_version >= TAS2557_PPC_DRIVER_CONFDEV)
++			c->devices = tas2557_get_u16(&p);
++		else
++			c->devices = TAS_CHAN_BOTH;
++
++		c->program = p.data[p.pos++];
++		c->pll = p.data[p.pos++];
++		c->rate = tas2557_get_u32(&p);
++
++		ret = tas2557_parse_data(&p, f->driver_version, &c->data,
++					 tas->dev);
++		if (ret)
++			return ret;
++	}
++
++	dev_info(tas->dev, "firmware %s: %u PLLs, %u programs, %u configurations\n",
++		 ddc, f->npll, f->nprogram, f->nconfig);
++
++	if (!f->nprogram || !f->nconfig) {
++		dev_err(tas->dev, "firmware has no program or no configuration\n");
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++/* ------------------------------------------------------ firmware download */
++
++static unsigned int tas2557_block_channel(struct tas2557 *tas,
++					  const struct tas2557_block *b)
++{
++	switch (b->type) {
++	case TAS2557_BLOCK_PGM_DEV_A:
++	case TAS2557_BLOCK_CFG_COEFF_DEV_A:
++	case TAS2557_BLOCK_CFG_PRE_DEV_A:
++		return TAS_CHAN_LEFT;
++	case TAS2557_BLOCK_PGM_DEV_B:
++	case TAS2557_BLOCK_CFG_COEFF_DEV_B:
++	case TAS2557_BLOCK_CFG_PRE_DEV_B:
++		return TAS_CHAN_RIGHT;
++	case TAS2557_BLOCK_PGM_ALL:
++		return TAS_CHAN_BROADCAST;
++	case TAS2557_BLOCK_PLL:
++		return tas->fw.configs[tas->cur_config].devices;
++	default:
++		return 0;
++	}
++}
++
++/*
++ * BROADCAST_REG is behind a test-mode unlock. Without this write the register
++ * simply ignores what you put in it, and the effect is asymmetric and silent:
++ * broadcast writes still reach 0x4c because that IS the broadcast address, so
++ * the left amp looks fine while the right one is never armed and receives no
++ * DSP program at all. Nothing reports an error -- it surfaces only as the
++ * right block's PRAM checksum reading back 0x00.
++ */
++static int tas2557_unlock_test_mode(struct tas2557 *tas, unsigned int chan)
++{
++	return tas2557_write(tas, chan, TAS2557_TEST_MODE_REG, 0x0d);
++}
++
++static int tas2557_enter_broadcast(struct tas2557 *tas)
++{
++	int idx, ret;
++
++	ret = tas2557_unlock_test_mode(tas, TAS_CHAN_BOTH);
++	if (ret < 0)
++		return ret;
++
++	for (idx = 0; idx < 2; idx++) {
++		ret = tas2557_write(tas, BIT(idx), TAS2557_BROADCAST_REG,
++				    (tas->broadcast_set[idx] & 0x1f) | 0x80);
++		if (ret < 0)
++			return ret;
++	}
++
++	return 0;
++}
++
++static int tas2557_exit_broadcast(struct tas2557 *tas)
++{
++	int idx, ret;
++
++	ret = tas2557_unlock_test_mode(tas, TAS_CHAN_BROADCAST);
++	if (ret < 0)
++		return ret;
++
++	ret = tas2557_write(tas, TAS_CHAN_BROADCAST, TAS2557_BROADCAST_REG, 0x01);
++	if (ret < 0)
++		return ret;
++
++	ret = tas2557_unlock_test_mode(tas, TAS_CHAN_BOTH);
++	if (ret < 0)
++		return ret;
++
++	for (idx = 0; idx < 2; idx++) {
++		ret = tas2557_write(tas, BIT(idx), TAS2557_BROADCAST_REG,
++				    tas->broadcast_set[idx] & 0x1f);
++		if (ret < 0)
++			return ret;
++	}
++
++	return 0;
++}
++
++/*
++ * A block is a list of 4-byte commands: book, page, offset, data. Offset is
++ * overloaded -- 0x81 is a sleep and 0x85 introduces a bulk write whose length
++ * is carried in the book/page bytes, which is also why commands cannot simply
++ * be indexed.
++ */
++/*
++ * Verify what actually landed in program RAM.
++ *
++ * This is not optional hygiene. The part accepts a corrupt download without
++ * complaint: POWER_CTRL comes up, the class-D powers on, no fault flag is
++ * raised, and the DSP simply emits silence -- which reads exactly like a
++ * missing clock or a dead amp and cost this project a full session. The image
++ * carries a per-block PRAM checksum; the part computes its own into
++ * CRC_CHECKSUM as the block is written. Compare them, and retry the block if
++ * they differ, the way downstream does.
++ */
++static int tas2557_check_pcrc(struct tas2557 *tas, unsigned int chan,
++			      const struct tas2557_block *b)
++{
++	int idx, ret;
++	u8 v;
++
++	for (idx = 0; idx < 2; idx++) {
++		/* broadcast wrote to both, so both have to be checked */
++		if (!(chan & (TAS_CHAN_BROADCAST | BIT(idx))))
++			continue;
++
++		ret = tas2557_read(tas, idx, TAS2557_CRC_CHECKSUM_REG, &v);
++		if (ret < 0)
++			return ret;
++
++		if (v != b->pcrc) {
++			dev_err(tas->dev,
++				"block 0x%x PRAM checksum on %s: image 0x%02x, part 0x%02x\n",
++				b->type, idx ? "right" : "left", b->pcrc, v);
++			return -EAGAIN;
++		}
++	}
++
++	return 0;
++}
++
++static int tas2557_load_block_once(struct tas2557 *tas,
++				   const struct tas2557_block *b)
++{
++	unsigned int chan = tas2557_block_channel(tas, b);
++	unsigned int cmd = 0;
++	int ret = 0;
++
++	if (!chan) {
++		dev_err(tas->dev, "unknown block type 0x%x\n", b->type);
++		return -EINVAL;
++	}
++
++	if (b->pcrc_present) {
++		ret = tas2557_write(tas, chan & TAS_CHAN_BROADCAST ? TAS_CHAN_BOTH : chan,
++				    TAS2557_CRC_RESET_REG, 1);
++		if (ret < 0)
++			return ret;
++	}
++
++	if (chan & TAS_CHAN_BROADCAST) {
++		ret = tas2557_enter_broadcast(tas);
++		if (ret < 0)
++			return ret;
++	}
++
++	while (cmd < b->ncommands) {
++		const u8 *d = b->data + cmd * 4;
++		u8 book = d[0], page = d[1], offset = d[2], val = d[3];
++		u32 len;
++
++		cmd++;
++
++		if (offset <= 0x7f) {
++			ret = tas2557_write(tas, chan,
++					    TAS2557_REG(book, page, offset), val);
++			if (ret < 0)
++				goto out;
++			continue;
++		}
++
++		if (offset == 0x81) {
++			msleep((book << 8) + page);
++			continue;
++		}
++
++		if (offset != 0x85) {
++			dev_err(tas->dev, "unknown command offset 0x%x\n", offset);
++			ret = -EINVAL;
++			goto out;
++		}
++
++		len = (book << 8) + page;
++		d += 4;
++		book = d[0];
++		page = d[1];
++		offset = d[2];
++
++		if (len > 1) {
++			ret = tas2557_bulk_write(tas, chan,
++						 TAS2557_REG(book, page, offset),
++						 d + 3, len);
++		} else {
++			ret = tas2557_write(tas, chan,
++					    TAS2557_REG(book, page, offset), d[3]);
++		}
++		if (ret < 0)
++			goto out;
++
++		cmd++;
++		if (len >= 2)
++			cmd += ((len - 2) / 4) + 1;
++	}
++
++out:
++	if (chan & TAS_CHAN_BROADCAST) {
++		int ret2 = tas2557_exit_broadcast(tas);
++
++		if (!ret)
++			ret = ret2;
++	}
++
++	if (!ret && b->pcrc_present)
++		ret = tas2557_check_pcrc(tas, chan, b);
++
++	return ret;
++}
++
++static int tas2557_load_block(struct tas2557 *tas, const struct tas2557_block *b)
++{
++	int try, ret = 0;
++
++	for (try = 0; try < 6; try++) {
++		ret = tas2557_load_block_once(tas, b);
++		if (ret != -EAGAIN)
++			return ret;
++	}
++
++	dev_err(tas->dev, "block 0x%x still corrupt after 6 tries\n", b->type);
++	return ret;
++}
++
++static int tas2557_load_data(struct tas2557 *tas, const struct tas2557_data *d)
++{
++	int i, ret;
++
++	for (i = 0; i < d->nblocks; i++) {
++		ret = tas2557_load_block(tas, &d->blocks[i]);
++		if (ret < 0)
++			return ret;
++	}
++
++	return 0;
++}
++
++/* ------------------------------------------------------------- power path */
++
++static int tas2557_hw_reset(struct tas2557 *tas)
++{
++	int idx, ret;
++
++	if (tas->reset_gpio) {
++		gpiod_set_value_cansleep(tas->reset_gpio, 0);
++		usleep_range(1000, 2000);
++		gpiod_set_value_cansleep(tas->reset_gpio, 1);
++		usleep_range(1000, 2000);
++	}
++
++	tas->cur_book[0] = tas->cur_book[1] = 0xff;
++	tas->cur_page[0] = tas->cur_page[1] = 0xff;
++
++	for (idx = 0; idx < 2; idx++) {
++		ret = tas2557_write(tas, BIT(idx), TAS2557_SW_RESET_REG, 0x01);
++		if (ret < 0)
++			return ret;
++	}
++
++	usleep_range(1000, 2000);
++
++	return 0;
++}
++
++/*
++ * Reset the pair and put it back in the state a program download expects.
++ *
++ * The reset is not optional on a RE-download. Writing a second DSP program
++ * into a part that is still running leaves it with a program that checksums
++ * correctly and produces silence -- measured: the first playback after a boot
++ * was loud and every one after it was mute, with identical logs. Downstream
++ * resets on every set_program for exactly this reason.
++ */
++static int tas2557_reset_and_init(struct tas2557 *tas)
++{
++	int idx, ret;
++
++	ret = tas2557_hw_reset(tas);
++	if (ret < 0)
++		return ret;
++
++	tas->powered = false;
++
++	ret = tas2557_run_seq(tas, TAS_CHAN_BOTH, tas2557_init_seq);
++	if (ret < 0)
++		return ret;
++
++	/* the per-device broadcast trim below is behind a test-mode unlock */
++	ret = tas2557_unlock_test_mode(tas, TAS_CHAN_BOTH);
++	if (ret < 0)
++		return ret;
++
++	for (idx = 0; idx < 2; idx++) {
++		ret = tas2557_read(tas, idx, TAS2557_BROADCAST_REG,
++				   &tas->broadcast_set[idx]);
++		if (ret < 0)
++			return ret;
++	}
++
++	return 0;
++}
++
++/*
++ * Which firmware configuration to load.
++ *
++ * A configuration carries both a tuning and the set of amps it drives, so on a
++ * dual-mono board it is also the output selection: taimen's image has one
++ * configuration per rate for BOTH amps and one each for LEFT and RIGHT alone,
++ * and the vendor picks between them to move a call between the earpiece and
++ * the loudspeaker. Which is why this is a control and not a policy -- the
++ * driver cannot know what the board wired each amp to.
++ *
++ * "Speaker Configuration" holds the user's choice; -1 means no choice has been
++ * made and the first playback configuration for the rate is used.
++ */
++static int tas2557_pick_config(struct tas2557 *tas, unsigned int rate)
++{
++	struct tas2557_fw *f = &tas->fw;
++	int i;
++
++	/*
++	 * want_config is an enum item, and the enum is a FILTERED view of
++	 * fw.configs -- the calibration entries are skipped when the texts are
++	 * built, so item N is not configs[N]. Using it as a firmware index
++	 * picked the wrong entry, and when that entry's rate did not match the
++	 * stream the selection was dropped on the floor and the first-match
++	 * scan below ran instead: choosing the loudspeaker silently kept
++	 * playing out of the earpiece.
++	 */
++	if (tas->want_config >= 0 && tas->want_config < tas->nconfig_texts) {
++		unsigned int idx = tas->config_index[tas->want_config];
++
++		if (f->configs[idx].rate == rate)
++			return idx;
++	}
++
++	/*
++	 * Configuration names carry their purpose: the calibration ones are for
++	 * factory use and must not be selected for playback.
++	 */
++	for (i = 0; i < f->nconfig; i++) {
++		if (f->configs[i].rate != rate)
++			continue;
++		if (strncmp(f->configs[i].name, "configuration_", 14))
++			continue;
++
++		return i;
++	}
++
++	return -EINVAL;
++}
++
++static int tas2557_config_info(struct snd_kcontrol *kcontrol,
++			       struct snd_ctl_elem_info *uinfo)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct tas2557 *tas = snd_soc_component_get_drvdata(c);
++
++	return snd_ctl_enum_info(uinfo, 1, tas->nconfig_texts,
++				 tas->config_texts);
++}
++
++static int tas2557_config_get(struct snd_kcontrol *kcontrol,
++			      struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct tas2557 *tas = snd_soc_component_get_drvdata(c);
++
++	ucontrol->value.enumerated.item[0] = tas->want_config < 0 ?
++					     0 : tas->want_config;
++
++	return 0;
++}
++
++static int tas2557_config_put(struct snd_kcontrol *kcontrol,
++			      struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct tas2557 *tas = snd_soc_component_get_drvdata(c);
++	unsigned int item = ucontrol->value.enumerated.item[0];
++
++	if (item >= tas->nconfig_texts)
++		return -EINVAL;
++
++	if (tas->want_config == (int)item)
++		return 0;
++
++	tas->want_config = item;
++
++	/*
++	 * Taking effect needs a fresh download, which cannot happen here: it is
++	 * ~3000 i2c commands. Invalidate instead, and let the next hw_params
++	 * reload -- userspace selects the output before starting the stream.
++	 */
++	tas->loaded_config = -1;
++
++	return 1;
++}
++
++/*
++ * DAC gain, TAS2557_SPK_CTRL_REG bits 6:3, one register per amp. Without this
++ * the card has no playback volume control at all, and a sound server that has
++ * been told the sink has hardware volume then moves a number nothing reads.
++ */
++static int tas2557_gain_get(struct snd_kcontrol *kcontrol,
++			    struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct tas2557 *tas = snd_soc_component_get_drvdata(c);
++	int idx;
++
++	for (idx = 0; idx < 2; idx++)
++		ucontrol->value.integer.value[idx] = tas->gain[idx];
++
++	return 0;
++}
++
++/*
++ * The gain lives in the part, and the part forgets it.
++ *
++ * Loading a configuration resets the device and downloads ~3000 registers,
++ * SPK_CTRL among them, so every reload takes the DAC gain back to the value
++ * the firmware image carries -- and a reload happens on every output change
++ * and every stream after an idle. Nothing told userspace, so the sound
++ * server's idea of the volume and the amplifier's drifted apart silently: the
++ * slider had not moved, the amp was at full scale, and the first volume-down
++ * jumped by however far apart the two had become.
++ *
++ * So the driver keeps the gain and puts it back after each download.
++ */
++static int tas2557_apply_mute(struct tas2557 *tas, int idx)
++{
++	/*
++	 * Gain 0 is the smallest step, not silence -- so a volume slider taken
++	 * to the bottom leaves the speaker quietly playing while the UI draws
++	 * a muted icon over it. Make the bottom of the control mean what it
++	 * looks like.
++	 */
++	bool mute = tas->muted || !tas->gain[idx];
++
++	if (!tas->powered)
++		return 0;
++
++	return tas2557_write(tas, BIT(idx), TAS2557_SOFT_MUTE_REG, mute);
++}
++
++static int tas2557_set_gain(struct tas2557 *tas, int idx, u8 gain)
++{
++	int changed, ret;
++
++	tas->gain[idx] = gain;
++
++	changed = tas2557_update_bits(tas, BIT(idx), TAS2557_SPK_CTRL_REG,
++				      TAS2557_DAC_GAIN_MASK,
++				      FIELD_PREP(TAS2557_DAC_GAIN_MASK, gain));
++	if (changed < 0)
++		return changed;
++
++	ret = tas2557_apply_mute(tas, idx);
++
++	return ret < 0 ? ret : changed;
++}
++
++/*
++ * Mute, which is not gain 0.
++ *
++ * The DAC gain bottoms out at its smallest step, not at silence, so a sound
++ * server that has been given a volume control and no switch can only take the
++ * speaker very quiet -- and the UI shows a muted icon over an output that is
++ * still audible. The part has a real mute, and the power sequences already use
++ * it; this is the same bit, held for as long as userspace asks.
++ *
++ * The soft-mute register lives in the coefficient book, which is only there
++ * once the DSP is up, so a mute set while the part is down is kept and applied
++ * by power_up() -- as the gain is, and for the same reason.
++ */
++static int tas2557_set_mute(struct tas2557 *tas, bool mute)
++{
++	int idx, ret;
++
++	tas->muted = mute;
++
++	for (idx = 0; idx < 2; idx++) {
++		ret = tas2557_apply_mute(tas, idx);
++		if (ret < 0)
++			return ret;
++	}
++
++	return 0;
++}
++
++static int tas2557_mute_get(struct snd_kcontrol *kcontrol,
++			    struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct tas2557 *tas = snd_soc_component_get_drvdata(c);
++
++	/* A "Playback Switch" is on when it is NOT muted. */
++	ucontrol->value.integer.value[0] = !tas->muted;
++
++	return 0;
++}
++
++static int tas2557_mute_put(struct snd_kcontrol *kcontrol,
++			    struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct tas2557 *tas = snd_soc_component_get_drvdata(c);
++	bool mute = !ucontrol->value.integer.value[0];
++	int ret;
++
++	if (tas->muted == mute)
++		return 0;
++
++	ret = tas2557_set_mute(tas, mute);
++
++	return ret < 0 ? ret : 1;
++}
++
++static int tas2557_gain_put(struct snd_kcontrol *kcontrol,
++			    struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct tas2557 *tas = snd_soc_component_get_drvdata(c);
++	int idx, ret, changed = 0;
++
++	for (idx = 0; idx < 2; idx++) {
++		long want = ucontrol->value.integer.value[idx];
++
++		if (want < 0 || want > TAS2557_DAC_GAIN_MAX)
++			return -EINVAL;
++
++		ret = tas2557_set_gain(tas, idx, want);
++		if (ret < 0)
++			return ret;
++		if (ret > 0)
++			changed = 1;
++	}
++
++	return changed;
++}
++
++/*
++ * The same gain, one amp at a time.
++ *
++ * The stereo control above moves both amps together, which is what a stereo
++ * speaker pair wants. This board is not that: the two amps are separate
++ * outputs -- one earpiece, one loudspeaker -- chosen by which firmware
++ * configuration is loaded, and only ever one of them is in use. A UCM device
++ * can name a control but not a channel of one, so with only the stereo
++ * control both of this board's playback devices point at the same thing, and
++ * changing the loudspeaker volume moves the earpiece with it.
++ *
++ * Downstream reaches the same conclusion and exposes exactly two, "Stereo
++ * LDAC Playback Volume" and "Stereo RDAC Playback Volume". Neither driver has
++ * dB-per-step for this field, so neither carries a TLV: the scale stays a raw
++ * 0-15 until someone has the datasheet.
++ */
++static int tas2557_amp_gain_get(struct snd_kcontrol *kcontrol,
++				struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct tas2557 *tas = snd_soc_component_get_drvdata(c);
++	int idx = kcontrol->private_value;
++
++	ucontrol->value.integer.value[0] = tas->gain[idx];
++
++	return 0;
++}
++
++static int tas2557_amp_gain_put(struct snd_kcontrol *kcontrol,
++				struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct tas2557 *tas = snd_soc_component_get_drvdata(c);
++	int idx = kcontrol->private_value;
++	long want = ucontrol->value.integer.value[0];
++	int ret;
++
++	if (want < 0 || want > TAS2557_DAC_GAIN_MAX)
++		return -EINVAL;
++
++	ret = tas2557_set_gain(tas, idx, want);
++
++	return ret < 0 ? ret : !!ret;
++}
++
++static int tas2557_amp_gain_info(struct snd_kcontrol *kcontrol,
++				 struct snd_ctl_elem_info *uinfo)
++{
++	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
++	uinfo->count = 1;
++	uinfo->value.integer.min = 0;
++	uinfo->value.integer.max = TAS2557_DAC_GAIN_MAX;
++
++	return 0;
++}
++
++#define TAS2557_AMP_GAIN(xname, xidx)					\
++	{								\
++		.iface		= SNDRV_CTL_ELEM_IFACE_MIXER,		\
++		.name		= xname,				\
++		.info		= tas2557_amp_gain_info,		\
++		.get		= tas2557_amp_gain_get,			\
++		.put		= tas2557_amp_gain_put,			\
++		.private_value	= (xidx),				\
++	}
++
++static const struct snd_kcontrol_new tas2557_controls[] = {
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "Speaker Configuration",
++		.info = tas2557_config_info,
++		.get = tas2557_config_get,
++		.put = tas2557_config_put,
++	},
++	SOC_DOUBLE_EXT("Speaker Playback Volume", SND_SOC_NOPM, 0, 1,
++		       TAS2557_DAC_GAIN_MAX, 0,
++		       tas2557_gain_get, tas2557_gain_put),
++	/*
++	 * Numbered, not named: which amp is the earpiece and which the
++	 * loudspeaker is a board fact, and the board says so in its UCM. The
++	 * stereo control above stays for a device that really does drive both.
++	 */
++	TAS2557_AMP_GAIN("Speaker1 Playback Volume", 0),
++	TAS2557_AMP_GAIN("Speaker2 Playback Volume", 1),
++	SOC_SINGLE_BOOL_EXT("Speaker Playback Switch", 0,
++			    tas2557_mute_get, tas2557_mute_put),
++};
++
++/*
++ * The enum lists the playback configurations by the name the firmware gives
++ * them, because only the board knows which amp is which. Calibration entries
++ * are deliberately absent -- they are factory-only and would be a footgun in a
++ * mixer.
++ */
++static int tas2557_build_config_texts(struct tas2557 *tas)
++{
++	struct tas2557_fw *f = &tas->fw;
++	const char **texts;
++	unsigned int *index;
++	int i, n = 0;
++
++	texts = devm_kcalloc(tas->dev, f->nconfig, sizeof(*texts), GFP_KERNEL);
++	if (!texts)
++		return -ENOMEM;
++
++	index = devm_kcalloc(tas->dev, f->nconfig, sizeof(*index), GFP_KERNEL);
++	if (!index)
++		return -ENOMEM;
++
++	for (i = 0; i < f->nconfig; i++) {
++		if (strncmp(f->configs[i].name, "configuration_", 14))
++			continue;
++
++		index[n] = i;
++		texts[n++] = f->configs[i].name;
++	}
++
++	if (!n)
++		return -EINVAL;
++
++	tas->config_texts = texts;
++	tas->config_index = index;
++	tas->nconfig_texts = n;
++
++	return 0;
++}
++
++/*
++ * Downloading the DSP program is ~3000 i2c commands and takes far too long to
++ * sit in trigger(), which runs under the PCM stream lock -- doing it there made
++ * every playback fail with EIO before a sample moved. It happens here instead,
++ * once per configuration change, and trigger() is left with just the short
++ * power sequences.
++ */
++static int tas2557_setup(struct tas2557 *tas, unsigned int rate)
++{
++	struct tas2557_fw *f = &tas->fw;
++	struct tas2557_config *cfg;
++	u8 guard;
++	int cfg_idx, idx, ret;
++
++	cfg_idx = tas2557_pick_config(tas, rate);
++	if (cfg_idx < 0) {
++		dev_err(tas->dev, "no configuration for %u Hz\n", rate);
++		return cfg_idx;
++	}
++
++	if (tas->loaded_config == cfg_idx)
++		return 0;
++
++	tas->cur_config = cfg_idx;
++	cfg = &f->configs[cfg_idx];
++
++	ret = tas2557_reset_and_init(tas);
++	if (ret < 0)
++		return ret;
++
++	/*
++	 * The safe-guard register reads back a fixed pattern only while the
++	 * device is answering properly; downstream treats a mismatch as the
++	 * device having fallen off the bus.
++	 */
++	for (idx = 0; idx < 2; idx++) {
++		ret = tas2557_read(tas, idx, TAS2557_SAFE_GUARD_REG, &guard);
++		if (ret < 0)
++			return ret;
++
++		if (guard != TAS2557_SAFE_GUARD_PATTERN) {
++			dev_err(tas->dev, "%s safe guard reads 0x%02x, want 0x%02x\n",
++				idx ? "right" : "left", guard,
++				TAS2557_SAFE_GUARD_PATTERN);
++			return -EPIPE;
++		}
++	}
++
++	dev_dbg(tas->dev, "loading program %u and configuration %s\n",
++		cfg->program, cfg->name);
++
++	ret = tas2557_load_data(tas, &f->programs[cfg->program].data);
++	if (ret < 0)
++		return ret;
++
++	tas->cur_program = cfg->program;
++
++	ret = tas2557_load_block(tas, &f->plls[cfg->pll].block);
++	if (ret < 0)
++		return ret;
++
++	ret = tas2557_load_data(tas, &cfg->data);
++	if (ret < 0)
++		return ret;
++
++	tas->loaded_config = cfg_idx;
++
++	dev_info(tas->dev, "loaded %s\n", cfg->name);
++
++	return 0;
++}
++
++static int tas2557_power_up(struct tas2557 *tas)
++{
++	struct tas2557_config *cfg;
++	int idx, ret;
++
++	if (tas->powered || tas->loaded_config < 0)
++		return 0;
++
++	cfg = &tas->fw.configs[tas->loaded_config];
++
++	ret = tas2557_run_seq(tas, cfg->devices, tas2557_startup_seq);
++	if (ret < 0)
++		return ret;
++
++	/*
++	 * After the DSP comes up, not before: powering it re-applies the port
++	 * settings from the downloaded program, which puts the word length back
++	 * to the 24 bits the firmware was built for and silently drops
++	 * everything the SoC sends at any other width.
++	 */
++	ret = tas2557_set_word_len(tas, tas->width);
++	if (ret < 0)
++		return ret;
++
++	/* The download reset it to whatever the firmware image carries. */
++	for (idx = 0; idx < 2; idx++) {
++		ret = tas2557_set_gain(tas, idx, tas->gain[idx]);
++		if (ret < 0)
++			return ret;
++	}
++
++	ret = tas2557_run_seq(tas, cfg->devices, tas2557_unmute_seq);
++	if (ret < 0)
++		return ret;
++
++	tas->powered = true;
++
++	/* ...which has just unmuted whatever userspace asked to stay muted. */
++	ret = tas2557_set_mute(tas, tas->muted);
++	if (ret < 0)
++		return ret;
++
++	return 0;
++}
++
++static int tas2557_power_down(struct tas2557 *tas)
++{
++	int ret;
++
++	if (!tas->powered)
++		return 0;
++
++
++	ret = tas2557_run_seq(tas, TAS_CHAN_BOTH, tas2557_shutdown_seq);
++	tas->powered = false;
++
++	/*
++	 * Shutting down takes POWER_CTRL1 to 0, which drops the DSP and with it
++	 * the downloaded program -- so it has to be sent again next time. Without
++	 * this the first playback after a reload works and every later one fails
++	 * with EIO, which is a confusing way to find out.
++	 */
++	tas->loaded_config = -1;
++
++	return ret;
++}
++
++/* ------------------------------------------------------------------ ASoC */
++
++/*
++ * The firmware configuration leaves the serial port at 24-bit -- that is what
++ * the vendor devicetree asks for with ti,i2s-bits. Anything else on the wire is
++ * simply not framed, and the part sits there powered, unmuted and silent with
++ * nothing to complain about. So the width has to follow the stream, and it has
++ * to be written after the configuration is loaded, not before.
++ */
++static int tas2557_set_word_len(struct tas2557 *tas, unsigned int width)
++{
++	u8 val;
++	int ret;
++
++	switch (width) {
++	case 16:
++		val = 0;
++		break;
++	case 20:
++		val = 1;
++		break;
++	case 24:
++		val = 2;
++		break;
++	case 32:
++		val = 3;
++		break;
++	default:
++		dev_err(tas->dev, "unsupported sample width %u\n", width);
++		return -EINVAL;
++	}
++
++	ret = tas2557_update_bits(tas, TAS_CHAN_BOTH, TAS2557_ASI1_DAC_FORMAT_REG,
++				  TAS2557_ASI1_WORD_LEN_MASK,
++				  FIELD_PREP(TAS2557_ASI1_WORD_LEN_MASK, val));
++	if (ret < 0)
++		return ret;
++
++	return 0;
++}
++
++static int tas2557_hw_params(struct snd_pcm_substream *substream,
++			     struct snd_pcm_hw_params *params,
++			     struct snd_soc_dai *dai)
++{
++	struct tas2557 *tas = snd_soc_component_get_drvdata(dai->component);
++
++	tas->width = params_width(params);
++
++	return tas2557_setup(tas, params_rate(params));
++}
++
++static int tas2557_trigger(struct snd_pcm_substream *substream, int cmd,
++			   struct snd_soc_dai *dai)
++{
++	struct tas2557 *tas = snd_soc_component_get_drvdata(dai->component);
++
++	switch (cmd) {
++	case SNDRV_PCM_TRIGGER_START:
++	case SNDRV_PCM_TRIGGER_RESUME:
++	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
++		return tas2557_power_up(tas);
++	case SNDRV_PCM_TRIGGER_STOP:
++	case SNDRV_PCM_TRIGGER_SUSPEND:
++	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
++		return tas2557_power_down(tas);
++	default:
++		return -EINVAL;
++	}
++}
++
++static const struct snd_soc_dai_ops tas2557_dai_ops = {
++	.hw_params = tas2557_hw_params,
++	.trigger = tas2557_trigger,
++};
++
++static struct snd_soc_dai_driver tas2557_dai = {
++	.name = "tas2557-asi1",
++	.playback = {
++		.stream_name = "ASI1 Playback",
++		.channels_min = 1,
++		.channels_max = 2,
++		.rates = SNDRV_PCM_RATE_48000,
++		.formats = SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE,
++	},
++	.ops = &tas2557_dai_ops,
++};
++
++static const struct snd_soc_dapm_widget tas2557_dapm_widgets[] = {
++	SND_SOC_DAPM_AIF_IN("ASI1", "ASI1 Playback", 0, SND_SOC_NOPM, 0, 0),
++	SND_SOC_DAPM_OUTPUT("Speaker"),
++};
++
++static const struct snd_soc_dapm_route tas2557_dapm_routes[] = {
++	{ "Speaker", NULL, "ASI1" },
++};
++
++static const struct snd_soc_component_driver tas2557_component = {
++	.controls = tas2557_controls,
++	.num_controls = ARRAY_SIZE(tas2557_controls),
++	.dapm_widgets = tas2557_dapm_widgets,
++	.num_dapm_widgets = ARRAY_SIZE(tas2557_dapm_widgets),
++	.dapm_routes = tas2557_dapm_routes,
++	.num_dapm_routes = ARRAY_SIZE(tas2557_dapm_routes),
++	.idle_bias_on = 1,
++	.endianness = 1,
++};
++
++/* ----------------------------------------------------------------- probe */
++
++static int tas2557_i2c_probe(struct i2c_client *client)
++{
++	struct tas2557 *tas;
++	u8 pgid;
++	const char *fw_name;
++	int idx, ret;
++
++	tas = devm_kzalloc(&client->dev, sizeof(*tas), GFP_KERNEL);
++	if (!tas)
++		return -ENOMEM;
++
++	tas->dev = &client->dev;
++	tas->cur_program = -1;
++	tas->cur_config = -1;
++	tas->want_config = -1;
++	tas->loaded_config = -1;
++	tas->gain[0] = TAS2557_DAC_GAIN_MAX;
++	tas->gain[1] = TAS2557_DAC_GAIN_MAX;
++	i2c_set_clientdata(client, tas);
++
++	/*
++	 * One devicetree node describes the pair, matching downstream: this
++	 * client is the right channel, and the left is created here. The
++	 * broadcast address happens to be the left one, so it needs no client
++	 * of its own.
++	 */
++	tas->client[1] = client;
++	tas->client[0] = devm_i2c_new_dummy_device(&client->dev,
++						   client->adapter,
++						   TAS2557_BROADCAST_ADDR);
++	if (IS_ERR(tas->client[0]))
++		return dev_err_probe(&client->dev, PTR_ERR(tas->client[0]),
++				     "cannot claim the left channel at 0x%02x\n",
++				     TAS2557_BROADCAST_ADDR);
++
++	tas->broadcast = tas->client[0];
++
++	tas->reset_gpio = devm_gpiod_get_optional(&client->dev, "reset",
++						  GPIOD_OUT_HIGH);
++	if (IS_ERR(tas->reset_gpio))
++		return dev_err_probe(&client->dev, PTR_ERR(tas->reset_gpio),
++				     "cannot get the reset gpio\n");
++
++	ret = tas2557_reset_and_init(tas);
++	if (ret < 0)
++		return dev_err_probe(&client->dev, ret, "reset/init failed\n");
++
++	for (idx = 0; idx < 2; idx++) {
++		ret = tas2557_read(tas, idx, TAS2557_REV_PGID_REG, &pgid);
++		if (ret < 0)
++			return dev_err_probe(&client->dev, ret,
++					     "%s channel does not answer\n",
++					     idx ? "right" : "left");
++
++		dev_info(&client->dev, "%s channel PGID 0x%02x\n",
++			 idx ? "right" : "left", pgid);
++	}
++
++	/*
++	 * The PLL setup and DSP program live only in the firmware image, and
++	 * the image differs by silicon revision, so the part has to be asked
++	 * which one it is rather than told.
++	 */
++	fw_name = (pgid == TAS2557_PG_VERSION_2P1) ?
++		"tas2557s_PG21_uCDSP.bin" : "tas2557s_uCDSP.bin";
++
++	ret = request_firmware(&tas->fw_entry, fw_name, &client->dev);
++	if (ret) {
++		dev_err(&client->dev, "cannot load %s: %d\n", fw_name, ret);
++		return ret;
++	}
++
++	ret = tas2557_parse_fw(tas, tas->fw_entry);
++	if (ret) {
++		release_firmware(tas->fw_entry);
++		return ret;
++	}
++
++	ret = tas2557_build_config_texts(tas);
++	if (ret < 0) {
++		dev_err(&client->dev, "no playback configuration in %s\n", fw_name);
++		return ret;
++	}
++
++	return devm_snd_soc_register_component(&client->dev, &tas2557_component,
++					       &tas2557_dai, 1);
++}
++
++static void tas2557_i2c_remove(struct i2c_client *client)
++{
++	struct tas2557 *tas = i2c_get_clientdata(client);
++
++	tas2557_power_down(tas);
++	release_firmware(tas->fw_entry);
++}
++
++static const struct i2c_device_id tas2557_i2c_id[] = {
++	{ "tas2557", 0 },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, tas2557_i2c_id);
++
++static const struct of_device_id tas2557_of_match[] = {
++	{ .compatible = "ti,tas2557" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, tas2557_of_match);
++
++static struct i2c_driver tas2557_i2c_driver = {
++	.driver = {
++		.name = "tas2557",
++		.of_match_table = tas2557_of_match,
++	},
++	.probe = tas2557_i2c_probe,
++	.remove = tas2557_i2c_remove,
++	.id_table = tas2557_i2c_id,
++};
++module_i2c_driver(tas2557_i2c_driver);
++
++MODULE_DESCRIPTION("TI TAS2557 smart amplifier");
++MODULE_LICENSE("GPL");
+diff --git a/sound/soc/codecs/wcd-mbhc-v2.c b/sound/soc/codecs/wcd-mbhc-v2.c
+index 850be84d6..180f1184e 100644
+--- a/sound/soc/codecs/wcd-mbhc-v2.c
++++ b/sound/soc/codecs/wcd-mbhc-v2.c
+@@ -1154,6 +1154,7 @@ static void wcd_correct_swch_plug(struct work_struct *work)
+ 	int output_mv, cross_conn, hs_threshold, try = 0, micbias_mv;
+ 	bool is_spl_hs = false;
+ 	bool is_pa_on;
++	bool micbias_disabled = false;
+ 	int ret;
+ 
+ 	mbhc = container_of(work, struct wcd_mbhc, correct_plug_swch);
+@@ -1218,6 +1219,7 @@ static void wcd_correct_swch_plug(struct work_struct *work)
+ 	while (!time_after(jiffies, timeout)) {
+ 		if (mbhc->hs_detect_work_stop) {
+ 			wcd_micbias_disable(mbhc);
++			micbias_disabled = true;
+ 			goto exit;
+ 		}
+ 
+@@ -1297,8 +1299,18 @@ static void wcd_correct_swch_plug(struct work_struct *work)
+ 		wcd_mbhc_adc_update_fsm_source(mbhc, plug_type);
+ 
+ exit:
+-	if (mbhc->mbhc_cb->mbhc_micbias_control/* &&  !mbhc->micbias_enable*/)
+-		mbhc->mbhc_cb->mbhc_micbias_control(component, MIC_BIAS_2, MICB_DISABLE);
++	/*
++	 * Every path into this label already released exactly one
++	 * MICB_ENABLE vote: either here, or -- for HEADPHONE, and for the
++	 * hs_detect_work_stop early exit above -- via wcd_micbias_disable()
++	 * below. Releasing it twice underflows mbhc_cb->mbhc_micbias_control's
++	 * backing refcount (wcd->sysclk_users in wcd934x), which then never
++	 * reaches zero and never reaches its enable branch either.
++	 */
++	if (plug_type != MBHC_PLUG_TYPE_HEADPHONE && !micbias_disabled) {
++		if (mbhc->mbhc_cb->mbhc_micbias_control/* &&  !mbhc->micbias_enable*/)
++			mbhc->mbhc_cb->mbhc_micbias_control(component, MIC_BIAS_2, MICB_DISABLE);
++	}
+ 
+ 	/*
+ 	 * If plug type is corrected from special headset to headphone,
+@@ -1306,7 +1318,8 @@ static void wcd_correct_swch_plug(struct work_struct *work)
+ 	 * disable micbias.
+ 	 */
+ 	if (plug_type == MBHC_PLUG_TYPE_HEADPHONE) {
+-		wcd_micbias_disable(mbhc);
++		if (!micbias_disabled)
++			wcd_micbias_disable(mbhc);
+ 		/*
+ 		 * Enable ADC COMPLETE interrupt for HEADPHONE.
+ 		 * Btn release may happen after the correct work, ADC COMPLETE
+diff --git a/sound/soc/codecs/wcd934x.c b/sound/soc/codecs/wcd934x.c
+index f274b24c5..c4aa87027 100644
+--- a/sound/soc/codecs/wcd934x.c
++++ b/sound/soc/codecs/wcd934x.c
+@@ -46,7 +46,7 @@
+ #define SLAVE_PORT_ENABLE		1
+ #define SLAVE_PORT_DISABLE		0
+ #define WCD934X_SLIM_WATER_MARK_VAL \
+-	((SLAVE_PORT_WATER_MARK_12BYTES << SLAVE_PORT_WATER_MARK_SHIFT) | \
++	((SLAVE_PORT_WATER_MARK_6BYTES << SLAVE_PORT_WATER_MARK_SHIFT) | \
+ 	 (SLAVE_PORT_ENABLE))
+ 
+ #define WCD934X_SLIM_NUM_PORT_REG	3
+@@ -519,6 +519,25 @@ static const struct regmap_config wcd934x_ifc_regmap_config = {
+ 	.num_ranges = ARRAY_SIZE(wcd934x_ifc_ranges),
+ };
+ 
++#define WCD934X_NUM_DECIMATORS		9
++#define WCD934X_TX_PGA_MUTE		0x10
++
++/*
++ * Delay before the TX PGA mute is removed, matching the vendor driver. The
++ * unmute cannot be done inline from POST_PMU: DAPM powers the microphone
++ * widget after this one, so an inline write lands while the decimator still
++ * has no clock and merely unmutes a stalled filter.
++ */
++#define WCD934X_TX_UNMUTE_DELAY_MS	40
++
++struct wcd934x_mute_work {
++	struct wcd934x_codec *wcd;
++	u8 decimator;
++	struct delayed_work dwork;
++};
++
++static void wcd934x_tx_mute_update_callback(struct work_struct *work);
++
+ struct wcd934x_codec {
+ 	struct device *dev;
+ 	struct clk_hw hw;
+@@ -533,6 +552,7 @@ struct wcd934x_codec {
+ 	struct wcd934x_slim_ch rx_chs[WCD934X_RX_MAX];
+ 	struct wcd934x_slim_ch tx_chs[WCD934X_TX_MAX];
+ 	struct wcd_slim_codec_dai_data dai[NUM_CODEC_DAIS];
++	struct wcd934x_mute_work tx_mute_dwork[WCD934X_NUM_DECIMATORS];
+ 	int rate;
+ 	u32 version;
+ 	u32 hph_mode;
+@@ -1294,9 +1314,15 @@ static int wcd934x_enable_ana_bias_and_sysclk(struct wcd934x_codec *wcd)
+ 	regmap_update_bits(wcd->regmap, WCD934X_CLK_SYS_MCLK_PRG,
+ 			   WCD934X_EXT_CLK_BUF_EN_MASK,
+ 			   WCD934X_EXT_CLK_BUF_EN);
++	/*
++	 * The external clock divider halves MCLK before it reaches the audio
++	 * domain, so it must follow the rate the board actually feeds in:
++	 * 9.6 MHz is used as-is, 12.288 MHz is divided by two.
++	 */
+ 	regmap_update_bits(wcd->regmap, WCD934X_CLK_SYS_MCLK_PRG,
+ 			   WCD934X_EXT_CLK_DIV_RATIO_MASK,
+-			   WCD934X_EXT_CLK_DIV_BY_2);
++			   wcd->rate == WCD934X_MCLK_CLK_9P6MHZ ?
++			   WCD934X_EXT_CLK_DIV_BY_1 : WCD934X_EXT_CLK_DIV_BY_2);
+ 	regmap_update_bits(wcd->regmap, WCD934X_CLK_SYS_MCLK_PRG,
+ 			   WCD934X_MCLK_SRC_MASK,
+ 			   WCD934X_MCLK_SRC_EXT_CLK);
+@@ -1685,6 +1711,76 @@ static int wcd934x_set_decimator_rate(struct snd_soc_dai *dai,
+ 	return 0;
+ }
+ 
++/*
++ * Program the slave port the way the bus manager expects it, in the order the
++ * hardware needs: the over/underflow auto-recovery configuration and the
++ * multi-channel grouping payload first, then the watermark and the enable bit
++ * last, because that is the write which opens the port's FIFO.
++ *
++ * This runs from trigger(), immediately before the channel is prepared and
++ * activated. It must not run from hw_params(): the FIFO is 12 bytes, six
++ * samples or 125 us at 48 kHz/16-bit, and there is no active channel to drain
++ * it with until the stream starts - measured on a Pixel 2 XL, some 250 ms
++ * later.
++ */
++static int wcd934x_slim_port_cfg(struct wcd934x_codec *wcd,
++				 struct wcd_slim_codec_dai_data *dai_data,
++				 int direction)
++{
++	struct wcd934x_slim_ch *ch;
++	u16 payload = 0;
++	int ret;
++
++	list_for_each_entry(ch, &dai_data->slim_ch_list, list)
++		payload |= 1 << ch->shift;
++
++	list_for_each_entry(ch, &dai_data->slim_ch_list, list) {
++		if (direction == SNDRV_PCM_STREAM_PLAYBACK) {
++			ret = regmap_write(wcd->if_regmap,
++					   WCD934X_SLIM_PGD_RX_PORT_MULTI_CHNL_0(ch->port),
++					   payload);
++			if (ret < 0)
++				return ret;
++
++			ret = regmap_write(wcd->if_regmap,
++					   WCD934X_SLIM_PGD_RX_PORT_CFG(ch->port),
++					   WCD934X_SLIM_WATER_MARK_VAL);
++			if (ret < 0)
++				return ret;
++
++			continue;
++		}
++
++		ret = regmap_write(wcd->if_regmap,
++				   WCD934X_SLIM_PGD_TX_PORT_OR_UR_CFG(ch->port),
++				   WCD934X_SLIM_TX_UNDERFLOW_RECOVERY_EN |
++				   WCD934X_SLIM_TX_OVERFLOW_RECOVERY_EN);
++		if (ret < 0)
++			return ret;
++
++		ret = regmap_write(wcd->if_regmap,
++				   WCD934X_SLIM_PGD_TX_PORT_MULTI_CHNL_0(ch->port),
++				   payload & 0x00ff);
++		if (ret < 0)
++			return ret;
++
++		/* ports 8,9 */
++		ret = regmap_write(wcd->if_regmap,
++				   WCD934X_SLIM_PGD_TX_PORT_MULTI_CHNL_1(ch->port),
++				   (payload & 0xff00) >> 8);
++		if (ret < 0)
++			return ret;
++
++		ret = regmap_write(wcd->if_regmap,
++				   WCD934X_SLIM_PGD_TX_PORT_CFG(ch->port),
++				   WCD934X_SLIM_WATER_MARK_VAL);
++		if (ret < 0)
++			return ret;
++	}
++
++	return 0;
++}
++
+ static int wcd934x_slim_set_hw_params(struct wcd934x_codec *wcd,
+ 				      struct wcd_slim_codec_dai_data *dai_data,
+ 				      int direction)
+@@ -1692,17 +1788,14 @@ static int wcd934x_slim_set_hw_params(struct wcd934x_codec *wcd,
+ 	struct list_head *slim_ch_list = &dai_data->slim_ch_list;
+ 	struct slim_stream_config *cfg = &dai_data->sconfig;
+ 	struct wcd934x_slim_ch *ch;
+-	u16 payload = 0;
+-	int ret, i;
++	int i;
+ 
+ 	cfg->ch_count = 0;
+ 	cfg->direction = direction;
+ 	cfg->port_mask = 0;
+ 
+-	/* Configure slave interface device */
+ 	list_for_each_entry(ch, slim_ch_list, list) {
+ 		cfg->ch_count++;
+-		payload |= 1 << ch->shift;
+ 		cfg->port_mask |= BIT(ch->port);
+ 	}
+ 
+@@ -1711,57 +1804,12 @@ static int wcd934x_slim_set_hw_params(struct wcd934x_codec *wcd,
+ 		return -ENOMEM;
+ 
+ 	i = 0;
+-	list_for_each_entry(ch, slim_ch_list, list) {
++	list_for_each_entry(ch, slim_ch_list, list)
+ 		cfg->chs[i++] = ch->ch_num;
+-		if (direction == SNDRV_PCM_STREAM_PLAYBACK) {
+-			/* write to interface device */
+-			ret = regmap_write(wcd->if_regmap,
+-			   WCD934X_SLIM_PGD_RX_PORT_MULTI_CHNL_0(ch->port),
+-			   payload);
+-
+-			if (ret < 0)
+-				goto err;
+-
+-			/* configure the slave port for water mark and enable*/
+-			ret = regmap_write(wcd->if_regmap,
+-					WCD934X_SLIM_PGD_RX_PORT_CFG(ch->port),
+-					WCD934X_SLIM_WATER_MARK_VAL);
+-			if (ret < 0)
+-				goto err;
+-		} else {
+-			ret = regmap_write(wcd->if_regmap,
+-				WCD934X_SLIM_PGD_TX_PORT_MULTI_CHNL_0(ch->port),
+-				payload & 0x00FF);
+-			if (ret < 0)
+-				goto err;
+-
+-			/* ports 8,9 */
+-			ret = regmap_write(wcd->if_regmap,
+-				WCD934X_SLIM_PGD_TX_PORT_MULTI_CHNL_1(ch->port),
+-				(payload & 0xFF00) >> 8);
+-			if (ret < 0)
+-				goto err;
+-
+-			/* configure the slave port for water mark and enable*/
+-			ret = regmap_write(wcd->if_regmap,
+-					WCD934X_SLIM_PGD_TX_PORT_CFG(ch->port),
+-					WCD934X_SLIM_WATER_MARK_VAL);
+-
+-			if (ret < 0)
+-				goto err;
+-		}
+-	}
+ 
+ 	dai_data->sruntime = slim_stream_allocate(wcd->sdev, "WCD934x-SLIM");
+ 
+ 	return 0;
+-
+-err:
+-	dev_err(wcd->dev, "Error Setting slim hw params\n");
+-	kfree(cfg->chs);
+-	cfg->chs = NULL;
+-
+-	return ret;
+ }
+ 
+ static int wcd934x_hw_params(struct snd_pcm_substream *substream,
+@@ -1870,6 +1918,7 @@ static int wcd934x_trigger(struct snd_pcm_substream *substream, int cmd,
+ 	struct wcd_slim_codec_dai_data *dai_data;
+ 	struct wcd934x_codec *wcd;
+ 	struct slim_stream_config *cfg;
++	int ret;
+ 
+ 	wcd = snd_soc_component_get_drvdata(dai->component);
+ 
+@@ -1880,8 +1929,26 @@ static int wcd934x_trigger(struct snd_pcm_substream *substream, int cmd,
+ 	case SNDRV_PCM_TRIGGER_RESUME:
+ 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+ 		cfg = &dai_data->sconfig;
+-		slim_stream_prepare(dai_data->sruntime, cfg);
+-		slim_stream_enable(dai_data->sruntime);
++		ret = wcd934x_slim_port_cfg(wcd, dai_data, cfg->direction);
++		if (ret < 0) {
++			dev_err(wcd->dev, "Error configuring slave port: %d\n",
++				ret);
++			return ret;
++		}
++		ret = slim_stream_prepare(dai_data->sruntime, cfg);
++		if (ret) {
++			dev_err(wcd->dev, "Error preparing SLIM stream: %d\n",
++				ret);
++			return ret;
++		}
++
++		ret = slim_stream_enable(dai_data->sruntime);
++		if (ret) {
++			dev_err(wcd->dev, "Error enabling SLIM stream: %d\n",
++				ret);
++			slim_stream_unprepare(dai_data->sruntime);
++			return ret;
++		}
+ 		break;
+ 	case SNDRV_PCM_TRIGGER_STOP:
+ 	case SNDRV_PCM_TRIGGER_SUSPEND:
+@@ -2194,16 +2261,108 @@ static int wcd934x_init_dmic(struct snd_soc_component *comp)
+ 	return 0;
+ }
+ 
+-static void wcd934x_hw_init(struct wcd934x_codec *wcd)
+-{
+-	struct regmap *rm = wcd->regmap;
++struct wcd934x_reg_mask_val {
++	u16 reg;
++	u8 mask;
++	u8 val;
++};
+ 
++/*
++ * Reset defaults the part does not come up with. Only three of these were
++ * applied before, leaving the rest of the digital top, the TX paths and the
++ * clock gating at values the analog and SLIMbus front ends do not work with.
++ */
++static const struct wcd934x_reg_mask_val wcd934x_reg_defaults[] = {
++	{ WCD934X_BIAS_VBG_FINE_ADJ, 0xff, 0x75 },
++	{ WCD934X_CODEC_CPR_SVS_CX_VDD, 0xff, 0x7c },	/* value in svs mode */
++	{ WCD934X_CODEC_CPR_SVS2_CX_VDD, 0xff, 0x58 },	/* value in svs2 mode */
++	{ WCD934X_CDC_RX0_RX_PATH_DSMDEM_CTL, 0x01, 0x01 },
++	{ WCD934X_CDC_RX1_RX_PATH_DSMDEM_CTL, 0x01, 0x01 },
++	{ WCD934X_CDC_RX2_RX_PATH_DSMDEM_CTL, 0x01, 0x01 },
++	{ WCD934X_CDC_RX3_RX_PATH_DSMDEM_CTL, 0x01, 0x01 },
++	{ WCD934X_CDC_RX4_RX_PATH_DSMDEM_CTL, 0x01, 0x01 },
++	{ WCD934X_CDC_RX7_RX_PATH_DSMDEM_CTL, 0x01, 0x01 },
++	{ WCD934X_CDC_RX8_RX_PATH_DSMDEM_CTL, 0x01, 0x01 },
++	{ WCD934X_CDC_COMPANDER8_CTL7, 0x1e, 0x18 },
++	{ WCD934X_CDC_COMPANDER7_CTL7, 0x1e, 0x18 },
++	{ WCD934X_CDC_RX0_RX_PATH_SEC0, 0x08, 0x00 },
++	{ WCD934X_CDC_CLSH_DECAY_CTRL, 0x03, 0x00 },
++	{ WCD934X_MICB1_TEST_CTL_2, 0x07, 0x01 },
++	{ WCD934X_CDC_BOOST0_BOOST_CFG1, 0x3f, 0x12 },
++	{ WCD934X_CDC_BOOST0_BOOST_CFG2, 0x1c, 0x08 },
++	{ WCD934X_CDC_BOOST1_BOOST_CFG1, 0x3f, 0x12 },
++	{ WCD934X_CDC_BOOST1_BOOST_CFG2, 0x1c, 0x08 },
++	{ WCD934X_CPE_SS_CPARMAD_BUFRDY_INT_PERIOD, 0x1f, 0x09 },
++	{ WCD934X_CDC_TX0_TX_PATH_CFG1, 0x01, 0x00 },
++	{ WCD934X_CDC_TX1_TX_PATH_CFG1, 0x01, 0x00 },
++	{ WCD934X_CDC_TX2_TX_PATH_CFG1, 0x01, 0x00 },
++	{ WCD934X_CDC_TX3_TX_PATH_CFG1, 0x01, 0x00 },
++	{ WCD934X_CDC_TX4_TX_PATH_CFG1, 0x01, 0x00 },
++	{ WCD934X_CDC_TX5_TX_PATH_CFG1, 0x01, 0x00 },
++	{ WCD934X_CDC_TX6_TX_PATH_CFG1, 0x01, 0x00 },
++	{ WCD934X_CDC_TX7_TX_PATH_CFG1, 0x01, 0x00 },
++	{ WCD934X_CDC_TX8_TX_PATH_CFG1, 0x01, 0x00 },
++	{ WCD934X_RX_OCP_CTL, 0x0f, 0x02 },	/* OCP number of attempts is 2 */
++	{ WCD934X_HPH_OCP_CTL, 0xff, 0x3a },	/* OCP current limit */
++	{ WCD934X_HPH_L_TEST, 0x01, 0x01 },
++	{ WCD934X_HPH_R_TEST, 0x01, 0x01 },
++	{ WCD934X_CPE_FLL_CONFIG_CTL_2, 0xff, 0x20 },
++};
++
++static const struct wcd934x_reg_mask_val wcd934x_reg_init[] = {
++	{ WCD934X_CDC_CLSH_K2_MSB, 0x0f, 0x00 },
++	{ WCD934X_CDC_CLSH_K2_LSB, 0xff, 0x60 },
++	{ WCD934X_CPE_SS_DMIC_CFG, 0x80, 0x00 },  /* take DMICs out of reset */
++	{ WCD934X_CDC_BOOST0_BOOST_CTL, 0x70, 0x50 },
++	{ WCD934X_CDC_BOOST1_BOOST_CTL, 0x70, 0x50 },
+ 	/* set SPKR rate to FS_2P4_3P072 */
+-	regmap_update_bits(rm, WCD934X_CDC_RX7_RX_PATH_CFG1, 0x08, 0x08);
+-	regmap_update_bits(rm, WCD934X_CDC_RX8_RX_PATH_CFG1, 0x08, 0x08);
++	{ WCD934X_CDC_RX7_RX_PATH_CFG1, 0x08, 0x08 },
++	{ WCD934X_CDC_RX8_RX_PATH_CFG1, 0x08, 0x08 },
++	{ WCD934X_CDC_TOP_TOP_CFG1, 0x02, 0x02 },
++	{ WCD934X_CDC_TOP_TOP_CFG1, 0x01, 0x01 },
++	{ WCD934X_CDC_TX9_SPKR_PROT_PATH_CFG0, 0x01, 0x01 },
++	{ WCD934X_CDC_TX10_SPKR_PROT_PATH_CFG0, 0x01, 0x01 },
++	{ WCD934X_CDC_TX11_SPKR_PROT_PATH_CFG0, 0x01, 0x01 },
++	{ WCD934X_CDC_TX12_SPKR_PROT_PATH_CFG0, 0x01, 0x01 },
++	{ WCD934X_DATA_HUB_SB_TX11_INP_CFG, 0x01, 0x01 },
++	{ WCD934X_CDC_CLK_RST_CTRL_FS_CNT_CONTROL, 0x01, 0x01 },
++	{ WCD934X_CDC_COMPANDER7_CTL3, 0x80, 0x80 },
++	{ WCD934X_CDC_COMPANDER8_CTL3, 0x80, 0x80 },
++	{ WCD934X_CDC_COMPANDER7_CTL7, 0x01, 0x01 },
++	{ WCD934X_CDC_COMPANDER8_CTL7, 0x01, 0x01 },
++	{ WCD934X_CODEC_RPM_CLK_GATE, 0x08, 0x00 },
++	{ WCD934X_TLMM_DMIC3_CLK_PINCFG, 0xff, 0x0a },
++	{ WCD934X_TLMM_DMIC3_DATA_PINCFG, 0xff, 0x0a },
++	{ WCD934X_CPE_SS_SVA_CFG, 0x60, 0x00 },
++	{ WCD934X_CPE_SS_CPAR_CFG, 0x10, 0x10 },
++};
+ 
+-	/* Take DMICs out of reset */
+-	regmap_update_bits(rm, WCD934X_CPE_SS_DMIC_CFG, 0x80, 0x00);
++/* Errata workarounds that only apply to the 1.1 revision of the silicon. */
++static const struct wcd934x_reg_mask_val wcd934x_reg_init_1_1[] = {
++	{ WCD934X_CDC_COMPANDER1_CTL7, 0x1e, 0x06 },
++	{ WCD934X_CDC_COMPANDER2_CTL7, 0x1e, 0x06 },
++	{ WCD934X_HPH_NEW_INT_RDAC_HD2_CTL_L, 0xff, 0x84 },
++	{ WCD934X_HPH_NEW_INT_RDAC_HD2_CTL_R, 0xff, 0x84 },
++	{ WCD934X_CDC_RX3_RX_PATH_SEC0, 0xfc, 0xf4 },
++	{ WCD934X_CDC_RX4_RX_PATH_SEC0, 0xfc, 0xf4 },
++};
++
++static void wcd934x_apply_reg_table(struct regmap *rm,
++				    const struct wcd934x_reg_mask_val *tbl,
++				    size_t num)
++{
++	size_t i;
++
++	for (i = 0; i < num; i++)
++		regmap_update_bits(rm, tbl[i].reg, tbl[i].mask, tbl[i].val);
++}
++
++static void wcd934x_hw_init(struct wcd934x_codec *wcd)
++{
++	wcd934x_apply_reg_table(wcd->regmap, wcd934x_reg_defaults,
++				ARRAY_SIZE(wcd934x_reg_defaults));
++	wcd934x_apply_reg_table(wcd->regmap, wcd934x_reg_init,
++				ARRAY_SIZE(wcd934x_reg_init));
+ }
+ 
+ static int wcd934x_comp_init(struct snd_soc_component *component)
+@@ -2214,6 +2373,12 @@ static int wcd934x_comp_init(struct snd_soc_component *component)
+ 	wcd934x_enable_efuse_sensing(wcd);
+ 	wcd934x_get_version(wcd);
+ 
++	/* The 1.1 errata table can only be applied once the version is known. */
++	if (wcd->version == WCD_VERSION_WCD9340_1_1 ||
++	    wcd->version == WCD_VERSION_WCD9341_1_1)
++		wcd934x_apply_reg_table(wcd->regmap, wcd934x_reg_init_1_1,
++					ARRAY_SIZE(wcd934x_reg_init_1_1));
++
+ 	return 0;
+ }
+ 
+@@ -3006,6 +3171,13 @@ static int wcd934x_comp_probe(struct snd_soc_component *component)
+ 	for (i = 0; i < NUM_CODEC_DAIS; i++)
+ 		INIT_LIST_HEAD(&wcd->dai[i].slim_ch_list);
+ 
++	for (i = 0; i < WCD934X_NUM_DECIMATORS; i++) {
++		wcd->tx_mute_dwork[i].wcd = wcd;
++		wcd->tx_mute_dwork[i].decimator = i;
++		INIT_DELAYED_WORK(&wcd->tx_mute_dwork[i].dwork,
++				  wcd934x_tx_mute_update_callback);
++	}
++
+ 
+ 	ret = wcd934x_init_dmic(component);
+ 	if (ret) {
+@@ -4913,10 +5085,25 @@ static u16 wcd934x_codec_get_amic_pwlvl_reg(struct snd_soc_component *comp,
+ 	return pwr_level_reg;
+ }
+ 
++static void wcd934x_tx_mute_update_callback(struct work_struct *work)
++{
++	struct delayed_work *dw = to_delayed_work(work);
++	struct wcd934x_mute_work *mute_work =
++		container_of(dw, struct wcd934x_mute_work, dwork);
++	struct snd_soc_component *comp = mute_work->wcd->component;
++	u16 tx_vol_ctl_reg;
++
++	tx_vol_ctl_reg = WCD934X_CDC_TX0_TX_PATH_CTL +
++			 16 * mute_work->decimator;
++	snd_soc_component_update_bits(comp, tx_vol_ctl_reg,
++				      WCD934X_TX_PGA_MUTE, 0);
++}
++
+ static int wcd934x_codec_enable_dec(struct snd_soc_dapm_widget *w,
+ 				    struct snd_kcontrol *kcontrol, int event)
+ {
+ 	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
++	struct wcd934x_codec *wcd = dev_get_drvdata(comp->dev);
+ 	unsigned int decimator;
+ 	char *dec_adc_mux_name = NULL;
+ 	char *widget_name;
+@@ -5009,12 +5196,20 @@ static int wcd934x_codec_enable_dec(struct snd_soc_dapm_widget *w,
+ 				      WCD934X_HPH_CUTOFF_FREQ_CHANGE_REQ_MASK,
+ 				      0);
+ 		}
++		schedule_delayed_work(&wcd->tx_mute_dwork[decimator].dwork,
++				      msecs_to_jiffies(WCD934X_TX_UNMUTE_DELAY_MS));
++
+ 		/* apply gain after decimator is enabled */
+ 		snd_soc_component_write(comp, tx_gain_ctl_reg,
+ 					snd_soc_component_read(comp,
+ 							 tx_gain_ctl_reg));
+ 		break;
+ 	case SND_SOC_DAPM_PRE_PMD:
++		snd_soc_component_update_bits(comp, tx_vol_ctl_reg,
++					      WCD934X_TX_PGA_MUTE,
++					      WCD934X_TX_PGA_MUTE);
++		cancel_delayed_work_sync(&wcd->tx_mute_dwork[decimator].dwork);
++
+ 		hpf_coff_freq = (snd_soc_component_read(comp, dec_cfg_reg) &
+ 				 TX_HPF_CUT_OFF_FREQ_MASK) >> 5;
+ 
+@@ -5037,7 +5232,7 @@ static int wcd934x_codec_enable_dec(struct snd_soc_dapm_widget *w,
+ 		break;
+ 	case SND_SOC_DAPM_POST_PMD:
+ 		snd_soc_component_update_bits(comp, tx_vol_ctl_reg,
+-					      0x10, 0x00);
++					      WCD934X_TX_PGA_MUTE, 0);
+ 		snd_soc_component_update_bits(comp, dec_cfg_reg,
+ 					      WCD934X_DEC_PWR_LVL_MASK,
+ 					      WCD934X_DEC_PWR_LVL_DF);
+@@ -5858,6 +6053,10 @@ static int wcd934x_codec_probe(struct platform_device *pdev)
+ 	wcd->common.dev = dev->parent;
+ 	wcd->common.max_bias = 4;
+ 
++	ret = wcd_dt_parse_micbias_info(&wcd->common);
++	if (ret)
++		return ret;
++
+ 	ret = wcd934x_codec_parse_data(wcd);
+ 	if (ret)
+ 		return ret;
+diff --git a/sound/soc/qcom/Kconfig b/sound/soc/qcom/Kconfig
+index f6d810931..060ff440c 100644
+--- a/sound/soc/qcom/Kconfig
++++ b/sound/soc/qcom/Kconfig
+@@ -34,6 +34,12 @@ config SND_SOC_LPASS_APQ8016
+ 	select SND_SOC_LPASS_CPU
+ 	select SND_SOC_LPASS_PLATFORM
+ 
++config SND_SOC_LPASS_MSM8998
++	tristate
++	select SND_SOC_LPASS_CPU
++	select SND_SOC_LPASS_PLATFORM
++	select SND_SOC_LPASS_HDMI
++
+ config SND_SOC_LPASS_SC7180
+ 	tristate
+ 	select SND_SOC_LPASS_CPU
+@@ -178,6 +184,18 @@ config SND_SOC_MSM8996
+ 	  APQ8096 SoC-based systems.
+ 	  Say Y if you want to use audio device on this SoCs
+ 
++config SND_SOC_MSM8998
++	tristate "SoC Machine driver for MSM8998 and APQ8098 boards"
++	depends on QCOM_APR && I2C && SOUNDWIRE
++	depends on COMMON_CLK
++	select SND_SOC_QDSP6
++	select SND_SOC_QCOM_COMMON
++	select SND_SOC_LPASS_MSM8998
++	help
++	  To add support for audio on Qualcomm Technologies Inc.
++	  MSM8998 SoC-based systems.
++	  Say Y if you want to use audio device on this SoCs.
++
+ config SND_SOC_SDM845
+ 	tristate "SoC Machine driver for SDM845 boards"
+ 	depends on QCOM_APR && I2C && SOUNDWIRE
+diff --git a/sound/soc/qcom/Makefile b/sound/soc/qcom/Makefile
+index cf50b7a24..ba148c6da 100644
+--- a/sound/soc/qcom/Makefile
++++ b/sound/soc/qcom/Makefile
+@@ -6,6 +6,7 @@ snd-soc-lpass-hdmi-y := lpass-hdmi.o
+ snd-soc-lpass-platform-y := lpass-platform.o
+ snd-soc-lpass-ipq806x-y := lpass-ipq806x.o
+ snd-soc-lpass-apq8016-y := lpass-apq8016.o
++snd-soc-lpass-msm8998-y := lpass-msm8998.o
+ snd-soc-lpass-sc7180-y := lpass-sc7180.o
+ snd-soc-lpass-sc7280-y := lpass-sc7280.o
+ 
+@@ -15,6 +16,7 @@ obj-$(CONFIG_SND_SOC_LPASS_HDMI) += snd-soc-lpass-hdmi.o
+ obj-$(CONFIG_SND_SOC_LPASS_PLATFORM) += snd-soc-lpass-platform.o
+ obj-$(CONFIG_SND_SOC_LPASS_IPQ806X) += snd-soc-lpass-ipq806x.o
+ obj-$(CONFIG_SND_SOC_LPASS_APQ8016) += snd-soc-lpass-apq8016.o
++obj-$(CONFIG_SND_SOC_LPASS_MSM8998) += snd-soc-lpass-msm8998.o
+ obj-$(CONFIG_SND_SOC_LPASS_SC7180) += snd-soc-lpass-sc7180.o
+ obj-$(CONFIG_SND_SOC_LPASS_SC7280) += snd-soc-lpass-sc7280.o
+ 
+@@ -22,6 +24,7 @@ obj-$(CONFIG_SND_SOC_LPASS_SC7280) += snd-soc-lpass-sc7280.o
+ snd-soc-storm-y := storm.o
+ snd-soc-apq8016-sbc-y := apq8016_sbc.o
+ snd-soc-apq8096-y := apq8096.o
++snd-soc-msm8998-y := msm8998.o
+ snd-soc-sc7180-y := sc7180.o
+ snd-soc-sc7280-y := sc7280.o
+ snd-soc-sdm845-y := sdm845.o
+@@ -35,6 +38,7 @@ snd-soc-qcom-offload-utils-objs := usb_offload_utils.o
+ obj-$(CONFIG_SND_SOC_STORM) += snd-soc-storm.o
+ obj-$(CONFIG_SND_SOC_APQ8016_SBC) += snd-soc-apq8016-sbc.o
+ obj-$(CONFIG_SND_SOC_MSM8996) += snd-soc-apq8096.o
++obj-$(CONFIG_SND_SOC_MSM8998) += snd-soc-msm8998.o
+ obj-$(CONFIG_SND_SOC_SC7180) += snd-soc-sc7180.o
+ obj-$(CONFIG_SND_SOC_SC7280) += snd-soc-sc7280.o
+ obj-$(CONFIG_SND_SOC_SC8280XP) += snd-soc-sc8280xp.o
+diff --git a/sound/soc/qcom/lpass-msm8998.c b/sound/soc/qcom/lpass-msm8998.c
+new file mode 100644
+index 000000000..0830a641b
+--- /dev/null
++++ b/sound/soc/qcom/lpass-msm8998.c
+@@ -0,0 +1,326 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Copyright (c) 2021 AngeloGioacchino Del Regno
++ *                    <angelogioacchino.delregno@somainline.org>
++ *
++ * lpass-msm8998.c -- ALSA SoC platform-machine driver for QTi LPASS
++ */
++
++#include <linux/clk.h>
++#include <linux/device.h>
++#include <linux/err.h>
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <dt-bindings/sound/msm8998-lpass.h>
++#include <sound/pcm.h>
++#include <sound/soc.h>
++
++#include "lpass-lpaif-reg.h"
++#include "lpass.h"
++
++static struct snd_soc_dai_driver msm8998_lpass_cpu_dai_driver[] = {
++	{
++		.id = MI2S_PRIMARY,
++		.name = "Primary MI2S",
++		.playback = {
++			.stream_name	= "Primary Playback",
++			.formats	= SNDRV_PCM_FMTBIT_S16,
++			.rates		= SNDRV_PCM_RATE_48000,
++			.rate_min	= 48000,
++			.rate_max	= 48000,
++			.channels_min	= 2,
++			.channels_max	= 2,
++		},
++		.capture = {
++			.stream_name	= "Primary Capture",
++			.formats	= SNDRV_PCM_FMTBIT_S16 |
++					  SNDRV_PCM_FMTBIT_S32,
++			.rates		= SNDRV_PCM_RATE_48000,
++			.rate_min	= 48000,
++			.rate_max	= 48000,
++			.channels_min	= 2,
++			.channels_max	= 2,
++		},
++		.ops    = &asoc_qcom_lpass_cpu_dai_ops,
++	}, {
++		.id = MI2S_SECONDARY,
++		.name = "Secondary MI2S",
++		.playback = {
++			.stream_name	= "Secondary Playback",
++			.formats	= SNDRV_PCM_FMTBIT_S16,
++			.rates		= SNDRV_PCM_RATE_48000,
++			.rate_min	= 48000,
++			.rate_max	= 48000,
++			.channels_min	= 2,
++			.channels_max	= 2,
++		},
++		.ops    = &asoc_qcom_lpass_cpu_dai_ops,
++	}, {
++		.id = MI2S_TERTIARY,
++		.name = "Tertiary MI2S",
++		.playback = {
++			.stream_name	= "Tertiary Playback",
++			.formats	= SNDRV_PCM_FMTBIT_S16,
++			.rates		= SNDRV_PCM_RATE_48000,
++			.rate_min	= 48000,
++			.rate_max	= 48000,
++			.channels_min	= 2,
++			.channels_max	= 2,
++		},
++		.ops    = &asoc_qcom_lpass_cpu_dai_ops,
++	}, {
++		.id = MI2S_QUATERNARY,
++		.name = "Quaternary MI2S",
++		.playback = {
++			.stream_name	= "Quaternary Playback",
++			.formats	= SNDRV_PCM_FMTBIT_S16,
++			.rates		= SNDRV_PCM_RATE_48000,
++			.rate_min	= 48000,
++			.rate_max	= 48000,
++			.channels_min	= 2,
++			.channels_max	= 2,
++		},
++		.ops    = &asoc_qcom_lpass_cpu_dai_ops,
++	}, {
++		.id = LPASS_DP_RX,
++		.name = "Hdmi",
++		.playback = {
++			.stream_name	= "Hdmi Playback",
++			.formats	= SNDRV_PCM_FMTBIT_S24,
++			.rates		= SNDRV_PCM_RATE_48000,
++			.rate_min	= 48000,
++			.rate_max	= 48000,
++			.channels_min	= 2,
++			.channels_max	= 2,
++		},
++		.ops    = &asoc_qcom_lpass_hdmi_dai_ops,
++	},
++};
++
++static int msm8998_lpass_alloc_dma_channel(struct lpass_data *drvdata,
++					   int direction, unsigned int dai_id)
++{
++	const struct lpass_variant *v = drvdata->variant;
++	int chan = 0;
++
++	if (dai_id == LPASS_DP_RX) {
++		if (direction == SNDRV_PCM_STREAM_PLAYBACK) {
++			chan = find_first_zero_bit(&drvdata->hdmi_dma_ch_bit_map,
++						v->hdmi_rdma_channels);
++
++			if (chan >= v->hdmi_rdma_channels)
++				return -EBUSY;
++		}
++		set_bit(chan, &drvdata->hdmi_dma_ch_bit_map);
++	} else {
++		if (direction == SNDRV_PCM_STREAM_PLAYBACK) {
++			chan = find_first_zero_bit(&drvdata->dma_ch_bit_map,
++						v->rdma_channels);
++
++			if (chan >= v->rdma_channels)
++				return -EBUSY;
++		} else {
++			chan = find_next_zero_bit(&drvdata->dma_ch_bit_map,
++					v->wrdma_channel_start +
++					v->wrdma_channels,
++					v->wrdma_channel_start);
++
++			if (chan >=  v->wrdma_channel_start + v->wrdma_channels)
++				return -EBUSY;
++		}
++
++		set_bit(chan, &drvdata->dma_ch_bit_map);
++	}
++	return chan;
++}
++
++static int msm8998_lpass_free_dma_channel(struct lpass_data *drvdata, int chan, unsigned int dai_id)
++{
++	if (dai_id == LPASS_DP_RX)
++		clear_bit(chan, &drvdata->hdmi_dma_ch_bit_map);
++	else
++		clear_bit(chan, &drvdata->dma_ch_bit_map);
++
++	return 0;
++}
++
++static int msm8998_lpass_init(struct platform_device *pdev)
++{
++	struct lpass_data *drvdata = platform_get_drvdata(pdev);
++	const struct lpass_variant *variant = drvdata->variant;
++	struct device *dev = &pdev->dev;
++	int ret, i;
++
++	drvdata->clks = devm_kcalloc(dev, variant->num_clks,
++				     sizeof(*drvdata->clks), GFP_KERNEL);
++	drvdata->num_clks = variant->num_clks;
++
++	for (i = 0; i < drvdata->num_clks; i++)
++		drvdata->clks[i].id = variant->clk_name[i];
++
++	ret = devm_clk_bulk_get(dev, drvdata->num_clks, drvdata->clks);
++	if (ret) {
++		dev_err(dev, "Failed to get clocks %d\n", ret);
++		return ret;
++	}
++
++	ret = clk_bulk_prepare_enable(drvdata->num_clks, drvdata->clks);
++	if (ret) {
++		dev_err(dev, "msm8998 clk_enable failed\n");
++		return ret;
++	}
++
++	return 0;
++}
++
++static int msm8998_lpass_exit(struct platform_device *pdev)
++{
++	struct lpass_data *drvdata = platform_get_drvdata(pdev);
++
++	clk_bulk_disable_unprepare(drvdata->num_clks, drvdata->clks);
++
++	return 0;
++}
++
++static struct lpass_variant msm8998_data = {
++	.i2sctrl_reg_base	= 0x1000,
++	.i2sctrl_reg_stride	= 0x1000,
++	.i2s_ports		= 3,
++	.irq_reg_base		= 0xa000,
++	.irq_reg_stride		= 0x1000,
++	.irq_ports		= 3,
++	.rdma_reg_base		= 0xD000,
++	.rdma_reg_stride	= 0x1000,
++	.rdma_channels		= 5,
++	.hdmi_rdma_reg_base	= 0x3000,
++	.hdmi_rdma_reg_stride	= 0x1000,
++	.hdmi_rdma_channels	= 4,
++	.dmactl_audif_start	= 1, /* what's that?? */
++	.wrdma_reg_base		= 0x13000,
++	.wrdma_reg_stride	= 0x1000,
++	.wrdma_channel_start	= 5, /* ?? what's that ?? */
++	.wrdma_channels		= 4,
++
++	.loopback		= REG_FIELD_ID(0x1000, 15, 15, 4, 0x1000),
++	.spken			= REG_FIELD_ID(0x1000, 14, 14, 4, 0x1000),
++	.spkmode		= REG_FIELD_ID(0x1000, 10, 13, 4, 0x1000),
++	.spkmono		= REG_FIELD_ID(0x1000, 9, 9, 4, 0x1000),
++	.micen			= REG_FIELD_ID(0x1000, 8, 8, 4, 0x1000),
++	.micmode		= REG_FIELD_ID(0x1000, 4, 7, 4, 0x1000),
++	.micmono		= REG_FIELD_ID(0x1000, 3, 3, 4, 0x1000),
++	.wssrc			= REG_FIELD_ID(0x1000, 2, 2, 4, 0x1000),
++	.bitwidth		= REG_FIELD_ID(0x1000, 0, 1, 4, 0x1000),
++
++	.rdma_dyncclk		= REG_FIELD_ID(0xD000, 14, 14, 4, 0x1000),
++	.rdma_bursten		= REG_FIELD_ID(0xD000, 13, 13, 4, 0x1000),
++	.rdma_wpscnt		= REG_FIELD_ID(0xD000, 10, 12, 4, 0x1000),
++	.rdma_intf		= REG_FIELD_ID(0xD000, 6, 9, 4, 0x1000),
++	.rdma_fifowm		= REG_FIELD_ID(0xD000, 1, 5, 4, 0x1000),
++	.rdma_enable		= REG_FIELD_ID(0xD000, 0, 0, 4, 0x1000),
++
++	.wrdma_dyncclk		= REG_FIELD_ID(0x13000, 12, 12, 3, 0x1000),
++	.wrdma_bursten		= REG_FIELD_ID(0x13000, 11, 11, 3, 0x1000),
++	.wrdma_wpscnt		= REG_FIELD_ID(0x13000, 8, 10, 3, 0x1000),
++	.wrdma_intf		= REG_FIELD_ID(0x13000, 4, 7, 3, 0x1000),
++	.wrdma_fifowm		= REG_FIELD_ID(0x13000, 1, 3, 3, 0x1000),
++	.wrdma_enable		= REG_FIELD_ID(0x13000, 0, 0, 3, 0x1000),
++
++	.hdmi_tx_ctl_addr	= 0x1000,
++	.hdmi_legacy_addr	= 0x1008,
++	.hdmi_vbit_addr		= 0xc0,
++	.hdmi_ch_lsb_addr	= 0x48,
++	.hdmi_ch_msb_addr	= 0x4c,
++	.ch_stride		= 0x8,
++	.hdmi_parity_addr	= 0x34,
++	.hdmi_dmactl_addr	= 0x38,
++	.hdmi_dma_stride	= 0x4,
++	.hdmi_DP_addr		= 0xc8,
++	.hdmi_sstream_addr	= 0x1c,
++	.hdmi_irq_reg_base	= 0x63000,
++	.hdmi_irq_ports		= 1,
++
++	.hdmi_rdma_dyncclk	= REG_FIELD_ID(0x3000, 14, 14, 3, 0x1000),
++	.hdmi_rdma_bursten	= REG_FIELD_ID(0x3000, 13, 13, 3, 0x1000),
++	.hdmi_rdma_burst8	= REG_FIELD_ID(0x3000, 15, 15, 3, 0x1000),
++	.hdmi_rdma_burst16	= REG_FIELD_ID(0x3000, 16, 16, 3, 0x1000),
++	.hdmi_rdma_dynburst	= REG_FIELD_ID(0x3000, 18, 18, 3, 0x1000),
++	.hdmi_rdma_wpscnt	= REG_FIELD_ID(0x3000, 10, 12, 3, 0x1000),
++	.hdmi_rdma_fifowm	= REG_FIELD_ID(0x3000, 1, 5, 3, 0x1000),
++	.hdmi_rdma_enable	= REG_FIELD_ID(0x3000, 0, 0, 3, 0x1000),
++
++	.sstream_en		= REG_FIELD(0x1c, 0, 0),
++	.dma_sel		= REG_FIELD(0x1c, 1, 2),
++	.auto_bbit_en		= REG_FIELD(0x1c, 3, 3),
++	.layout			= REG_FIELD(0x1c, 4, 4),
++	.layout_sp		= REG_FIELD(0x1c, 5, 8),
++	.set_sp_on_en		= REG_FIELD(0x1c, 10, 10),
++	.dp_audio		= REG_FIELD(0x1c, 11, 11),
++	.dp_staffing_en		= REG_FIELD(0x1c, 12, 12),
++	.dp_sp_b_hw_en		= REG_FIELD(0x1c, 13, 13),
++
++	.mute			= REG_FIELD(0xc8, 0, 0),
++	.as_sdp_cc		= REG_FIELD(0xc8, 1, 3),
++	.as_sdp_ct		= REG_FIELD(0xc8, 4, 7),
++	.aif_db4		= REG_FIELD(0xc8, 8, 15),
++
++	.soft_reset		= REG_FIELD(0x1000, 31, 31),
++	.force_reset		= REG_FIELD(0x1000, 30, 30),
++
++	.use_hw_chs		= REG_FIELD(0x38, 0, 0),
++	.use_hw_usr		= REG_FIELD(0x38, 1, 1),
++	.hw_chs_sel		= REG_FIELD(0x38, 2, 4),
++	.hw_usr_sel		= REG_FIELD(0x38, 5, 6),
++
++	.replace_vbit		= REG_FIELD(0xc0, 0, 0),
++	.vbit_stream		= REG_FIELD(0xc0, 1, 1),
++
++	.legacy_en		=  REG_FIELD(0x1008, 0, 0),
++	.calc_en		=  REG_FIELD(0x34, 0, 0),
++	.lsb_bits		=  REG_FIELD(0x48, 0, 31),
++	.msb_bits		=  REG_FIELD(0x4c, 0, 16),
++
++
++	.clk_name		= (const char*[]) {
++				   "pcnoc-sway-clk",
++				   "audio-core",
++				   "pcnoc-mport-clk",
++				},
++	.num_clks		= 3,
++	.dai_driver		= msm8998_lpass_cpu_dai_driver,
++	.num_dai		= ARRAY_SIZE(msm8998_lpass_cpu_dai_driver),
++	.dai_osr_clk_names      = (const char *[]) {
++				   "mclk0",
++				   "null",
++				},
++	.dai_bit_clk_names      = (const char *[]) {
++				   "mi2s-bit-clk0",
++				   "mi2s-bit-clk1",
++				},
++	.init			= msm8998_lpass_init,
++	.exit			= msm8998_lpass_exit,
++	.alloc_dma_channel	= msm8998_lpass_alloc_dma_channel,
++	.free_dma_channel	= msm8998_lpass_free_dma_channel,
++};
++
++static const struct of_device_id msm8998_lpass_cpu_device_id[] __maybe_unused = {
++	{.compatible = "qcom,msm8998-lpass-cpu", .data = &msm8998_data},
++	{}
++};
++MODULE_DEVICE_TABLE(of, msm8998_lpass_cpu_device_id);
++
++static struct platform_driver msm8998_lpass_cpu_platform_driver = {
++	.driver = {
++		.name = "msm8998-lpass-cpu",
++		.of_match_table = of_match_ptr(msm8998_lpass_cpu_device_id),
++	},
++	.probe = asoc_qcom_lpass_cpu_platform_probe,
++	.remove = asoc_qcom_lpass_cpu_platform_remove,
++	.shutdown = asoc_qcom_lpass_cpu_platform_shutdown,
++};
++
++module_platform_driver(msm8998_lpass_cpu_platform_driver);
++
++MODULE_DESCRIPTION("msm8998 LPASS CPU DRIVER");
++MODULE_LICENSE("GPL v2");
+diff --git a/sound/soc/qcom/msm8998.c b/sound/soc/qcom/msm8998.c
+new file mode 100644
+index 000000000..ffe676049
+--- /dev/null
++++ b/sound/soc/qcom/msm8998.c
+@@ -0,0 +1,587 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Based on sdm845.c
++ * Copyright (c) 2018, The Linux Foundation. All rights reserved.
++ *
++ * MSM8998 ASoC driver
++ * Copyright (c) 2021, AngeloGioacchino Del Regno
++ *                     <angelogioacchino.delregno@somainline.org>
++ */
++
++#include <dt-bindings/sound/qcom,q6afe.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/of_device.h>
++#include <sound/core.h>
++#include <sound/pcm.h>
++#include <sound/pcm_params.h>
++#include <sound/jack.h>
++#include <sound/soc.h>
++#include <linux/soundwire/sdw.h>
++#include <uapi/linux/input-event-codes.h>
++#include "common.h"
++#include "qdsp6/q6afe.h"
++
++#define DRIVER_NAME		"msm8998"
++#define DEFAULT_SAMPLE_RATE_48K	48000
++#define DEFAULT_MCLK_RATE	24576000
++#define TDM_BCLK_RATE		6144000
++#define MI2S_BCLK_RATE		1536000
++#define LEFT_SPK_TDM_TX_MASK	0x30
++#define RIGHT_SPK_TDM_TX_MASK	0xC0
++#define SPK_TDM_RX_MASK		0x03
++#define NUM_TDM_SLOTS		8
++#define SLIM_MAX_TX_PORTS	17
++#define SLIM_MAX_RX_PORTS	14
++#define WCD934X_DEFAULT_MCLK_RATE 9600000
++
++struct msm8998_snd_data {
++	struct snd_soc_jack jack;
++	bool jack_setup;
++	bool stream_prepared[SLIM_MAX_RX_PORTS];
++	struct snd_soc_card *card;
++	uint32_t quat_tdm_clk_count;
++	struct sdw_stream_runtime *sruntime[SLIM_MAX_RX_PORTS];
++};
++
++static unsigned int tdm_slot_offset[8] = {0, 4, 8, 12, 16, 20, 24, 28};
++
++static int msm8998_slim_snd_hw_params(struct snd_pcm_substream *substream,
++				     struct snd_pcm_hw_params *params)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
++	struct snd_soc_dai *codec_dai;
++	struct msm8998_snd_data *pdata = snd_soc_card_get_drvdata(rtd->card);
++	u32 rx_ch[SLIM_MAX_RX_PORTS], tx_ch[SLIM_MAX_TX_PORTS];
++	struct sdw_stream_runtime *sruntime;
++	u32 rx_ch_cnt = 0, tx_ch_cnt = 0;
++	int ret = 0, i;
++
++	for_each_rtd_codec_dais(rtd, i, codec_dai) {
++		sruntime = snd_soc_dai_get_stream(codec_dai,
++						      substream->stream);
++		if (sruntime != ERR_PTR(-ENOTSUPP))
++			pdata->sruntime[cpu_dai->id] = sruntime;
++
++		ret = snd_soc_dai_get_channel_map(codec_dai,
++				&tx_ch_cnt, tx_ch, &rx_ch_cnt, rx_ch);
++
++		if (ret != 0 && ret != -ENOTSUPP) {
++			pr_err("failed to get codec chan map, err:%d\n", ret);
++			return ret;
++		} else if (ret == -ENOTSUPP) {
++			/* Ignore unsupported */
++			continue;
++		}
++
++		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
++			ret = snd_soc_dai_set_channel_map(cpu_dai, 0, NULL,
++							  rx_ch_cnt, rx_ch);
++		} else {
++			ret = snd_soc_dai_set_channel_map(cpu_dai, tx_ch_cnt,
++							  tx_ch, 0, NULL);
++		}
++	}
++
++	return 0;
++}
++
++static int msm8998_tdm_snd_hw_params(struct snd_pcm_substream *substream,
++					struct snd_pcm_hw_params *params)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
++	struct snd_soc_dai *codec_dai;
++	int ret = 0, j;
++	int channels, slot_width;
++
++	switch (params_format(params)) {
++	case SNDRV_PCM_FORMAT_S16_LE:
++		slot_width = 16;
++		break;
++	default:
++		dev_err(rtd->dev, "%s: invalid param format 0x%x\n",
++				__func__, params_format(params));
++		return -EINVAL;
++	}
++
++	channels = params_channels(params);
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
++		ret = snd_soc_dai_set_tdm_slot(cpu_dai, 0, 0x3,
++				8, slot_width);
++		if (ret < 0) {
++			dev_err(rtd->dev, "%s: failed to set tdm slot, err:%d\n",
++					__func__, ret);
++			goto end;
++		}
++
++		ret = snd_soc_dai_set_channel_map(cpu_dai, 0, NULL,
++				channels, tdm_slot_offset);
++		if (ret < 0) {
++			dev_err(rtd->dev, "%s: failed to set channel map, err:%d\n",
++					__func__, ret);
++			goto end;
++		}
++	} else {
++		ret = snd_soc_dai_set_tdm_slot(cpu_dai, 0xf, 0,
++				8, slot_width);
++		if (ret < 0) {
++			dev_err(rtd->dev, "%s: failed to set tdm slot, err:%d\n",
++					__func__, ret);
++			goto end;
++		}
++
++		ret = snd_soc_dai_set_channel_map(cpu_dai, channels,
++				tdm_slot_offset, 0, NULL);
++		if (ret < 0) {
++			dev_err(rtd->dev, "%s: failed to set channel map, err:%d\n",
++					__func__, ret);
++			goto end;
++		}
++	}
++
++	for_each_rtd_codec_dais(rtd, j, codec_dai) {
++
++		if (!strcmp(codec_dai->component->name_prefix, "Left")) {
++			ret = snd_soc_dai_set_tdm_slot(
++					codec_dai, LEFT_SPK_TDM_TX_MASK,
++					SPK_TDM_RX_MASK, NUM_TDM_SLOTS,
++					slot_width);
++			if (ret < 0) {
++				dev_err(rtd->dev,
++					"DEV0 TDM slot err:%d\n", ret);
++				return ret;
++			}
++		}
++
++		if (!strcmp(codec_dai->component->name_prefix, "Right")) {
++			ret = snd_soc_dai_set_tdm_slot(
++					codec_dai, RIGHT_SPK_TDM_TX_MASK,
++					SPK_TDM_RX_MASK, NUM_TDM_SLOTS,
++					slot_width);
++			if (ret < 0) {
++				dev_err(rtd->dev,
++					"DEV1 TDM slot err:%d\n", ret);
++				return ret;
++			}
++		}
++	}
++
++end:
++	return ret;
++}
++
++static int msm8998_snd_hw_params(struct snd_pcm_substream *substream,
++					struct snd_pcm_hw_params *params)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
++	int ret = 0;
++
++	switch (cpu_dai->id) {
++	case QUATERNARY_TDM_RX_0:
++	case QUATERNARY_TDM_TX_0:
++		ret = msm8998_tdm_snd_hw_params(substream, params);
++		break;
++	case SLIMBUS_0_RX...SLIMBUS_6_TX:
++		ret = msm8998_slim_snd_hw_params(substream, params);
++		break;
++	case QUATERNARY_MI2S_RX:
++		break;
++	default:
++		pr_err("%s: invalid dai id 0x%x\n", __func__, cpu_dai->id);
++		break;
++	}
++	return ret;
++}
++
++static int msm8998_dai_init(struct snd_soc_pcm_runtime *rtd)
++{
++	struct snd_soc_card *card = rtd->card;
++	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
++	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
++	struct msm8998_snd_data *pdata = snd_soc_card_get_drvdata(card);
++	struct snd_jack *jack;
++	/*
++	 * Codec SLIMBUS configuration
++	 * RX1, RX2, RX3, RX4, RX5, RX6, RX7, RX8, RX9, RX10, RX11, RX12, RX13
++	 * TX1, TX2, TX3, TX4, TX5, TX6, TX7, TX8, TX9, TX10, TX11, TX12, TX13,
++	 * TX14, TX15, TX16
++	 *
++	 * These must be sized by what the codec actually has, not by
++	 * SLIM_MAX_*_PORTS: those also size arrays indexed by DAI id, and using
++	 * them here overran both codecs. tx_ch was declared [17] with only 16
++	 * initialisers, so ARRAY_SIZE() handed set_channel_map a 17th, zeroed
++	 * channel; rx_ch listed 14. Both wcd9335 and wcd934x top out at 16 TX
++	 * and 13 RX. wcd9335_set_channel_map() only null-checks its arguments
++	 * so it tolerated the overflow, but wcd934x validates the counts and
++	 * rejected it with "Invalid tx 17 or rx 14 channel count", failing the
++	 * SLIM link init and taking the whole sound card down.
++	 */
++	unsigned int rx_ch[13] = {144, 145, 146, 147, 148, 149, 150,
++				  151, 152, 153, 154, 155, 156};
++	unsigned int tx_ch[16] = {128, 129, 130, 131, 132, 133, 134, 135,
++				  136, 137, 138, 139, 140, 141, 142, 143};
++	int ret, i;
++
++	if (!pdata->jack_setup) {
++		ret = snd_soc_card_jack_new(card, "Headset Jack",
++					    SND_JACK_HEADSET |
++					    SND_JACK_HEADPHONE |
++					    SND_JACK_BTN_0 | SND_JACK_BTN_1 |
++					    SND_JACK_BTN_2 | SND_JACK_BTN_3,
++					    &pdata->jack);
++
++		if (ret < 0) {
++			dev_err(card->dev, "Unable to add Headphone Jack\n");
++			return ret;
++		}
++
++		jack = pdata->jack.jack;
++
++		snd_jack_set_key(jack, SND_JACK_BTN_0, KEY_PLAYPAUSE);
++		snd_jack_set_key(jack, SND_JACK_BTN_1, KEY_VOICECOMMAND);
++		snd_jack_set_key(jack, SND_JACK_BTN_2, KEY_VOLUMEUP);
++		snd_jack_set_key(jack, SND_JACK_BTN_3, KEY_VOLUMEDOWN);
++		pdata->jack_setup = true;
++	}
++
++	switch (cpu_dai->id) {
++	case SLIMBUS_0_RX...SLIMBUS_6_TX:
++		for_each_rtd_codec_dais(rtd, i, codec_dai) {
++			ret = snd_soc_dai_set_channel_map(codec_dai,
++							  ARRAY_SIZE(tx_ch), tx_ch,
++							  ARRAY_SIZE(rx_ch), rx_ch);
++			if (ret != 0 && ret != -ENOTSUPP)
++				return ret;
++
++			snd_soc_dai_set_sysclk(codec_dai, 0,
++					       WCD934X_DEFAULT_MCLK_RATE,
++					       SNDRV_PCM_STREAM_PLAYBACK);
++
++			ret = snd_soc_component_set_jack(codec_dai->component,
++							  &pdata->jack, NULL);
++			if (ret != 0 && ret != -ENOTSUPP) {
++				dev_warn(card->dev, "Failed to set jack: %d\n", ret);
++				return ret;
++			}
++		}
++		break;
++	default:
++		break;
++	}
++
++	return 0;
++}
++
++static int msm8998_snd_startup(struct snd_pcm_substream *substream)
++{
++	unsigned int codec_dai_fmt = SND_SOC_DAIFMT_CBC_CFC;
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct snd_soc_card *card = rtd->card;
++	struct msm8998_snd_data *data = snd_soc_card_get_drvdata(card);
++	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
++	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
++	int j;
++	int ret;
++
++	switch (cpu_dai->id) {
++	case QUATERNARY_TDM_RX_0:
++	case QUATERNARY_TDM_TX_0:
++		if (++(data->quat_tdm_clk_count) == 1) {
++			snd_soc_dai_set_sysclk(cpu_dai,
++				Q6AFE_LPASS_CLK_ID_QUAD_TDM_IBIT,
++				TDM_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
++		}
++
++		codec_dai_fmt |= SND_SOC_DAIFMT_IB_NF | SND_SOC_DAIFMT_DSP_B;
++
++		for_each_rtd_codec_dais(rtd, j, codec_dai) {
++
++			if (!strcmp(codec_dai->component->name_prefix,
++				    "Left")) {
++				ret = snd_soc_dai_set_fmt(
++						codec_dai, codec_dai_fmt);
++				if (ret < 0) {
++					dev_err(rtd->dev,
++						"Left TDM fmt err:%d\n", ret);
++					return ret;
++				}
++			}
++
++			if (!strcmp(codec_dai->component->name_prefix,
++				    "Right")) {
++				ret = snd_soc_dai_set_fmt(
++						codec_dai, codec_dai_fmt);
++				if (ret < 0) {
++					dev_err(rtd->dev,
++						"Right TDM slot err:%d\n", ret);
++					return ret;
++				}
++			}
++		}
++		break;
++	case QUATERNARY_MI2S_RX:
++		/*
++		 * The SoC is the bit and frame clock master here (the TAS2557
++		 * amps on taimen are I2S slaves), so the backend has to program
++		 * the LPASS quaternary bit clock itself. Without this the port
++		 * fell straight through to the error print below and no clock
++		 * was ever generated.
++		 */
++		ret = snd_soc_dai_set_sysclk(cpu_dai,
++					     Q6AFE_LPASS_CLK_ID_QUAD_MI2S_IBIT,
++					     MI2S_BCLK_RATE,
++					     SNDRV_PCM_STREAM_PLAYBACK);
++		if (ret) {
++			dev_err(rtd->dev, "QUAT MI2S bclk err:%d\n", ret);
++			return ret;
++		}
++		ret = snd_soc_dai_set_fmt(cpu_dai,
++					  SND_SOC_DAIFMT_CBC_CFC |
++					  SND_SOC_DAIFMT_NB_NF |
++					  SND_SOC_DAIFMT_I2S);
++		if (ret) {
++			dev_err(rtd->dev, "QUAT MI2S fmt err:%d\n", ret);
++			return ret;
++		}
++		break;
++	case SLIMBUS_0_RX...SLIMBUS_6_TX:
++		break;
++
++	default:
++		pr_err("%s: invalid dai id 0x%x\n", __func__, cpu_dai->id);
++		break;
++	}
++	return 0;
++}
++
++static void  msm8998_snd_shutdown(struct snd_pcm_substream *substream)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct snd_soc_card *card = rtd->card;
++	struct msm8998_snd_data *data = snd_soc_card_get_drvdata(card);
++	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
++
++	switch (cpu_dai->id) {
++	case QUATERNARY_TDM_RX_0:
++	case QUATERNARY_TDM_TX_0:
++		if (--(data->quat_tdm_clk_count) == 0) {
++			snd_soc_dai_set_sysclk(cpu_dai,
++				Q6AFE_LPASS_CLK_ID_QUAD_TDM_IBIT,
++				0, SNDRV_PCM_STREAM_PLAYBACK);
++		}
++		break;
++	case QUATERNARY_MI2S_RX:
++		/* release the bit clock the startup path took */
++		snd_soc_dai_set_sysclk(cpu_dai,
++				       Q6AFE_LPASS_CLK_ID_QUAD_MI2S_IBIT,
++				       0, SNDRV_PCM_STREAM_PLAYBACK);
++		break;
++	case SLIMBUS_0_RX...SLIMBUS_6_TX:
++		break;
++
++	default:
++		pr_err("%s: invalid dai id 0x%x\n", __func__, cpu_dai->id);
++		break;
++	}
++}
++
++static int msm8998_snd_prepare(struct snd_pcm_substream *substream)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct msm8998_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
++	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
++	struct sdw_stream_runtime *sruntime = data->sruntime[cpu_dai->id];
++	int ret;
++
++	if (!sruntime)
++		return 0;
++
++	if (data->stream_prepared[cpu_dai->id]) {
++		sdw_disable_stream(sruntime);
++		sdw_deprepare_stream(sruntime);
++		data->stream_prepared[cpu_dai->id] = false;
++	}
++
++	ret = sdw_prepare_stream(sruntime);
++	if (ret)
++		return ret;
++
++	/**
++	 * NOTE: there is a strict hw requirement about the ordering of port
++	 * enables and actual WSA881x PA enable. PA enable should only happen
++	 * after soundwire ports are enabled if not DC on the line is
++	 * accumulated resulting in Click/Pop Noise
++	 * PA enable/mute are handled as part of codec DAPM and digital mute.
++	 */
++
++	ret = sdw_enable_stream(sruntime);
++	if (ret) {
++		sdw_deprepare_stream(sruntime);
++		return ret;
++	}
++	data->stream_prepared[cpu_dai->id] = true;
++
++	return ret;
++}
++
++static int msm8998_snd_hw_free(struct snd_pcm_substream *substream)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct msm8998_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
++	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
++	struct sdw_stream_runtime *sruntime = data->sruntime[cpu_dai->id];
++
++	if (sruntime && data->stream_prepared[cpu_dai->id]) {
++		sdw_disable_stream(sruntime);
++		sdw_deprepare_stream(sruntime);
++		data->stream_prepared[cpu_dai->id] = false;
++	}
++
++	return 0;
++}
++
++static const struct snd_soc_ops msm8998_be_ops = {
++	.hw_params = msm8998_snd_hw_params,
++	.hw_free = msm8998_snd_hw_free,
++	.prepare = msm8998_snd_prepare,
++	.startup = msm8998_snd_startup,
++	.shutdown = msm8998_snd_shutdown,
++};
++
++static int msm8998_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
++				struct snd_pcm_hw_params *params)
++{
++	struct snd_interval *rate = hw_param_interval(params,
++					SNDRV_PCM_HW_PARAM_RATE);
++	struct snd_interval *channels = hw_param_interval(params,
++					SNDRV_PCM_HW_PARAM_CHANNELS);
++	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
++
++	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
++
++	rate->min = DEFAULT_SAMPLE_RATE_48K;
++	rate->max = DEFAULT_SAMPLE_RATE_48K;
++	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
++
++	/*
++	 * Forcing every backend to stereo is wrong for the mic.
++	 *
++	 * The handset mic is a single DMIC on ONE SLIM TX channel: the codec's
++	 * slim_ch_list holds exactly one entry, so wcd934x_get_channel_map()
++	 * returns tx_num=1 and q6slim_set_channel_map() configures the AFE port
++	 * with num_channels=1 (q6slim_hw_params() never touches the count).
++	 * But this fixup then told the BE it was stereo, and q6routing feeds
++	 * that straight into the ADM -- measured as an ADM open with ch=2 against a
++	 * one-channel AFE port and a mono frontend. The DSP ran and delivered a
++	 * constant value rather than audio.
++	 *
++	 * Downstream agrees: slim_tx_cfg[SLIM_TX_0] in msm8998_wahoo.c is 1
++	 * channel, and mixer_paths_tavil_taimen.xml sets "SLIM_0_TX Channels" to
++	 * "One" -- a control mainline does not implement, which is why nothing
++	 * here ever corrected it.
++	 */
++	switch (cpu_dai->id) {
++	case SLIMBUS_0_TX:
++		channels->min = 1;
++		channels->max = 1;
++		break;
++	default:
++		channels->min = channels->max = 2;
++		break;
++	}
++
++	return 0;
++}
++
++static const struct snd_soc_dapm_widget msm8998_snd_widgets[] = {
++	SND_SOC_DAPM_HP("Headphone Jack", NULL),
++	SND_SOC_DAPM_MIC("Headset Mic", NULL),
++	SND_SOC_DAPM_SPK("Left Spk", NULL),
++	SND_SOC_DAPM_SPK("Right Spk", NULL),
++	SND_SOC_DAPM_MIC("Int Mic", NULL),
++	/*
++	 * The board routes each MIC BIAS to one of these, so without them the
++	 * bias widgets have no input and DAPM leaves the path incomplete --
++	 * measured as "MIC BIAS1: On in 0 out 0" while capture returned a
++	 * constant. Names and the bias pairing are taken verbatim from the
++	 * factory devicetree overlay (qcom,audio-routing on sound-tavil):
++	 * DMIC0/1 -> BIAS1, DMIC2/3 -> BIAS3, DMIC4/5 -> BIAS4.
++	 */
++	SND_SOC_DAPM_MIC("Handset Mic", NULL),
++	SND_SOC_DAPM_MIC("Handset 2nd Mic", NULL),
++	SND_SOC_DAPM_MIC("Handset 3rd Mic", NULL),
++	SND_SOC_DAPM_MIC("Digital Mic0", NULL),
++	SND_SOC_DAPM_MIC("Digital Mic1", NULL),
++	SND_SOC_DAPM_MIC("Digital Mic2", NULL),
++	SND_SOC_DAPM_MIC("Digital Mic3", NULL),
++	SND_SOC_DAPM_MIC("Digital Mic4", NULL),
++	SND_SOC_DAPM_MIC("Digital Mic5", NULL),
++};
++
++static void msm8998_add_ops(struct snd_soc_card *card)
++{
++	struct snd_soc_dai_link *link;
++	int i;
++
++	for_each_card_prelinks(card, i, link) {
++		if (link->no_pcm == 1) {
++			link->ops = &msm8998_be_ops;
++			link->be_hw_params_fixup = msm8998_be_hw_params_fixup;
++		}
++		link->init = msm8998_dai_init;
++	}
++}
++
++static int msm8998_snd_platform_probe(struct platform_device *pdev)
++{
++	struct snd_soc_card *card;
++	struct msm8998_snd_data *data;
++	struct device *dev = &pdev->dev;
++	int ret;
++
++	card = devm_kzalloc(dev, sizeof(*card), GFP_KERNEL);
++	if (!card)
++		return -ENOMEM;
++
++	/* Allocate the private data */
++	data = devm_kzalloc(dev, sizeof(*data), GFP_KERNEL);
++	if (!data)
++		return -ENOMEM;
++
++	card->driver_name = DRIVER_NAME;
++	card->dapm_widgets = msm8998_snd_widgets;
++	card->num_dapm_widgets = ARRAY_SIZE(msm8998_snd_widgets);
++	card->dev = dev;
++	card->owner = THIS_MODULE;
++	dev_set_drvdata(dev, card);
++	ret = qcom_snd_parse_of(card);
++	if (ret)
++		return ret;
++
++	data->card = card;
++	snd_soc_card_set_drvdata(card, data);
++
++	msm8998_add_ops(card);
++	return devm_snd_soc_register_card(dev, card);
++}
++
++static const struct of_device_id msm8998_snd_device_id[]  = {
++	{ .compatible = "qcom,msm8998-sndcard" },
++	{},
++};
++MODULE_DEVICE_TABLE(of, msm8998_snd_device_id);
++
++static struct platform_driver msm8998_snd_driver = {
++	.probe = msm8998_snd_platform_probe,
++	.driver = {
++		.name = "msm-snd-msm8998",
++		.of_match_table = msm8998_snd_device_id,
++	},
++};
++module_platform_driver(msm8998_snd_driver);
++
++MODULE_DESCRIPTION("msm8998 ASoC Machine Driver");
++MODULE_LICENSE("GPL v2");
+diff --git a/sound/soc/qcom/qdsp6/q6afe.c b/sound/soc/qcom/qdsp6/q6afe.c
+index 4f7b706c7..35a114d29 100644
+--- a/sound/soc/qcom/qdsp6/q6afe.c
++++ b/sound/soc/qcom/qdsp6/q6afe.c
+@@ -1556,11 +1556,17 @@ int q6afe_i2s_port_prepare(struct q6afe_port *port, struct q6afe_i2s_cfg *cfg)
+ 	pcfg->i2s_cfg.bit_width = cfg->bit_width;
+ 	pcfg->i2s_cfg.data_format = AFE_LINEAR_PCM_DATA;
+ 
++	/*
++	 * The clock-provider names are written from the codec's point of view,
++	 * so BC_FC (codec bit- and frame-clock consumer) is the case where the
++	 * CPU has to generate the word clock itself.
++	 */
+ 	switch (cfg->fmt & SND_SOC_DAIFMT_CLOCK_PROVIDER_MASK) {
+-	case SND_SOC_DAIFMT_BP_FP:
++	case SND_SOC_DAIFMT_BC_FC:
++		/* CPU is master */
+ 		pcfg->i2s_cfg.ws_src = AFE_PORT_CONFIG_I2S_WS_SRC_INTERNAL;
+ 		break;
+-	case SND_SOC_DAIFMT_BC_FC:
++	case SND_SOC_DAIFMT_BP_FP:
+ 		/* CPU is slave */
+ 		pcfg->i2s_cfg.ws_src = AFE_PORT_CONFIG_I2S_WS_SRC_EXTERNAL;
+ 		break;

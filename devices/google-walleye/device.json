@@ -1,0 +1,14 @@
+{
+  "name": "Google Pixel 2",
+  "codename": "google-walleye",
+  "pmos_device": "google-walleye",
+  "arch": "aarch64",
+  "soc": "Qualcomm MSM8998",
+  "ram": "4 GB",
+  "status": "port",
+  "maintainer": "henrik-vatnar",
+  "works": ["display", "touch", "gpu", "usb", "battery"],
+  "missing": ["installer-image", "ota", "fingerprint-unlock", "suspend"],
+  "install": "manual",
+  "notes": "Experimental slot-B port on the 5-inch walleye. The separate lab installation has working camera, audio, Wi-Fi and telephony integrations. They are not all provided by this device-only folder. There is no public system image or tested OTA path."
+}

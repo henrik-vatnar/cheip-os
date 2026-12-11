@@ -1,0 +1,108 @@
+# Google Pixel 2 (`google-walleye`)
+
+Experimental port for the 5-inch MSM8998 Pixel 2, with 4 GB RAM, an Adreno
+540 and a 1080×1920 AMOLED panel. The larger Pixel 2 XL (`taimen`) is a
+different board. The stock unlocked bootloader loads a header-v0 Android
+boot image and applies entry 3 of the stock DTBO. There is no lk2nd.
+
+## Status
+
+The reference handset boots Linux `7.4.0-rc5-pixel2-system24` with Cheip on
+`system_b`; LineageOS remains on slot A. KMS/GPU, touchscreen, USB
+networking, battery and workstation USB charging have been exercised. The
+device package supplies settings for the shared launcher. It contains no
+native binaries, firmware or credentials.
+
+The shell's `video` group also needs the `reserved` CMA heap for the libcamera
+software ISP. In a private session on the handset, both preview paths failed
+without it. With just that heap at `root:video 0660`, the UID 1000 shell
+could use the lab helpers for a front still and a video. The device udev rule
+sets those permissions. No access to the Pixel's trusted-app devices is granted.
+
+The lab installation additionally has working rear HDR+, front stills,
+H.264/AAC capture, Venus playback, Wi-Fi and call audio. Those results use
+the lab's device services, native media helpers and additional system
+changes. A stock Cheip release with this folder alone does not supply them.
+The lab starts its UI as root. In particular, its rear HDR+ helper sets up
+a private vendor runtime; upstream's unprivileged shell cannot do that
+itself. The public port must use the shared privilege boundary before
+claiming those features. Fingerprint unlock, reliable suspend/resume,
+fresh installation from a public release and OTA are not verified.
+
+## Reproduce the kernel and board tree
+
+The base for the numbered series is Linux `v7.4-rc5`,
+`fe6ff8d5d675c01793b9f051d16055dd4aa75244`. Use a fresh Linux checkout at
+that commit. The tested cross-build used Alpine 3.22, clang/LLD 20.1.8,
+Python 3, `dtc`, `make`, Rust, bindgen and the normal arm64 kernel build
+dependencies. For byte-for-byte comparison, mount the kernel at `/kernel`,
+an empty output directory at `/out` and this device directory at `/device`.
+
+```sh
+cd /kernel
+git apply /device/kernel/*.patch
+export ARCH=arm64 LLVM=1 LOCALVERSION= PYTHONHASHSEED=6
+export KBUILD_BUILD_USER=pixel2 KBUILD_BUILD_HOST=builder KBUILD_BUILD_VERSION=1
+export KBUILD_BUILD_TIMESTAMP='2026-12-05 00:00:00 UTC'
+make O=/out defconfig
+cp /out/.config /out/base.config
+scripts/kconfig/merge_config.sh -m -O /out /out/base.config /device/kernel/config-additions
+make O=/out olddefconfig
+make O=/out -j8 Image.gz
+/device/build-dtb /kernel /out
+```
+
+`PYTHONHASHSEED` sets the order of declarations in the generated Adreno
+register header. Without it the linked kernel's build ID can differ even
+with identical machine code. Expected SHA-256:
+
+| File | SHA-256 |
+|---|---|
+| `/out/.config` | `a31d24c5a5fef1a09d4b0324f6b93781f71d58cdd5d449d3e0e70f0a4566c559` |
+| `/out/arch/arm64/boot/Image.gz` | `116084797c36e244ca475d65e6a10dcf99a4a4e576973b711c2c8cd48cb4206b` |
+| `/out/board.dtb` | `aa92c1499b674a696d9a95ca85bf6f10dac5cd3f494641305b4395e03adfc1c8` |
+
+The appended DTB is **unmerged**. Its base and stubs preserve the paths and
+symbols expected by the reference LineageOS `22.2-20261127` DTBO. Do not
+replace that DTBO. The UFS patches impose a storage filter in the core
+command path: this kernel is specific to this port. It allows writes to
+the tested `system_b` extent only when explicitly enabled.
+
+Source lineage: [walleye base DT and overlay stubs](https://github.com/linux-phone-oco/google-walleye-lab/tree/2c3dd49204b343e24299b67e1c06e71901c59784/research/walleye-bootimage/2026-12-02-proven-1),
+[MSM8998 reference patches](https://github.com/porthole-dev/pmaports/tree/0d62af2af5e72333a4d0e635f8bf338f191d4cc3/device/testing/linux-postmarketos-qcom-msm8998-7.2),
+and the [QSEECom transport](https://github.com/wrobelda/linux/tree/4855f9e2f0a1e44e32404c7c4ce56e5052fd04ce/drivers/tee/qseecom).
+The [lab device log](https://github.com/henrik-vatnar/cheip-lab/blob/main/devices/google-walleye/BRINGUP-LOG.md)
+records hardware trials and the distinction between built-in and additional
+modules on the reference root filesystem.
+
+## Install
+
+**There is no first-install or OTA image for this draft.** The following
+is a maintainer check for an **existing** guarded slot-B installation. It
+requires the matching local initramfs, which includes device firmware
+and is not distributed here. Its `/init` is included as `init` for review.
+It checks the product, active slot, partition geometry, filesystem label
+and startup program before switching root.
+
+1. Build `Image.gz` and `board.dtb` above. With `mkbootimg`, `avbtool`
+   and `unpack_bootimg` available, run:
+
+   ```sh
+   /device/build.sh /out/arch/arm64/boot/Image.gz /out/board.dtb \
+       /private/walleye-initramfs.gz /out/boot.img
+   ```
+
+   The reference image is 32 MiB and hashes to
+   `953cfa131d3a3affcf8e0b5ecacb34660d2c692a6bde37c1a1640ba65832b258`.
+   This packages the boot image only. It does not create or replace a root
+   filesystem.
+2. With a charged, unlocked walleye that already boots this Cheip root
+   from B, enter fastboot (Power + Volume Down). Check `fastboot getvar
+   product` says `walleye` and `fastboot getvar current-slot` says `b`.
+   Start one temporary boot with `fastboot boot /out/boot.img`. The image
+   runs from RAM but its normal startup **mounts `system_b` read-write**.
+3. Verify `uname -r`, `/proc/cmdline`, the mounted root, USB and the running
+   UI. Shut down cleanly and reboot to return to the installed B image. If
+   B cannot start, use fastboot to select the known-good LineageOS slot:
+   `fastboot set_active a`, then `fastboot reboot`. This test does not require
+   writing `boot_a`, `boot_b`, `dtbo`, or `userdata`.
