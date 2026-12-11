@@ -92,7 +92,11 @@ pub fn status_from(kv: &HashMap<String, String>) -> Status {
         tech: get("modem.generic.access-technologies.value[1]"),
         lock: {
             let l = get("modem.generic.unlock-required");
-            if l == "none" { String::new() } else { l }
+            // PIN2 and PUK2 protect supplementary SIM functions, not registration.
+            match l.as_str() {
+                "none" | "sim-pin2" | "sim-puk2" => String::new(),
+                _ => l,
+            }
         },
         retries: (1..=6)
             .filter_map(|i| kv.get(&format!("modem.generic.unlock-retries.value[{i}]")))
@@ -344,6 +348,16 @@ modem.3gpp.operator-name                     : TIM";
         assert_eq!(s.signal, 67);
         assert_eq!(s.state, "registered");
         assert_eq!(s.tech, "lte");
+    }
+
+    #[test]
+    fn secondary_sim_locks_allow_registration() {
+        for (reported, blocking) in [
+            ("sim-pin2", ""), ("sim-puk2", ""), ("sim-pin", "sim-pin"), ("sim-puk", "sim-puk"),
+        ] {
+            let kv = parse_kv(&format!("modem.generic.unlock-required : {reported}"));
+            assert_eq!(status_from(&kv).lock, blocking);
+        }
     }
 
     #[test]
