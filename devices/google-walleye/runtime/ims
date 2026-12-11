@@ -1,0 +1,14 @@
+#!/bin/sh
+# The modem's EFS and firmware are managed by radio-session. 81voltd
+# supplies the IPv6 IMS bearer when MPSS requests it over QRTR.
+set -eu
+until mmcli -m any -K 2>/dev/null | grep -Eq '^modem\.3gpp\.registration-state +: (home|roaming)$'; do
+    sleep 2
+done
+dir=/run/walleye-ims
+mkdir -p "$dir"
+target=$(readlink -f /qmi/usr/lib/libqrtr.so.1)
+test -f "$target"
+ln -snf "$target" "$dir/libqrtr.so.1"
+export LD_LIBRARY_PATH=$dir
+exec /usr/libexec/walleye/81voltd

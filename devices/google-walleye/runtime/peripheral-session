@@ -1,0 +1,54 @@
+#!/bin/sh
+# Start the walleye drivers. The installed payload already has firmware in place.
+set -eu
+payload=${1:?Pass the extracted peripherals.tar.gz directory}
+dt=/sys/firmware/devicetree/base
+tr '\000' '\n' < "$dt/compatible" | grep -Fxq google,walleye
+if [ "${2:-}" = --system ]; then
+    grep -qw androidboot.slot_suffix=_b /proc/cmdline
+    test "$(uname -r)" = 7.4.0-rc5-pixel2-system24
+    test -s /lib/firmware/qca/crbtfw21.tlv
+    test -s /lib/firmware/qca/crnv21.bin
+else
+    grep -Eq '^overlay / overlay rw,' /proc/mounts
+    for disk in /sys/block/sd?; do test "$(cat "$disk/ro")" = 1; done
+    mkdir -p /lib/firmware/qca
+    cp "$payload"/firmware/qca/* /lib/firmware/qca/
+fi
+while IFS= read -r module; do
+    file=${module##*/}
+    name=$(printf '%s' "${file%.ko}" | tr - _)
+    test -d "/sys/module/$name" || insmod "$payload/modules/$file" || test -d "/sys/module/$name"
+done < "$payload/peripheral-modules"
+
+# Match the UART instead of configuring whichever controller was probed first.
+i=0
+while [ -z "${hci:-}" ]; do
+    for device in /sys/class/bluetooth/hci*; do
+        case $(readlink -f "$device") in
+            */c171000.serial/*) hci=${device##*/}; break ;;
+        esac
+    done
+    [ -z "${hci:-}" ] || break
+    i=$((i+1)); test "$i" -lt 20; sleep 1
+done
+mac=$(python3 -c '
+from pathlib import Path
+address = Path("/proc/device-tree/calibration_data/bt_flash").read_bytes()
+if len(address) != 6 or address[0] & 1 or not any(address):
+    raise SystemExit("Invalid bootloader Bluetooth address")
+print(address.hex(":"))
+')
+# Firmware download is asynchronous. BlueZ lists an unconfigured index
+# until the address has been assigned; on a repeat run it is already set.
+ready() { btmgmt -i "$hci" info 2>/dev/null | grep -Fqi "addr $mac "; }
+i=0
+until ready; do
+    if btmgmt -i "$hci" config 2>/dev/null | grep -q 'missing options:.*public-address'; then
+        btmgmt -i "$hci" public-addr "$mac"
+    fi
+    i=$((i+1)); test "$i" -lt 20; sleep 1
+done
+btmgmt -i "$hci" le on
+# On the installed system, let bluetoothd configure privacy before powering up.
+if [ "${2:-}" != --system ]; then btmgmt -i "$hci" power on; fi

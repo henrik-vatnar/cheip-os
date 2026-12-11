@@ -1,0 +1,44 @@
+#!/bin/sh
+# Install the shared recipes into the new root using the local aarch64 build.
+set -eu
+r=${1:?root}
+build=${2:?build directory}
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+version=$(cat "$repo/RELEASE")
+mkdir -p "$tmp/src/prebuilt" "$tmp/src/tools/gpuflip"
+cp -a "$repo"/system "$repo"/firmware "$repo"/keys "$repo"/scripts "$tmp/src/"
+install -m755 "$build/cheip-shell" "$tmp/src/prebuilt/cheip-shell-aarch64"
+install -m755 "$build/cheip-gpuflip" "$tmp/src/tools/gpuflip/"
+for name in cheip-shell postmarketos-ui-cheip cheip-device-google-walleye; do
+    (
+        CARCH=aarch64
+        srcdir=$repo/keys
+        recipe=$repo/packaging/$name
+        if [ "$name" = cheip-device-google-walleye ]; then
+            recipe=$repo/devices/google-walleye/pkg
+            srcdir=$recipe
+        fi
+        cd "$tmp/src"
+        . "$recipe/APKBUILD"
+        builddir=$tmp/src
+        pkgdir=$tmp/$name
+        mkdir "$pkgdir"
+        package
+        if [ "$name" != cheip-device-google-walleye ]; then pkgver=$version; fi
+        set -- --info "name:$name" --info "version:$pkgver-r$pkgrel" \
+            --info "arch:$CARCH" --info "description:$pkgdesc" --info "license:$license" \
+            --info "depends:$(echo $depends)"
+        for script in ${install:-}; do
+            set -- "$@" --script "${script#"$name."}:$recipe/$script"
+        done
+        if [ -n "${triggers:-}" ]; then
+            set -- "$@" --trigger "${triggers#*=}" --script "trigger:$recipe/${triggers%=*}"
+        fi
+        apk mkpkg "$@" --files "$pkgdir" --output "$tmp/$name.apk"
+    )
+done
+# The offline transaction names only the three APKs created immediately above;
+# dependencies were already installed from the signed distribution repositories.
+apk --root "$r" --arch aarch64 --no-network --allow-untrusted add "$tmp/"*.apk

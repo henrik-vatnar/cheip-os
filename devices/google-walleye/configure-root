@@ -1,0 +1,40 @@
+#!/bin/sh
+# Offline provisioning. Only the workstation's SSH public key enters the image.
+set -eu
+r=${1:?root}
+key=${2:?SSH public key}
+grep -Eq '^ssh-ed25519 [A-Za-z0-9+/=]+( |$)' "$key"
+test "$(wc -l < "$key")" -eq 1
+install -d -m700 "$r/root" "$r/root/.ssh"
+install -m600 "$key" "$r/root/.ssh/authorized_keys"
+sed -i 's/^root:[^:]*:/root:x:/' "$r/etc/shadow"
+# A new device without saved networks must still start its control socket.
+install -d -m700 "$r/etc/walleye"
+printf 'ctrl_interface=/run/wpa_supplicant\nfreq_list=2412 2437 2462\n' > "$r/etc/walleye/station.conf"
+chmod 600 "$r/etc/walleye/station.conf"
+install -d "$r/var/lib/misc"
+touch "$r/var/lib/misc/openrc-shutdowntime"
+chroot "$r" /bin/sh -eu -c '
+    if ! id cheip >/dev/null 2>&1; then
+        adduser -D -u 1000 -s /bin/sh cheip
+    fi
+    test "$(id -u cheip)" = 1000
+    for g in wheel video audio input tty render dialout; do addgroup cheip "$g"; done
+    if ! id messagebus >/dev/null 2>&1; then
+        grep -q "^messagebus:" /etc/group || addgroup -S messagebus
+        adduser -D -S -H -G messagebus -s /sbin/nologin messagebus
+    fi
+    chown root:messagebus /usr/libexec/dbus-daemon-launch-helper
+    chmod 4750 /usr/libexec/dbus-daemon-launch-helper
+    test -r /usr/share/glib-2.0/schemas/gschemas.compiled
+    test -x /usr/lib/bluetooth/bluetoothd
+    test -x /usr/bin/btmgmt
+    test -x /usr/bin/runuser
+    test -x /usr/bin/unudhcpd
+    test ! -s /etc/dropbear/hostkey
+    runuser -u cheip -- id
+    /usr/bin/walleye-media cam --version
+    /usr/bin/walleye-media v4l2-ctl --version
+    /usr/bin/walleye-media media-ctl --version
+    /usr/bin/dropbear -V
+'

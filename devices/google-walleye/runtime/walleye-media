@@ -1,0 +1,17 @@
+#!/bin/sh
+# Use the tested camera userspace without changing Cheip's graphics libraries.
+set -eu
+base=/usr/lib/walleye/hardware/media
+case "${1:-}" in
+    cam|media-ctl|v4l2-ctl|camera-viewfinder) tool=$1; shift ;;
+    *) echo "usage: walleye-media {cam|media-ctl|v4l2-ctl|camera-viewfinder} [args...]" >&2; exit 2 ;;
+esac
+export LIBCAMERA_SOFTISP_MODE=cpu
+export LIBCAMERA_IPA_MODULE_PATH="$base/ipa"
+if [ -f "$base/ipa-walleye/ipa_softisp.so" ]; then
+    export LIBCAMERA_IPA_MODULE_PATH="$base/ipa-walleye"
+fi
+export LIBCAMERA_IPA_PROXY_PATH="$base/proxy"
+export LIBCAMERA_IPA_CONFIG_PATH="$base/config"
+export LD_LIBRARY_PATH="$base/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$base/bin/$tool" "$@"

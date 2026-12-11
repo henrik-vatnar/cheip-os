@@ -1,0 +1,23 @@
+#!/bin/sh
+# Alpine console builder; /vendor.img and /out are container mounts.
+set -eu
+device=$(cd "$(dirname "$0")" && pwd)
+test ! -e /out/radio.tar.gz
+echo '10fc30bf290b6011fa76bd6e90a191ab22c9c585b059a2d7bab9afa9f0e78306  /vendor.img' | sha256sum -c
+mkdir -p /seed/probe/diag-root /seed/qmi/etc/apk/keys
+cd /seed
+cp -L /usr/share/apk/keys/aarch64/* qmi/etc/apk/keys/
+cp /etc/apk/repositories qmi/etc/apk/
+apk --arch aarch64 --root /seed/qmi --no-scripts --initdb --no-cache add qrtr qmi-utils
+cp /out/radio-static/rmtfs-server /out/radio-static/tftp-server "$device/hardware/radio/rmtfs-setup" probe/
+install -m755 /out/radio-static/diag-control probe/diag-root/server
+touch probe/diag-channels
+for f in modemuw.jsn wlanmdsp.mbn; do
+    debugfs -R "dump /firmware/$f probe/$f" /vendor.img
+    test -s "probe/$f"
+done
+tar czf /radio.tar.gz probe qmi
+ln -s /out/kernel /kernel
+mkdir /console
+cp "$device"/hardware/radio/wifi-* "$device/runtime/wifi-session" "$device/runtime/radio-session" /console/
+sh "$device/hardware/radio/wifi-root"

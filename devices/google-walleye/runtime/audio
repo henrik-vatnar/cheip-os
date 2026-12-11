@@ -1,0 +1,29 @@
+#!/bin/sh
+# The ADSP boots from the initramfs. Load its matching ALSA/SLIMbus modules
+# after switching root, when the TAS2557 firmware is also available.
+set -eu
+exec >/run/audio.log 2>&1
+cd /usr/lib/walleye/audio
+while IFS= read -r file; do
+    name=$(printf '%s' "${file%.ko}" | tr - _)
+    if [ ! -d "/sys/module/$name" ]; then
+        insmod "modules/$file" || test -d "/sys/module/$name"
+    fi
+done < load-order
+
+i=0
+until [ -e /proc/asound/GooglePixel2 ]; do
+    i=$((i+1))
+    if [ "$i" -gt 30 ]; then echo 'Timed out waiting for GooglePixel2'; exit 1; fi
+    sleep 1
+done
+route() { amixer -q -c GooglePixel2 cset "name=$1" "$2"; }
+route 'QUAT_MI2S_RX Audio Mixer MultiMedia1' 1
+route 'Speaker Configuration' 'configuration_Tuning Mode_48 KHz_s1'
+route 'MultiMedia2 Mixer SLIMBUS_0_TX' 1
+route 'AIF1_CAP Mixer SLIM TX7' 1
+route 'CDC_IF TX7 MUX' DEC7
+route 'ADC MUX7' DMIC
+route 'DMIC MUX7' DMIC1
+route 'IIR0 INP0 MUX' DEC7
+echo 'TAS2557 speaker and DMIC1 routes ready'

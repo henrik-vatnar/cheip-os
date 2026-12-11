@@ -1,0 +1,38 @@
+#!/bin/sh
+# Run in the aarch64 musl cross builder. Inputs are pristine source trees.
+set -eu
+device=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$device/../.." && pwd)
+out=$(realpath "${1:?new component build directory}")
+sources=$(realpath "${2:?directory containing libcamera, sns-reg, 81voltd and qsee-supplicant sources}")
+cd "$out"
+apk add --no-cache meson ninja py3-ply py3-yaml py3-jinja2 python3-dev openssl-dev gnutls-dev pkgconf
+apk --arch aarch64 --root /sysroot --no-scripts --no-cache add libyuv-dev \
+    gnutls-dev libevent-dev libunwind-dev yaml-dev libdrm-dev modemmanager-dev libqmi-dev qrtr-dev alsa-lib-dev
+mkdir camera-sdk ims-src sns-src qsee-src
+cp -R "$sources/libcamera/." camera-sdk/
+patch --batch --fuzz=0 -d camera-sdk -p1 < "$device/media/softisp-sensor-gain.patch"
+meson setup camera-build camera-sdk --buildtype=release --cross-file "$device/media/libcamera-cross.ini" \
+    --wrap-mode=nofallback -Dpipelines=simple -Dipas=softisp -Dauto_features=disabled -Dcam=enabled -Dwerror=false
+ninja -C camera-build -j"${JOBS:-8}"
+DESTDIR="$out/camera-install" ninja -C camera-build install
+export PKG_CONFIG_SYSROOT_DIR=/sysroot PKG_CONFIG_LIBDIR=/sysroot/usr/lib/pkgconfig:/sysroot/usr/share/pkgconfig
+cp "$sources/81voltd/"*.c "$sources/81voltd/"*.h ims-src/
+patch --batch --fuzz=0 -d ims-src -p1 < "$device/hardware/radio/81voltd-ims-bearer.patch"
+walleye-cc -std=gnu2x -O2 -D_GNU_SOURCE $(pkg-config --cflags mm-glib qmi-glib qrtr) \
+    ims-src/*.c $(pkg-config --libs mm-glib qmi-glib qrtr) -o 81voltd
+cp -R "$sources/sns-reg/." sns-src/
+patch --batch --fuzz=0 -d sns-src -p1 < "$device/hardware/hardware/sns-reg-stock.patch"
+walleye-cc -O2 -Isns-src sns-src/main.c sns-src/map.c sns-src/qmi/sns_reg.c -lqrtr -o sns-reg
+walleye-c++ -std=c++20 -O2 -Wall -Wextra -Werror -Icamera-sdk/include -Icamera-build/include \
+    "$device/runtime/camera-viewfinder.cpp" -Lcamera-build/src/libcamera -Lcamera-build/src/libcamera/base \
+    -Wl,--allow-shlib-undefined -lcamera -lcamera-base -o camera-viewfinder
+walleye-cc -O2 -Wall -Wextra -Werror "$device/runtime/camera-record.c" \
+    $(pkg-config --cflags --libs gstreamer-app-1.0 gstreamer-allocators-1.0) -o camera-record
+walleye-cc -O2 $(pkg-config --cflags libdrm) "$repo/tools/gpuflip/gpuflip.c" -lgbm -lEGL -lGLESv2 -ldrm -o cheip-gpuflip
+walleye-cc -O2 -DPIC -fPIC -shared -Wall -Wextra "$device/hardware/audio/walleye-mic.c" \
+    -Wl,-z,defs -lasound -o libasound_module_pcm_walleye_mic.so
+cp -R "$sources/qsee-supplicant/Makefile" "$sources/qsee-supplicant/src" "$sources/qsee-supplicant/include" qsee-src/
+make -C qsee-src CC=walleye-cc
+cp qsee-src/qsee-supplicant qsee-src/qsee-app-loader .
+walleye-cc -O2 "$device/hardware/hardware/fpc-touch.c" -o fpc-touch

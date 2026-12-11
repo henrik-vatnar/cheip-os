@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/bin:/usr/sbin:/bin:/sbin HOME=/root
+hostname google-walleye
+# This PMIC clock starts in 1970 without Android's time offset.
+stamp=/var/lib/misc/openrc-shutdowntime
+if [ -f "$stamp" ]; then
+    saved=$(stat -c %Y "$stamp")
+    if [ "$(date +%s)" -lt "$saved" ]; then date -u -s "@$saved"; fi
+fi
+mount -t tmpfs -o mode=0755 tmpfs /run
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+ip link set lo up
+if [ -c /dev/watchdog ]; then watchdog -F -T 10 -t 2 /dev/watchdog & fi
+/usr/libexec/walleye/usb-network 'Walleye Cheip' >/run/usb-network.log 2>&1 &
+udevd --daemon
+udevadm trigger --subsystem-match=input --action=add
+udevadm trigger --subsystem-match=drm --action=add
+udevadm trigger --subsystem-match=dma_heap --action=add
+udevadm trigger --subsystem-match=backlight --action=add
+udevadm trigger --subsystem-match=leds --action=add
+udevadm settle --timeout=10
+dbus-uuidgen --ensure=/etc/machine-id
+mkdir -p /run/dbus
+dbus-daemon --system --fork --nopidfile
+mkdir -p -m 700 /etc/dropbear
+if [ ! -s /etc/dropbear/hostkey ]; then
+    rm -f /etc/dropbear/hostkey.new
+    dropbearkey -t ed25519 -f /etc/dropbear/hostkey.new
+    mv /etc/dropbear/hostkey.new /etc/dropbear/hostkey
+fi

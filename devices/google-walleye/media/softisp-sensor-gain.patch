@@ -1,0 +1,33 @@
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index 359040e..7d3b84a 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -529,6 +529,28 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("hm1246", CameraSensorHelperHm1246)
+ 
++class CameraSensorHelperImx179 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx179()
++	{
++		gain_ = AnalogueGainLinear{ 0, 256, -1, 256 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx179", CameraSensorHelperImx179)
++
++class CameraSensorHelperImx362 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx362()
++	{
++		/* Pixel 2 optical black: 64 DN in packed RAW10. */
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 0, 1024, -1, 1024 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx362", CameraSensorHelperImx362)
++
+ class CameraSensorHelperImx214 : public CameraSensorHelper
+ {
+ public:

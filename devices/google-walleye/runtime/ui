@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+export HOME=/home/cheip USER=cheip LOGNAME=cheip LIBSEAT_BACKEND=seatd
+# On the bootloader clocks, CPUs 0–3 consistently meet the panel deadline.
+if [ ! -d /sys/devices/system/cpu/cpufreq/policy0 ]; then export CHEIP_UI_CPU_MASK=0xf; fi
+until [ -S /run/seatd.sock ] && [ -c /dev/dri/renderD128 ]; do sleep 1; done
+install -d -m700 -o cheip -g cheip "/run/user/$(id -u cheip)"
+exec runuser -u cheip -- \
+    /usr/libexec/cheip/cheip-session >/run/compositor.log 2>&1

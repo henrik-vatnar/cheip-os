@@ -1,0 +1,12 @@
+#!/bin/sh
+# Extract the group layout, not the device-specific sensor calibration.
+set -eu
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+debugfs -R 'dump /bin/sensors.qcom sensors.qcom' /vendor.img >&2
+echo '15f16ea5d2345cfedd543118f6ee97110567ed989243ffdbaeac1d29e26f7d4d  sensors.qcom' | sha256sum -c >&2
+od -An -v --endian=little -tu2 -w6 -j $((0x20b24)) -N $((111 * 6)) sensors.qcom > records
+awk '{ print $3, $2, $1 }' records > groups.conf
+echo 'c16b623d8620c5fb8e22a8cb5125a42a5420905de31af1901909ab87314e4f65  groups.conf' | sha256sum -c >&2
+cat groups.conf

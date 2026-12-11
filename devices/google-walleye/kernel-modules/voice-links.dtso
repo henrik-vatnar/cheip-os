@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+&{/soc@0/remoteproc@17300000/glink-edge/apr} {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	service@9 {
+		compatible = "qcom,q6mvm";
+		reg = <9>;
+		voice_dai: dais {
+			compatible = "qcom,q6voice-dais";
+			#sound-dai-cells = <1>;
+		};
+	};
+	service@a {
+		compatible = "qcom,q6cvs";
+		reg = <10>;
+	};
+	service@b {
+		compatible = "qcom,q6cvp";
+		reg = <11>;
+	};
+};
+
+&{/sound} {
+	// Live OF attachments prepend each child. Re-declare the media
+	// links alongside voice so that their ALSA numbers remain 0 and 1.
+	mm1-dai-link { status = "disabled"; };
+	mm2-dai-link { status = "disabled"; };
+	voice-dai-link {
+		link-name = "VoiceMMode1";
+		cpu { sound-dai = <&voice_dai 1>; };
+	};
+	media2-dai-link {
+		link-name = "MultiMedia2";
+		cpu { sound-dai = <&q6asmdai 1>; };
+	};
+	media1-dai-link {
+		link-name = "MultiMedia1";
+		cpu { sound-dai = <&q6asmdai 0>; };
+	};
+};

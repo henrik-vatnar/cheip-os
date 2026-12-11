@@ -1,0 +1,26 @@
+#!/bin/sh
+# Build in a container with no block devices passed through.
+set -eu
+r=${1:?configured root directory}
+out=${2:?new ext4 image}
+test ! -e "$out"
+test -x "$r/usr/libexec/walleye/start"
+test -x "$r/usr/libexec/cheip/device-actions/camera-still-back"
+test -x "$r/usr/bin/cheip-shell"
+test -s "$r/usr/share/walleye/radio.tar.gz"
+test -s "$r/root/.ssh/authorized_keys"
+test ! -s "$r/etc/dropbear/hostkey"
+test -z "$(find "$r" -type b -print -quit)"
+test "$(stat -c %u "$r/home/cheip")" = 1000
+# Include only target executables; these two files enabled APK scriptlets
+# and the non-root entry-point checks in the cross-assembly container.
+rm -f "$r/usr/bin/qemu-aarch64-static" "$r/usr/lib/ld-musl-x86_64.so.1"
+tmp=$(mktemp "$(dirname "$out")/.system_b.ext4.XXXXXXXX")
+trap 'rm -f "$tmp"' EXIT
+truncate -s $((5242880 * 512)) "$tmp"
+mke2fs -q -F -t ext4 -b 4096 -m 1 -L cheip-walleye -d "$r" "$tmp"
+e2fsck -fn "$tmp"
+dumpe2fs -h "$tmp"
+chown --reference="$(dirname "$out")" "$tmp"
+ln "$tmp" "$out"
+sha256sum "$out"

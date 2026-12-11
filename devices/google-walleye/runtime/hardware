@@ -1,0 +1,51 @@
+#!/bin/sh
+# Start the camera, video, haptic, range and sensor drivers on the rehearsal DT.
+set -eu
+exec >/run/walleye-hardware.log 2>&1
+grep -qw androidboot.slot_suffix=_b /proc/cmdline
+tr '\000' '\n' </proc/device-tree/compatible | grep -Fxq google,walleye
+slpi=
+for proc in /sys/class/remoteproc/remoteproc*; do
+    test -f "$proc/firmware" || continue
+    if test "$(cat "$proc/firmware")" = qcom/walleye/slpi_v2.mdt; then slpi=$proc; break; fi
+done
+# The original boot_b is a supported fallback with the same installed root.
+test -n "$slpi" || exit 0
+test "$(cat "$slpi/state")" = offline
+base=/usr/lib/walleye/hardware
+runtime=/run/walleye-sensors
+grep -Eq '^tmpfs /run tmpfs rw,' /proc/mounts
+umask 077
+mkdir "$runtime"
+mkdir -p "$runtime/etc/sns-reg.d" "$runtime/lib" "$runtime/persist"
+grep -Fxq PARTNAME=persist /sys/class/block/sdd3/uevent
+test "$(blockdev --getro /dev/sdd3)" = 1
+mount -t ext4 -o ro,noload,nosuid,nodev,noexec /dev/sdd3 "$runtime/persist"
+trap 'umount "$runtime/persist"' EXIT
+cp "$runtime/persist/sensors/sns.reg" "$runtime/etc/sns-reg.d/sns.reg"
+umount "$runtime/persist"
+trap - EXIT
+cp "$base/groups.conf" "$runtime/etc/sns-reg.d/"
+python3 "$base/configure-ssc-haptics.py" --runtime-copy
+
+# The stock-layout server uses absolute paths. Its private root lives wholly
+# in RAM and contains only its input files, dynamic loader and dependencies.
+cp -L /lib/ld-musl-aarch64.so.1 "$runtime/lib/"
+ln -s ld-musl-aarch64.so.1 "$runtime/lib/libc.musl-aarch64.so.1"
+cp "$base/libqrtr.so.1" "$runtime/lib/"
+cp "$base/sns-reg" "$runtime/"
+chroot "$runtime" /sns-reg > /run/walleye-registry.log 2>&1 &
+server=$!
+trap 'kill "$server" 2>/dev/null || :' EXIT
+printf '%s\n' "$base/firmware" > /sys/module/firmware_class/parameters/path
+while read -r file; do
+    name=$(printf '%s' "${file%.ko}" | tr - _)
+    test -d "/sys/module/$name" || insmod "$base/modules/$file" || test -d "/sys/module/$name"
+done < "$base/load-order"
+kill -0 "$server"
+echo start > "$slpi/state"
+test "$(cat "$slpi/state")" = running
+udevadm trigger --subsystem-match=media --action=add
+udevadm trigger --subsystem-match=video4linux --action=add
+echo 'Walleye hardware drivers ready'
+trap - EXIT

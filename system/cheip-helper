@@ -33,6 +33,18 @@ oc_dtb() {
 }
 
 case "${1:-}" in
+	device-wifi-scan|device-wifi-connect|device-camera-still-back|device-mobile-data)
+		# Only packaged, root-owned backends, with the same fixed arguments on every device.
+		action=${1#device-}
+		shift
+		case "$action" in
+			mobile-data) [ "$#" -eq 1 ] && { [ "$1" = on ] || [ "$1" = off ]; } || exit 2 ;;
+			*) [ "$#" -eq 0 ] || exit 2 ;;
+		esac
+		cd /
+		env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root \
+			"/usr/libexec/cheip/device-actions/$action" "$@"
+		;;
 	update)
 		# Progress for the shell: apk writes "done/total" lines to fd 3.
 		# No restart here: the shell asks the user to restart the phone

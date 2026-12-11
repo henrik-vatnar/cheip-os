@@ -1,0 +1,129 @@
+--- a/drivers/net/ipa/ipa_cmd.h
++++ b/drivers/net/ipa/ipa_cmd.h
+@@ -21,6 +21,7 @@
+  * @IPA_CMD_IP_V4_ROUTING_INIT:	Initialize IPv4 routing table
+  * @IPA_CMD_IP_V6_ROUTING_INIT:	Initialize IPv6 routing table
+  * @IPA_CMD_HDR_INIT_LOCAL:	Initialize IPA-local header memory
++ * @IPA_CMD_HDR_INIT_SYSTEM: Set the system-memory header table base
+  * @IPA_CMD_REGISTER_WRITE:	Register write performed by IPA
+  * @IPA_CMD_IP_PACKET_INIT:	Set up next packet's destination endpoint
+  * @IPA_CMD_DMA_SHARED_MEM:	DMA command performed by IPA
+@@ -36,6 +37,7 @@
+ 	IPA_CMD_IP_V4_ROUTING_INIT	= 0x7,
+ 	IPA_CMD_IP_V6_ROUTING_INIT	= 0x8,
+ 	IPA_CMD_HDR_INIT_LOCAL		= 0x9,
++	IPA_CMD_HDR_INIT_SYSTEM		= 0xa,
+ 	IPA_CMD_REGISTER_WRITE		= 0xc,
+ 	IPA_CMD_IP_PACKET_INIT		= 0x10,
+ 	IPA_CMD_DMA_SHARED_MEM		= 0x13,
+@@ -98,6 +100,8 @@
+ void ipa_cmd_hdr_init_local_add(struct gsi_trans *trans, u32 offset, u16 size,
+ 				dma_addr_t addr);
+ 
++void ipa_cmd_hdr_init_system_add(struct gsi_trans *trans, dma_addr_t addr);
++
+ /**
+  * ipa_cmd_register_write_add() - Add a register write command to a transaction
+  * @trans:	GSI transaction
+--- a/drivers/net/ipa/ipa_cmd.c
++++ b/drivers/net/ipa/ipa_cmd.c
+@@ -138,6 +138,7 @@
+ union ipa_cmd_payload {
+ 	struct ipa_cmd_hw_ip_fltrt_init table_init;
+ 	struct ipa_cmd_hw_hdr_init_local hdr_init_local;
++	__le64 hdr_init_system;
+ 	struct ipa_cmd_register_write register_write;
+ 	struct ipa_cmd_ip_packet_init ip_packet_init;
+ 	struct ipa_cmd_hw_dma_mem_mem dma_shared_mem;
+@@ -427,6 +428,19 @@
+ 			  opcode);
+ }
+ 
++/* IPA v3.1 HDR_INIT_SYSTEM takes one 64-bit DMA address. */
++void ipa_cmd_hdr_init_system_add(struct gsi_trans *trans, dma_addr_t addr)
++{
++	struct ipa *ipa = container_of(trans->gsi, struct ipa, gsi);
++	union ipa_cmd_payload *payload;
++	dma_addr_t payload_addr;
++
++	payload = ipa_cmd_payload_alloc(ipa, &payload_addr);
++	payload->hdr_init_system = cpu_to_le64(addr);
++	gsi_trans_cmd_add(trans, payload, sizeof(payload->hdr_init_system),
++			  payload_addr, IPA_CMD_HDR_INIT_SYSTEM);
++}
++
+ void ipa_cmd_register_write_add(struct gsi_trans *trans, u32 offset, u32 value,
+ 				u32 mask, bool clear_full)
+ {
+--- a/drivers/net/ipa/ipa.h
++++ b/drivers/net/ipa/ipa.h
+@@ -51,6 +51,7 @@
+  * @imem_size:		Size of IMEM region
+  * @smem_iova:		I/O virtual address of IPA region in SMEM
+  * @smem_size:		Size of SMEM region
++ * @system_hdr_addr:	DMA address of the v3.1 AP header table
+  * @zero_addr:		DMA address of preallocated zero-filled memory
+  * @zero_virt:		Virtual address of preallocated zero-filled memory
+  * @zero_size:		Size (bytes) of preallocated zero-filled memory
+@@ -106,6 +107,7 @@
+ 	unsigned long smem_iova;
+ 	size_t smem_size;
+ 
++	dma_addr_t system_hdr_addr;
+ 	dma_addr_t zero_addr;
+ 	void *zero_virt;
+ 	size_t zero_size;
+--- a/drivers/net/ipa/ipa_mem.c
++++ b/drivers/net/ipa/ipa_mem.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <linux/dma-mapping.h>
++#include <linux/if_rmnet.h>
+ #include <linux/io.h>
+ #include <linux/iommu.h>
+ #include <linux/of_address.h>
+@@ -88,7 +89,7 @@
+ 	/* Get a transaction to define the header memory region and to zero
+ 	 * the processing context and modem memory regions.
+ 	 */
+-	trans = ipa_cmd_trans_alloc(ipa, 4);
++	trans = ipa_cmd_trans_alloc(ipa, ipa->version == IPA_VERSION_3_1 ? 5 : 4);
+ 	if (!trans) {
+ 		dev_err(ipa->dev, "no transaction for memory setup\n");
+ 		return -EBUSY;
+@@ -106,6 +107,8 @@
+ 		size += mem->size;
+ 
+ 	ipa_cmd_hdr_init_local_add(trans, offset, size, addr);
++	if (ipa->version == IPA_VERSION_3_1)
++		ipa_cmd_hdr_init_system_add(trans, ipa->system_hdr_addr);
+ 
+ 	ipa_mem_zero_region_add(trans, IPA_MEM_MODEM_PROC_CTX);
+ 	ipa_mem_zero_region_add(trans, IPA_MEM_AP_PROC_CTX);
+@@ -353,6 +356,25 @@
+ 	if (!ipa_mem_size_valid(ipa))
+ 		return -EINVAL;
+ 
++	if (ipa->version == IPA_VERSION_3_1) {
++		struct rmnet_map_header *header;
++		u8 *table;
++		u8 mux;
++
++		/* Wahoo's AP table starts with LAN and generic QMAP headers,
++		 * then one QMAP header per mux, in eight-byte slots. The
++		 * modem-local header and processing tables remain separate.
++		 */
++		table = dmam_alloc_coherent(dev, SZ_4K, &ipa->system_hdr_addr,
++					   GFP_KERNEL);
++		if (!table)
++			return -ENOMEM;
++		for (mux = 1; mux <= 8; mux++) {
++			header = (void *)(table + 8 * (mux + 1));
++			header->mux_id = mux;
++		}
++	}
++
+ 	/* Prealloc DMA memory for zeroing regions */
+ 	virt = dma_alloc_coherent(dev, IPA_MEM_MAX, &addr, GFP_KERNEL);
+ 	if (!virt)

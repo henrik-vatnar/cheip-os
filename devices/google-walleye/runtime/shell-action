@@ -1,0 +1,4 @@
+#!/bin/sh
+# Installed under the names of the four device operations supported by the UI.
+set -eu
+exec /usr/bin/doas -n /usr/libexec/cheip/cheip-helper "device-${0##*/}" "$@"

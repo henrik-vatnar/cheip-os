@@ -1,0 +1,102 @@
+# Sourced by modem-probe after checking the character device and memory range.
+# The server's root contains no UFS devices. Only its RAM files are writable.
+root=/probe/rmtfs-root
+attrs=$root/sys/class/rmtfs/qcom_rmtfs_mem1
+"$b" mkdir -p "$root/dev" "$root/boot" "$attrs"
+"$b" cp /probe/rmtfs-server "$root/server"
+"$b" chmod 0555 "$root/server"
+for attr in phys_addr size; do "$b" cat "$rmem/$attr" > "$attrs/$attr"; done
+devnum=$("$b" cat "$rmem/dev")
+"$b" mknod "$root/dev/qcom_rmtfs_mem1" c "${devnum%:*}" "${devnum#*:}"
+"$b" chown 1001:1001 "$root/dev/qcom_rmtfs_mem1"
+"$b" chmod 0600 "$root/dev/qcom_rmtfs_mem1"
+
+for name in modemst1 modemst2 fsc fsg; do
+    case $name in
+        modemst1) file=modem_fs1; sectors=4096 ;;
+        modemst2) file=modem_fs2; sectors=4096 ;;
+        fsc) file=modem_fsc; sectors=2048 ;;
+        fsg) file=modem_fsg; sectors=3072 ;;
+    esac
+    part=
+    for event in /probe/sys/block/sd?/*/uevent; do
+        if "$b" grep -Fxq "PARTNAME=$name" "$event"; then
+            [ -z "$part" ] || exit 1
+            part=${event%/uevent}
+        fi
+    done
+    [ -n "$part" ]
+    dev=/probe/dev/${part##*/}
+    [ -b "$dev" ] && [ "$("$b" cat "$part/ro")" = 1 ] || exit 1
+    [ "$("$b" blockdev --getro "$dev")" = 1 ]
+    [ "$("$b" cat "$part/size")" = "$sectors" ]
+    "$b" cat "$dev" > "$root/boot/$file"
+    [ "$("$b" stat -c %s "$root/boot/$file")" = "$((sectors * 512))" ]
+    "$b" chown 1001:1001 "$root/boot/$file"
+    "$b" chmod 0600 "$root/boot/$file"
+    echo "RMTFS copied $name ($sectors sectors) from read-only UFS to RAM"
+done
+
+("$b" chroot "$root" /server -v -o /boot) </probe/dev/null > /probe/rmtfs.log 2>&1 4>&- &
+server=$!
+stop_server() {
+    if [ -n "${diag:-}" ]; then kill -TERM "$diag" 2>/dev/null || :; fi
+    kill -TERM "$server" 2>/dev/null || :
+    if [ -n "${tftp:-}" ]; then kill -TERM "$tftp" 2>/dev/null || :; fi
+    "$b" sleep 1
+    kill -KILL "$server" 2>/dev/null || :
+    wait "$server" || :
+    if [ -n "${diag:-}" ]; then
+        kill -KILL "$diag" 2>/dev/null || :
+        wait "$diag" || :
+        "$b" awk 'NR <= 12 || /datagrams=|registrations=/' /probe/diag.log
+    fi
+    if [ -n "${tftp:-}" ]; then
+        kill -KILL "$tftp" 2>/dev/null || :
+        wait "$tftp" || :
+        "$b" umount "$troot/readwrite"
+    fi
+}
+trap stop_server EXIT
+for tick in 1 2 3 4 5; do
+    if "$b" grep -Fq '[RMTFS] service 14 published' /probe/rmtfs.log; then break; fi
+    kill -0 "$server" 2>/dev/null || break
+    "$b" sleep 1
+done
+if ! "$b" grep -Fq '[RMTFS] service 14 published' /probe/rmtfs.log; then
+    "$b" head -n 12 /probe/rmtfs.log
+    echo 'RMTFS failed to publish; skipping modem start'
+    exit 0
+fi
+echo 'RMTFS service published with four disposable images'
+if [ -x /probe/diag-root/server ]; then
+    diag_option=
+    if [ -f /probe/diag-channels ]; then diag_option=--channels; fi
+    "$b" chroot /probe/diag-root /server $diag_option </probe/dev/null > /probe/diag.log 2>&1 4>&- &
+    diag=$!
+    for tick in 1 2 3 4 5; do
+        if "$b" grep -Fq 'DIAG modem control service 4097:0 published' /probe/diag.log; then break; fi
+        kill -0 "$diag" 2>/dev/null || break
+        "$b" sleep 1
+    done
+    if ! "$b" grep -Fq 'DIAG modem control service 4097:0 published' /probe/diag.log; then
+        echo 'DIAG control service unavailable; skipping modem start'
+        exit 0
+    fi
+fi
+if [ -f /probe/tftp-server ]; then
+    "$b" mount -t tmpfs -o size=8m,uid=1002,gid=1002,mode=0700,nodev,nosuid,noexec tmpfs "$troot/readwrite"
+    ("$b" chroot "$troot" /server -d) </probe/dev/null > /probe/tftp.log 2>&1 4>&- &
+    tftp=$!
+    for tick in 1 2 3 4 5; do
+        if "$b" grep -Fq 'TFTP service 4096 published' /probe/tftp.log; then break; fi
+        kill -0 "$tftp" 2>/dev/null || break
+        "$b" sleep 1
+    done
+    if ! "$b" grep -Fq 'TFTP service 4096 published' /probe/tftp.log; then
+        "$b" head -n 12 /probe/tftp.log
+        echo 'TFTP failed to publish; skipping modem start'
+        exit 0
+    fi
+    echo 'TFTP service published with firmware copies and empty RAM scratch space'
+fi

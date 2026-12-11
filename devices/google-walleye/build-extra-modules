@@ -1,0 +1,51 @@
+#!/bin/sh
+# Run with the device-patched kernel mounted at /kernel and its build at /out.
+# /module-linux is a second copy of the same kernel with kernel-modules/*.patch.
+set -eu
+: "${TYPEC_SOURCE:?set to a checkout of samcday/qcom-pmic-typec-smb2}"
+device=$(cd "$(dirname "$0")" && pwd)
+src=$device/kernel-modules
+out=${1:?supply a new output directory}
+mkdir "$out"
+cd "$out"
+out=$PWD
+build() {
+    module=$1
+    shift
+    make -s -C /kernel O=/out M="$out/$module" -j8 "$@" modules
+}
+test "$(cat /out/include/config/kernel.release)" = 7.4.0-rc5-pixel2-system24
+test -s /out/Module.symvers
+test "$(git -c safe.directory="$TYPEC_SOURCE" -C "$TYPEC_SOURCE" rev-parse HEAD)" = 4164801fa70216a8687cdfdc57026df740926a14
+mkdir smb2
+git -c safe.directory="$TYPEC_SOURCE" -C "$TYPEC_SOURCE" archive HEAD | tar -x -C smb2
+build smb2
+cp -R "$src/q6voice" "$src/walleye-vl53l0" .
+build q6voice
+build walleye-vl53l0 CONFIG_WALLEYE_VL53L0=m
+mkdir board radio ngd regulator mipi
+cp "$src/walleye-voice-board.c" board/board.c
+dtc -q -@ -I dts -O dtb "$src/voice-links.dtso" -o board/links.dtbo
+printf '%s\n' 'obj-m := walleye-voice-board.o' 'walleye-voice-board-y := board.o links.dtbo.o' > board/Makefile
+build board
+cp "$src/walleye-radio-smem.c" radio/
+echo 'obj-m := walleye-radio-smem.o' > radio/Makefile
+build radio
+cp /module-linux/drivers/slimbus/qcom-ngd-ctrl.c /module-linux/drivers/slimbus/slimbus.h ngd/
+printf '%s\n' 'obj-m := slim-qcom-ngd-ctrl.o' 'slim-qcom-ngd-ctrl-y := qcom-ngd-ctrl.o' > ngd/Makefile
+build ngd
+cp -R /module-linux/drivers/net/ipa .
+build ipa
+cp /module-linux/drivers/regulator/bcm15602-easel.c regulator/
+printf '%s\n' 'obj-m := bcm15602-easel.o' > regulator/Makefile
+cp -R /module-linux/drivers/misc/easel .
+# The later regulator header and Easel UAPI must take precedence over
+# the pinned kernel headers, without rebuilding the pinned Image.
+mkdir -p include/linux/regulator include/uapi/linux
+cp /module-linux/include/linux/regulator/bcm15602-easel.h include/linux/regulator/
+cp /module-linux/include/uapi/linux/google-easel-comm.h include/uapi/linux/
+build regulator KCPPFLAGS="-I$out/include -include $out/include/linux/regulator/bcm15602-easel.h"
+cp /module-linux/drivers/misc/easel-mipi.c mipi/
+echo 'obj-m := easel-mipi.o' > mipi/Makefile
+build mipi KCPPFLAGS="-I$out/include -include $out/include/linux/regulator/bcm15602-easel.h" KBUILD_EXTRA_SYMBOLS="$out/regulator/Module.symvers"
+build easel CONFIG_EASEL_FIRMWARE=m KCPPFLAGS="-DCONFIG_GOOGLE_EASEL_AP=1 -I$out/include -include $out/include/linux/regulator/bcm15602-easel.h" KBUILD_EXTRA_SYMBOLS="$out/regulator/Module.symvers $out/mipi/Module.symvers"

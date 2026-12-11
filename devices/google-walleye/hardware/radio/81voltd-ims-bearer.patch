@@ -1,0 +1,69 @@
+--- a/qvd-server.c
++++ b/qvd-server.c
+@@ -191,7 +191,7 @@
+ 
+ static void encode_error(QVDMessage *msg, guint16 code)
+ {
+-	struct imsd_no_op_resp resp;
++	struct imsd_no_op_resp resp = {0};
+ 	GError *err = NULL;
+ 
+ 	resp.res.err_status = 1;
+@@ -207,7 +207,7 @@
+ 
+ static void process_no_op(unsigned int msg_id, QVDMessage *msg)
+ {
+-	struct imsd_no_op_req req;
++	struct imsd_no_op_req req = {0};
+ 	struct imsd_no_op_resp resp = {
+ 		.res = { .err_status = 0, .err_code = 0, },
+ 	};
+@@ -252,7 +252,7 @@
+ 	GError *err = NULL;
+ 	struct qvd_connect_data *connect_data = data;
+ 	QVDServer *server = connect_data->server;
+-	struct imsd_start_connection_ind ind;
++	struct imsd_start_connection_ind ind = {0};
+ 	guint8 local_id;
+ 	gboolean success;
+ 
+@@ -295,8 +295,8 @@
+ 	MMBearerIpFamily ip_family;
+ 	QVDConnection *conn;
+ 	GError *err = NULL;
+-	struct imsd_start_connection_req req;
+-	struct imsd_start_connection_resp resp;
++	struct imsd_start_connection_req req = {0};
++	struct imsd_start_connection_resp resp = {0};
+ 	struct qvd_connect_data *connect_data;
+ 	gint *client;
+ 	guint node, port;
+@@ -380,8 +380,8 @@
+ {
+ 	QVDConnection *conn;
+ 	GError *err = NULL;
+-	struct imsd_stop_connection_req req;
+-	struct imsd_stop_connection_resp resp;
++	struct imsd_stop_connection_req req = {0};
++	struct imsd_stop_connection_resp resp = {0};
+ 	gint *client;
+ 	guint node, port;
+ 
+@@ -508,7 +508,7 @@
+ 				     gpointer data)
+ {
+ 	QVDServer *server = QVD_SERVER(data);
+-	struct imsd_start_connection_ind ind;
++	struct imsd_start_connection_ind ind = {0};
+ 	guint32 conn_id, sub_id;
+ 	guint8 local_id;
+ 	QVDConnection *conn_tmp = NULL;
+@@ -552,7 +552,7 @@
+ 				       gpointer data)
+ {
+ 	QVDServer *server = QVD_SERVER(data);
+-	struct imsd_start_connection_ind ind;
++	struct imsd_start_connection_ind ind = {0};
+ 	guint32 conn_id, sub_id;
+ 	guint8 local_id;
+ 

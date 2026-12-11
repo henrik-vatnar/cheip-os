@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+touch /var/lib/misc/openrc-shutdowntime
+sync
+if ! mount -o remount,ro /; then
+    # BusyBox init runs shutdown hooks before stopping clients. A mapped
+    # writable file can still hold the root open. Ask the kernel to finish
+    # the remount, and wait for ext4 before letting init reset the phone.
+    echo u > /proc/sysrq-trigger
+    i=0
+    until grep -Eq '^/dev/sda43 / ext4 ro[, ]' /proc/mounts; do
+        i=$((i+1)); test "$i" -lt 15; sleep 1
+    done
+fi

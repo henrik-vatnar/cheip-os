@@ -1,0 +1,39 @@
+#!/bin/sh
+set -eu
+cd "$1"
+sensor=/base/soc@0/camera-control@ca0c000/i2c-bus@0/camera@1a
+subdev=
+for d in /sys/class/video4linux/v4l-subdev*; do
+    case "$(cat "$d/name")" in imx362*) subdev=/dev/${d##*/};; esac
+done
+test -c "$subdev"
+controls() {
+    walleye-media v4l2-ctl -d "$subdev" \
+        --get-ctrl=exposure,analogue_gain,horizontal_blanking,pixel_rate
+}
+walleye-media cam -c "$sensor" \
+    -s role=raw,width=4032,height=3032,pixelformat=SRGGB10_CSI2P \
+    --strict-formats --metadata -C20 '-Fframe-#.raw' >cam.log 2>&1 &
+camera=$!
+trap 'kill -INT "$camera" 2>/dev/null || :; wait "$camera" || :' EXIT
+for n in $(seq 1 200); do
+    test ! -f frame-cam0-stream0-000000.raw || break
+    kill -0 "$camera"
+    sleep .025
+done
+test -f frame-cam0-stream0-000000.raw
+controls >active-controls
+wait "$camera"
+trap - EXIT
+controls >final-controls
+cmp active-controls final-controls
+awk -F': ' '
+    /exposure:/ {e=$2+0}
+    /analogue_gain:/ {g=$2+0; gain=1}
+    /horizontal_blanking:/ {l=4032+$2}
+    /pixel_rate:/ {r=$2+0}
+    END {if (!e || !gain || !l || !r) exit 1; printf "%u %u %u %u\n",e,g,l,r}
+' active-controls >frames
+awk '/cam0-stream0 seq:/ {seq=$6+0}
+     /SensorTimestamp =/ {if (seq != count++) exit 1; print seq, $3}
+     END {if (count != 20) exit 1}' cam.log >>frames

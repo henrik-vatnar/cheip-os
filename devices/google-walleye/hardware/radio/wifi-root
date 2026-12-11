@@ -1,0 +1,60 @@
+#!/bin/sh
+set -eu
+set -o pipefail
+echo '10fc30bf290b6011fa76bd6e90a191ab22c9c585b059a2d7bab9afa9f0e78306  /vendor.img' | sha256sum -c
+apk add --no-cache linux-firmware-ath10k wireless-regdb python3 zstd
+mkdir /stage
+cd /stage
+tar xzf /radio.tar.gz
+cp /kernel/drivers/soc/qcom/rmtfs_mem.ko probe/rmtfs_mem.ko
+cp /kernel/drivers/net/ipa/ipa.ko probe/ipa.ko
+test -x qmi/usr/bin/qrtr-lookup
+apk --root "$PWD/qmi" --arch aarch64 --no-scripts --no-cache add iw wpa_supplicant
+test -x qmi/usr/sbin/iw
+qemu-aarch64 -L "$PWD/qmi" qmi/sbin/wpa_supplicant -v
+fw=probe/wifi/firmware
+mkdir -p probe/ipa
+(
+    cd probe/ipa
+    for file in ipa_fws.mdt ipa_fws.b00 ipa_fws.b01 ipa_fws.b02 ipa_fws.b03 ipa_fws.b04; do
+        debugfs -R "dump /firmware/$file $file" /vendor.img
+        sha256sum "$file"
+    done > manifest
+    echo 'b6231f5abf8ae89b48643e32d9c0d0a27ba44a41cd1817b368b0449512723caa  manifest' | sha256sum -c
+)
+ath=$fw/ath10k/WCN3990/hw1.0
+mkdir -p "$ath"
+while IFS= read -r mod; do
+    cp "/kernel/$mod" probe/wifi/
+done < /console/wifi-modules
+cp /console/wifi-modules probe/wifi/modules
+for f in regulatory.db regulatory.db.p7s; do
+    cp -L "/lib/firmware/$f" "$fw/$f"
+done
+zstd -dc /lib/firmware/ath10k/WCN3990/hw1.0/firmware-5.bin.zst > "$ath/firmware-5.bin"
+echo "fef6539e0127579536bc977be57a90d018b83f2931fedc3a8870fbe38d6c4127  $ath/firmware-5.bin" | sha256sum -c
+# Same board encoder revision as the walleye Ubuntu port; encode only this
+# handset model's vendor calibration files, never ship them in the source.
+mkdir /tmp/bdf
+(
+    cd /tmp/bdf
+    wget -qO encoder https://raw.githubusercontent.com/qca/qca-swiss-army-knife/6df4dae3e2f5e4c2903f3cafd40996fc1b3639ce/tools/scripts/ath10k/ath10k-bdencoder
+    echo 'c4ae62fe60a94299f42186983ce17cb4ea6a067e743f79ca21f488ad5990567d  encoder' | sha256sum -c
+    for f in bdwlan.bin bdwlan.b09 bdwlan.b80; do
+        debugfs -R "dump /firmware/$f $f" /vendor.img
+        test -s "$f"
+    done
+    cat > board.json <<'EOF'
+[
+  {"data":"bdwlan.bin","names":["bus=snoc,qmi-board-id=ff"]},
+  {"data":"bdwlan.b09","names":["bus=snoc,qmi-board-id=9"]},
+  {"data":"bdwlan.b80","names":["bus=snoc,qmi-board-id=80"]}
+]
+EOF
+    python3 encoder -c board.json -o "/stage/$ath/board-2.bin"
+)
+install -m755 /console/wifi-session probe/wifi-session
+install -m755 /console/wifi-hotspot-session probe/wifi-hotspot-session
+install -m755 /console/wifi-lease probe/wifi-lease
+cp /console/radio-session probe/session
+tar czf /out/radio.tar.gz probe qmi

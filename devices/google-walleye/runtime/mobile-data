@@ -1,0 +1,179 @@
+#!/usr/bin/python3
+"""Manage the Chilimobil internet bearer without changing modem power or IMS."""
+import fcntl
+import ipaddress
+from pathlib import Path
+import re
+import select
+import socket
+import subprocess
+import sys
+
+
+STATE = Path("/run/walleye-mobile")
+RESOLVER = Path("/etc/resolv.conf")
+WIFI = STATE / "wifi-dns"
+CELL = STATE / "cell-dns"
+WANTED = STATE / "enabled"
+BEARER = STATE / "bearer"
+
+
+def run(*args):
+    return subprocess.check_output(args, text=True, timeout=45).strip()
+
+
+def fields(*args):
+    return {k.strip(): v.strip() for k, sep, v in
+            (line.partition(":") for line in run("mmcli", *args, "-K").splitlines()) if sep}
+
+
+def write_dns(path, servers):
+    text = "".join(f"nameserver {ipaddress.ip_address(s)}\n" for s in servers)
+    path.write_text(text)
+
+
+def resolver(wifi=None, cell=None):
+    with (STATE / "dns.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if wifi is not None:
+            write_dns(WIFI, wifi)
+        if cell is not None:
+            write_dns(CELL, cell)
+        # First invocation after upgrading an already associated station.
+        if not WIFI.exists() and Path("/run/wlan-lease").exists() and RESOLVER.exists():
+            WIFI.write_text(RESOLVER.read_text())
+        text = WIFI.read_text() if WIFI.exists() else ""
+        if not text and CELL.exists():
+            text = CELL.read_text()
+        if not RESOLVER.exists() or RESOLVER.read_text() != text:
+            RESOLVER.write_text(text)
+
+
+def owned_bearer():
+    if not BEARER.exists():
+        return None, {}
+    path = BEARER.read_text()
+    modem = fields("-m", "any")
+    if path not in [v for k, v in modem.items() if k.startswith("modem.generic.bearers.value[")]:
+        return None, {}
+    cfg = fields("-b", path)
+    if cfg.get("bearer.properties.apn") != "netcom" or cfg.get("bearer.properties.ip-type") != "ipv4":
+        return None, {}
+    return path, cfg
+
+
+def disconnect():
+    resolver(cell=[])
+    if not BEARER.exists():
+        return
+    path, cfg = owned_bearer()
+    if path:
+        if cfg.get("bearer.status.connected") == "yes":
+            run("mmcli", "-b", path, "--disconnect")
+        run("mmcli", "-m", "any", "--delete-bearer=" + path)
+    BEARER.unlink(missing_ok=True)
+
+
+def connect():
+    modem = fields("-m", "any")
+    if (modem.get("modem.3gpp.operator-code") != "24202"
+            or modem.get("modem.3gpp.registration-state") != "home"):
+        raise RuntimeError("Waiting for registration on the configured home network")
+    path, cfg = owned_bearer()
+    if not path:
+        result = run("mmcli", "-m", "any", "--create-bearer=apn=netcom,ip-type=ipv4,allow-roaming=no")
+        path = re.search(r"/org/freedesktop/ModemManager1/Bearer/\d+\b", result)
+        if not path:
+            raise RuntimeError("ModemManager did not return the new bearer")
+        path = path.group()
+        BEARER.write_text(path)
+    if cfg.get("bearer.status.connected") != "yes":
+        run("mmcli", "-b", path, "--timeout=35", "--connect")
+        cfg = fields("-b", path)
+    dev = cfg["bearer.status.interface"]
+    if not re.fullmatch(r"qmapmux\d+\.\d+", dev) or cfg["bearer.ipv4-config.method"] != "static":
+        raise RuntimeError("Unsupported mobile link configuration")
+    addr = ipaddress.IPv4Interface(cfg["bearer.ipv4-config.address"] + "/" + cfg["bearer.ipv4-config.prefix"])
+    gateway = str(ipaddress.IPv4Address(cfg["bearer.ipv4-config.gateway"]))
+    dns = [v for k, v in cfg.items() if k.startswith("bearer.ipv4-config.dns.value[")]
+    if not dns:
+        raise RuntimeError("Carrier supplied no IPv4 DNS server")
+    mtu = cfg.get("bearer.ipv4-config.mtu", "")
+    # rmnet reserves its QMAP overhead below the parent's MTU. A carrier
+    # MTU of 1500 can be higher than the maximum on the child interface.
+    link_mtu = int(Path("/sys/class/net", dev, "mtu").read_text())
+    if mtu.isdecimal() and 0 < int(mtu) < link_mtu:
+        run("ip", "link", "set", dev, "mtu", mtu)
+    run("ip", "link", "set", dev, "up")
+    run("ip", "-4", "addr", "replace", str(addr), "dev", dev)
+    run("ip", "-4", "route", "replace", "default", "via", gateway, "dev", dev, "metric", "700")
+    resolver(cell=dns)
+    return dev
+
+
+def worker():
+    with (STATE / "worker.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        # Wake on link changes or a switch-off, without a periodic timer on a
+        # connected phone. A retry timer is needed only while waiting for LTE.
+        with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE) as links, \
+                socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as control:
+            links.bind((0, 1))  # RTMGRP_LINK
+            endpoint = STATE / "control"
+            endpoint.unlink(missing_ok=True)
+            control.bind(str(endpoint))
+            dev = last_error = None
+            while WANTED.exists():
+                if not dev or not Path("/sys/class/net", dev).exists():
+                    try:
+                        resolver(cell=[])
+                        dev = connect()
+                        last_error = None
+                    except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                        if str(exc) != last_error:
+                            last_error = str(exc)
+                            print(last_error, file=sys.stderr, flush=True)
+                        dev = None
+                if WANTED.exists():
+                    ready, _, _ = select.select([links, control], [], [], None if dev else 8)
+                    for sock in ready:
+                        sock.recv(65536)
+            endpoint.unlink(missing_ok=True)
+
+
+def main():
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    action, *args = sys.argv[1:]
+    if action == "wifi-dns":
+        resolver(wifi=args)
+        return
+    if action == "worker":
+        worker()
+        return
+    if action not in ("on", "off") or args:
+        raise SystemExit("usage: mobile-data on|off")
+    with (STATE / "toggle.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if action == "off":
+            WANTED.unlink(missing_ok=True)
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as wake:
+                try:
+                    wake.sendto(b"off", str(STATE / "control"))
+                except (FileNotFoundError, ConnectionRefusedError):
+                    pass
+            # Wait out any connect already in flight before releasing its bearer.
+            with (STATE / "worker.lock").open("a") as active:
+                fcntl.flock(active, fcntl.LOCK_EX)
+                disconnect()
+        else:
+            WANTED.touch()
+            with (STATE / "log").open("a") as log:
+                subprocess.Popen([sys.executable, __file__, "worker"], stdin=subprocess.DEVNULL,
+                                 stdout=log, stderr=log, start_new_session=True)
+
+
+if __name__ == "__main__":
+    main()

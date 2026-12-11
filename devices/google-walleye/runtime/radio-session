@@ -1,0 +1,98 @@
+#!/bin/sh
+# Runs once on the guarded native RAM boot. Neither service sees block devices.
+set -eu
+mode=${1:-}
+test "$(uname -r)" = 7.4.0-rc5-pixel2-system24
+if [ "$mode" = --installed ]; then
+    grep -Eq '^/dev/sda43 / ext4 rw[, ]' /proc/mounts
+    grep -Fxq PARTNAME=system_b /sys/block/sda/sda43/uevent
+    for disk in /sys/block/sd[b-f]; do test "$(cat "$disk/ro")" = 1; done
+    for p in /sys/block/sda/*/partition; do
+        [ "${p%/partition}" = /sys/block/sda/sda43 ] || test "$(cat "${p%/partition}/ro")" = 1
+    done
+else
+    test "$(awk '$2 == "/" {print $3}' /proc/mounts)" = rootfs
+    for disk in /sys/block/sd?; do test "$(cat "$disk/ro")" = 1; done
+fi
+ln -s /dev /probe/dev
+ln -s /sys /probe/sys
+b=/bin/busybox
+ln -s "$b" /probe/busybox
+mkdir /probe/check /probe/modem-fw
+set -- $(grep -lx PARTNAME=modem_a /sys/block/sd?/*/uevent)
+test "$#" -eq 1
+part=${1%/uevent}
+dev=/dev/${part##*/}
+test "$(blockdev --getro "$dev")" = 1
+mount -t vfat -o ro,nodev,nosuid,noexec "$dev" /probe/check
+trap 'umount /probe/check' EXIT
+image=/probe/check/image
+troot=/probe/tftp-root
+mkdir -p "$troot"/readonly/firmware "$troot"/readonly/vendor/firmware "$troot"/readwrite
+test "$(du -sk "$image" | cut -f1)" -le 81920
+cp -R "$image" "$troot/readonly/firmware/"
+for f in "$image"/mba.* "$image"/modem.mdt "$image"/modem.b[0-9][0-9]; do
+    cp "$f" /probe/modem-fw/
+    (cd /probe/modem-fw && sha256sum "${f##*/}") >> /probe/modem-hashes
+done
+umount /probe/check
+trap - EXIT
+echo 'd535c8ea16eb83a202017e9d646c3ecd7be8918ffba1ab76f368030596d1976f  /probe/modem-hashes' | sha256sum -c
+mkdir -p /lib/firmware
+mv /probe/modem-fw/* /lib/firmware/
+mv /probe/modemuw.jsn /probe/wlanmdsp.mbn "$troot/readonly/vendor/firmware/"
+# LineageOS does not export /readonly/mbn to MPSS. Exporting the catalog
+# makes the modem replace the software profile already provisioned in EFS.
+if [ "$mode" != --installed ]; then
+    mkdir -p "$troot/readonly/mbn/mcfg"
+    tar xf /probe/mcfg.tar -C "$troot/readonly/mbn/mcfg"
+fi
+chmod -R a+rX,go-w "$troot/readonly"
+cp /probe/tftp-server "$troot/server"
+rmem=/sys/class/rmtfs/qcom_rmtfs_mem1
+insmod /probe/rmtfs_mem.ko
+test "$(cat "$rmem/client_id")" = 1
+addr=$(cat "$rmem/phys_addr"); size=$(cat "$rmem/size")
+test "$((addr))" -eq "$((0x88f00000))" && test "$((size))" -eq "$((0x200000))" || exit 1
+# This reference script copies the four size-checked EFS partitions into
+# RAM, starts low-privilege RMTFS, DIAG and bounded TFTP, and waits for
+# their QRTR registrations. It sets an EXIT trap for the service processes.
+. /probe/rmtfs-setup
+set -- $(grep -lx '4080000.remoteproc' /sys/class/remoteproc/*/name)
+test "$#" -eq 1
+mss=${1%/name}
+test "$(cat "$mss/firmware")" = mba.mbn
+test "$(cat "$mss/state")" = offline
+mkdir -p /qmi/dev
+for node in null urandom; do
+    touch "/qmi/dev/$node"
+    mount --bind "/dev/$node" "/qmi/dev/$node"
+done
+# MPSS reads the bootloader's HTC board record at its first start. Older
+# installed images without the module can still bring up Wi-Fi.
+board_data=/usr/lib/walleye/hardware/modules/walleye-radio-smem.ko
+if [ "$mode" = --installed ] && [ -f "$board_data" ] && [ ! -d /sys/module/walleye_radio_smem ]; then
+    insmod "$board_data" || echo 'Radio board-data load failed; continuing with base radio setup' >&2
+fi
+echo start > "$mss/state"
+trap 'if [ "$(cat "$mss/state")" = running ]; then echo stop > "$mss/state"; fi; stop_server' EXIT
+i=0
+until timeout 12 chroot /qmi /usr/bin/qmicli -d qrtr://0 --dms-get-revision; do
+    i=$((i+1)); test "$i" -lt 4 || exit 1
+    sleep 2
+done
+sleep 25
+test "$(cat "$mss/state")" = running
+timeout 12 chroot /qmi /usr/bin/qmicli -d qrtr://0 --dms-get-revision
+echo 'Native QMI revision reply confirmed after the watchdog window'
+echo 'QRTR services after modem startup:'
+timeout 10 chroot /qmi /usr/bin/qrtr-lookup
+if [ "$mode" = --installed ]; then
+    # Older radio bundles lack IPA; keep their working Wi-Fi startup.
+    if [ -s /probe/ipa/manifest ] && [ -x /usr/libexec/walleye/modem ]; then
+        /usr/libexec/walleye/modem &
+    fi
+    sh /usr/libexec/walleye/wifi-session --installed
+elif [ -x /probe/wifi-session ]; then
+    sh /probe/wifi-session
+fi

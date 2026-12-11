@@ -1,0 +1,29 @@
+#!/bin/sh
+# Cross-install signed aarch64 packages with their maintainer scripts enabled.
+# Use Alpine's APK builder with the qemu-aarch64 binfmt handler registered.
+set -eu
+r=${1:?new target directory}
+keys=${2:?directory containing the Nura project public key}
+device=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$device/../.." && pwd)
+mkdir "$r"
+mkdir -p "$r/etc/apk/keys" "$r/usr/bin" "$r/usr/lib"
+ln -s usr/bin "$r/bin"
+ln -s usr/bin "$r/sbin"
+ln -s bin "$r/usr/sbin"
+ln -s usr/lib "$r/lib"
+cp -L /usr/share/apk/keys/aarch64/* "$keys/build.postmarketos.org.rsa.pub" "$r/etc/apk/keys/"
+cp /etc/apk/repositories "$r/etc/apk/"
+echo https://mirror.nura.eco/postmarketos/main >> "$r/etc/apk/repositories"
+# These two host files are removed before the filesystem image is made.
+install -m755 /usr/bin/qemu-aarch64 "$r/usr/bin/qemu-aarch64-static"
+install -m755 /lib/ld-musl-x86_64.so.1 "$r/usr/lib/ld-musl-x86_64.so.1"
+deps() { (srcdir=.; . "$1"; printf '%s\n' "$depends"); }
+shell=$(deps "$repo/packaging/cheip-shell/APKBUILD")
+ui=$(deps "$repo/packaging/postmarketos-ui-cheip/APKBUILD" | sed 's/^cheip-shell //')
+apk --arch aarch64 --root "$r" --no-cache --initdb add postmarketos-base-core
+apk --arch aarch64 --root "$r" --no-cache add $shell $ui \
+    postmarketos-base postmarketos-base-openrc eudev seatd dbus unudhcpd \
+    evtest libinput-tools kmscube libdrm-tests mesa-gles font-dejavu \
+    gnome-text-editor wayland-utils 81voltd bluez-btmgmt v4l-utils libevent yaml
+chroot "$r" /bin/busybox id

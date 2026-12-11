@@ -5,6 +5,10 @@ Experimental port for the 5-inch MSM8998 Pixel 2, with 4 GB RAM, an Adreno
 different board. The stock unlocked bootloader loads a header-v0 Android
 boot image and applies entry 3 of the stock DTBO. There is no lk2nd.
 
+For the fresh slot-B candidate on this integration branch, including the
+standalone root filesystem and vendor firmware inputs, see [FRESH-BUILD.md](FRESH-BUILD.md).
+The installed-handset results below are the original baseline.
+
 ## Status
 
 The reference handset boots Linux `7.4.0-rc5-pixel2-system24` with Cheip on

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Accept only the temporary workstation AP's IPv4 configuration.
+set -eu
+case $1 in bound|renew) ;; *) exit 0;; esac
+test "$interface" = wlan0
+test "$subnet" = 255.255.255.0
+test "$router" = 10.74.42.1
+case $ip in 10.74.42.*) ;; *) exit 1;; esac
+ip addr replace "$ip/24" dev wlan0
+ip route replace default via "$router" dev wlan0 metric 100
+echo "$ip" > /run/wlan-lease

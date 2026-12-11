@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Build the ARM32 client against the exact vendor C++ ABI. No target devices
+# or partitions are exposed to the build.
+set -euo pipefail
+if (( $# != 5 )); then
+    echo "Usage: $0 ANDROID_SOURCE EASEL_HEADERS CAMERA_METADATA_HEADER ANDROID_ROOT NEW_OUTPUT" >&2
+    exit 2
+fi
+here=$(cd "$(dirname "$0")" && pwd)
+src=$here/capture.cpp
+(cd "$2"; sha256sum -c "$here/client-headers.sha256")
+test "$(sha256sum "$3" | cut -d' ' -f1)" = 01583c1aab3454d25c5a27ed30b8a1fd36eb56bdea8164a879280ea5e68245a2
+out=$(realpath -m "$5")
+test ! -e "$out"
+mkdir -p "$(dirname "$out")"
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+    -v "$(realpath "$1"):/a:ro" -v "$(realpath "$2"):/headers:ro" \
+    -v "$(realpath "$3"):/camera/CameraMetadata.h:ro" \
+    -v "$(realpath "$4"):/runtime:ro" -v "$src:/capture.cpp:ro" \
+    -v "$(dirname "$out"):/out" -e "OUTPUT=$(basename "$out")" \
+    --entrypoint sh peil-mobile-android:latest -ec '
+        ndk=$(echo /opt/android-sdk/ndk/*/toolchains/llvm/prebuilt/linux-x86_64)
+        cp -r "$ndk/sysroot/usr/include/c++/v1" /tmp/cxx
+        sed -i "s/#define _LIBCPP_ABI_NAMESPACE __ndk1/#define _LIBCPP_ABI_NAMESPACE __1/" /tmp/cxx/__config_site
+        set -- -I/headers -I/camera -isystem /tmp/cxx -I/a/system/media/camera/include
+        for p in $(find /a/prebuilts/vndk/v31/arm/include -mindepth 2 -type d \
+            \( -name include -o -name include_vndk -o -name include_outside_system \)); do
+            set -- "$@" "-I$p"
+        done
+        "$ndk/bin/armv7a-linux-androideabi30-clang++" -std=c++17 -O2 \
+            -fno-exceptions -fno-rtti -nostdinc++ -nostdlib++ "$@" \
+            /capture.cpp -L/runtime/vendor/lib -lhdrplusclient -lhdrplusclientimpl \
+            -lc++ -lcamera_metadata -llog -Wl,--allow-shlib-undefined -o "/out/$OUTPUT"
+    '
+sha256sum "$out"

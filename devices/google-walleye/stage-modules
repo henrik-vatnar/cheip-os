@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+device=$(cd "$(dirname "$0")" && pwd)
+out=$(realpath "${1:?build directory with kernel/ and modules-extra/}")
+mkdir "$out/device-modules"
+{
+    cat "$device/hardware/audio/module-order" "$device/hardware/hardware/module-order" "$device/hardware/radio/peripheral-modules"
+    printf '%s\n' ipa.ko rmnet.ko walleye-radio-smem.ko
+} | while read -r path; do
+    name=${path##*/}
+    set -- $(find "$out/modules-extra" -name "$name")
+    if [ "$#" = 0 ]; then set -- $(find "$out/kernel" -name "$name"); fi
+    if [ "$#" != 1 ]; then echo "Expected one built module named $name" >&2; exit 1; fi
+    llvm-strip --strip-debug -o "$out/device-modules/$name" "$1"
+done

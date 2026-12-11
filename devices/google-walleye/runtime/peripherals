@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+exec >/run/peripherals.log 2>&1
+dt=/sys/firmware/devicetree/base/soc@0/serial@c171000/bluetooth
+# The previous boot_b image has no Bluetooth node.
+[ -r "$dt/compatible" ] || exit 0
+tr '\000' '\n' < "$dt/compatible" | grep -Fxq qcom,wcn3990-bt
+payload=/usr/lib/walleye/peripherals
+sh "$payload/start" "$payload" --system
+
+# The installed modem service starts the system bus.
+i=0
+until [ -S /run/dbus/system_bus_socket ]; do
+    i=$((i+1)); test "$i" -lt 120; sleep 1
+done
+exec /usr/lib/bluetooth/bluetoothd -n

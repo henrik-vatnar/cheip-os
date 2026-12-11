@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+test "$interface" = wlan0
+set_dns() {
+    if [ -x /usr/libexec/cheip/device-actions/mobile-data ]; then
+        /usr/libexec/cheip/device-actions/mobile-data wifi-dns "$@"
+    else
+        : > /etc/resolv.conf
+        for server do printf 'nameserver %s\n' "$server" >> /etc/resolv.conf; done
+    fi
+}
+case $1 in
+    deconfig)
+        rm -f /run/wlan-lease
+        ip -4 addr flush dev wlan0
+        set_dns;;
+    bound|renew)
+        # The RAM trial's /probe/wifi-lease accepts only the workstation
+        # hotspot. Use Alpine's DHCP address, subnet and route handling here.
+        IF_METRIC=100 IF_PEER_DNS=no /usr/share/udhcpc/default.script "$1" </dev/null
+        ip -4 -o addr show dev wlan0 | awk -v ip="$ip" '$4 ~ "/" {split($4,a,"/"); if(a[1]==ip) found=1} END{exit !found}'
+        set_dns ${dns:-${router:-}}
+        echo "$ip" > /run/wlan-lease.new
+        mv /run/wlan-lease.new /run/wlan-lease
+        if ! pidof ntpd >/dev/null; then ntpd -p pool.ntp.org; fi;;
+esac

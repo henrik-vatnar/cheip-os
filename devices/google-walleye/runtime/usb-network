@@ -1,0 +1,26 @@
+#!/bin/sh
+# Used by both the RAM console and the standalone installation.
+set -eu
+product=${1:?missing gadget name}
+mount -t configfs configfs /sys/kernel/config
+g=/sys/kernel/config/usb_gadget/console
+mkdir "$g"
+echo 0x1d6b > "$g/idVendor"
+echo 0x0104 > "$g/idProduct"
+mkdir -p "$g/strings/0x409" "$g/configs/c.1/strings/0x409" "$g/functions/ecm.usb0"
+echo walleye-ram-console > "$g/strings/0x409/serialnumber"
+echo 'Cheip Lab' > "$g/strings/0x409/manufacturer"
+echo "$product" > "$g/strings/0x409/product"
+echo 'Console ECM' > "$g/configs/c.1/strings/0x409/configuration"
+ln -s "$g/functions/ecm.usb0" "$g/configs/c.1/"
+set -- /sys/class/udc/*
+while [ ! -e "$1" ]; do
+    sleep 1
+    set -- /sys/class/udc/*
+done
+[ "$#" -eq 1 ]
+echo "${1##*/}" > "$g/UDC"
+iface=$(cat "$g/functions/ecm.usb0/ifname")
+ip addr add 172.16.42.1/30 dev "$iface"
+ip link set "$iface" up
+exec unudhcpd -i "$iface" -s 172.16.42.1 -c 172.16.42.2

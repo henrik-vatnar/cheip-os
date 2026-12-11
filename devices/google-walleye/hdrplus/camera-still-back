@@ -1,0 +1,25 @@
+#!/bin/sh
+# Capture into a private tmpfs directory. The stock client returns an RGB8
+# frame only after its output request completes. stdout is the camera pipe.
+set -eu
+umask 077
+root=/usr/lib/walleye/hdrplus
+test -c /dev/easelcomm-client
+grep -Eq '^[^ ]+ /run tmpfs rw,' /proc/mounts
+work=$(mktemp -d /run/easel-still.XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/burst"
+"$root/capture-burst" "$work/burst"
+unshare -m sh -eu -c '
+    mount --make-rprivate /
+    cd "$1/runtime"
+    mount --bind "$2" run
+    mount -t proc -o ro,nosuid,nodev,noexec proc proc
+    mount -t sysfs -o ro,nosuid,nodev,noexec sysfs sys
+    for f in null zero urandom mnh_sm easelcomm-client; do
+        mount --bind "/dev/$f" "dev/$f"
+    done
+    ulimit -c 0
+    timeout -k 3 45 env LD_LIBRARY_PATH=/vendor/lib /usr/sbin/chroot . /system/bin/live-capture
+' sh "$root" "$work" >&2
+cat "$work/output.rgb"

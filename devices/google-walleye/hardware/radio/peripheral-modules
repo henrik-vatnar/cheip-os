@@ -1,0 +1,12 @@
+net/rfkill/rfkill.ko
+crypto/kpp.ko
+crypto/ecc.ko
+crypto/ecdh_generic.ko
+net/bluetooth/bluetooth.ko
+drivers/bluetooth/btbcm.ko
+drivers/bluetooth/btqca.ko
+drivers/bluetooth/hci_uart.ko
+net/nfc/nfc.ko
+net/nfc/nci/nci.ko
+drivers/nfc/nxp-nci/nxp-nci.ko
+drivers/nfc/nxp-nci/nxp-nci_i2c.ko

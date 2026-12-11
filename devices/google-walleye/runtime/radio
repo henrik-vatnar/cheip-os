@@ -1,0 +1,9 @@
+#!/bin/sh
+# Modem services, writable EFS copies and the firmware search path live in RAM.
+set -eu
+exec >/run/radio.log 2>&1
+cd /run
+tar xzf /usr/share/walleye/radio.tar.gz
+cp -a /usr/lib/firmware /run/firmware
+mount --bind /run/firmware /usr/lib/firmware
+exec sh /usr/libexec/walleye/radio-session --installed

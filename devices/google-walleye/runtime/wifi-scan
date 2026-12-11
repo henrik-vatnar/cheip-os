@@ -1,0 +1,47 @@
+#!/usr/bin/python3
+"""Print IN-USE:SSID:SIGNAL:SECURITY rows for the Cheip Settings list."""
+import re
+import subprocess
+import sys
+
+
+def display_ssid(escaped):
+    # iw escapes non-printable bytes, a backslash and edge spaces as \xNN.
+    name = re.sub(rb"\\x([0-9a-fA-F]{2})", lambda m: bytes.fromhex(m[1].decode()), escaped)
+    if not name.strip(b"\0"):
+        return ""
+    text = name.decode("utf-8", errors="backslashreplace")
+    return "".join(c if c.isprintable() or c == " " else ascii(c)[1:-1] for c in text)
+
+
+def networks(output):
+    for bss in re.split(rb"(?m)^BSS ", output)[1:]:
+        header, _, fields = bss.partition(b"\n")
+        ssid = re.search(rb"^\tSSID: (.*)$", fields, re.MULTILINE)
+        signal = re.search(rb"^\tsignal: (-?[\d.]+) dBm", fields, re.MULTILINE)
+        if not ssid or not signal:
+            continue
+        name = display_ssid(ssid[1])
+        if not name:
+            continue
+        name = name.replace("\\", "\\\\").replace(":", "\\:")
+        active = "*" if b"-- associated" in header else ""
+        strength = max(0, min(100, round(2 * (100 + float(signal[1])))))
+        secure = bool(re.search(rb"^\t(?:capability:.*\bPrivacy\b|RSN:|WPA:)", fields, re.MULTILINE))
+        yield f"{active}:{name}:{strength}:{'secured' if secure else ''}"
+
+
+if __name__ == "__main__":
+    # This ath10k board advertises uncalibrated high channels. Use only the
+    # previously exercised passive scan ranges; keep the station associated.
+    channels = [str(f) for f in (*range(2412, 2463, 5), 5180, 5200, 5220, 5240)]
+    try:
+        scan = subprocess.run(["chroot", "/qmi", "/usr/sbin/iw", "dev", "wlan0",
+                               "scan", "freq", *channels, "flush", "passive"],
+                              capture_output=True, check=True, timeout=25)
+    except (OSError, subprocess.SubprocessError):
+        sys.exit("wlan0 passive scan failed")
+    if b"scan aborted!" in scan.stdout.splitlines():
+        sys.exit("wlan0 passive scan aborted")
+    for row in networks(scan.stdout):
+        print(row)

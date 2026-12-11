@@ -1,0 +1,19 @@
+#!/bin/sh
+# Stream header: RGB8 width height clockwise-degrees, followed by packed RGB frames.
+set -eu
+case "$1" in
+    front) sensor=i2c-bus@1/camera@10 ;;
+    back) sensor=i2c-bus@0/camera@1a ;;
+    *) exit 2 ;;
+esac
+# Both raw streams need a quarter turn counterclockwise for upright portrait.
+# BGR888 in libcamera's little-endian convention puts R first in memory.
+case "${2:-photo}" in
+    photo) width=1640; height=922 ;;
+    video) width=640; height=480 ;;
+    *) exit 2 ;;
+esac
+printf 'RGB8 %s %s 270\n' "$width" "$height"
+exec /usr/bin/walleye-media cam -c "/base/soc@0/camera-control@ca0c000/$sensor" \
+    -s "role=viewfinder,width=$width,height=$height,pixelformat=BGR888" --strict-formats \
+    -C -F/proc/self/fd/3 3>&1 >/dev/null

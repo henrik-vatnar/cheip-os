@@ -1,0 +1,93 @@
+#!/bin/sh
+# Run inside the rootfs builder with /vendor.img mounted read-only.
+set -eu
+r=${1:?root directory}
+build=${2:?build directory}
+device=$(cd "$(dirname "$0")" && pwd)
+runtime=$device/runtime
+base=$r/usr/lib/walleye
+hw=$base/hardware
+media=$hw/media
+hdr=$base/hdrplus
+cam=$build/camera-install/usr/local
+fw=$r/usr/lib/firmware
+echo '10fc30bf290b6011fa76bd6e90a191ab22c9c585b059a2d7bab9afa9f0e78306  /vendor.img' | sha256sum -c
+dump() {
+    mkdir -p "$(dirname "$2")"
+    debugfs -R "dump /firmware/$1 $2" /vendor.img
+    test -f "$2"
+    # This segment is zero-length in the hash-checked vendor image.
+    [ "$1" = slpi_v2.b14 ] || test -s "$2"
+    chmod 644 "$2"
+}
+for f in crbtfw21.tlv crnv21.bin; do dump "$f" "$fw/qca/$f"; done
+for f in tas2557s_PG21_uCDSP.bin tas2557s_uCDSP.bin; do dump "$f" "$fw/$f"; done
+for f in Image fip.bin mnh.dtb ramdisk.img; do dump "easel/$f" "$fw/easel/$f"; done
+for end in b00 b01 b02 b03 b04 b05 b06 b08 b09 b11 mdt; do
+    dump "adsp.$end" "$fw/qcom/walleye/adsp.$end"
+done
+for f in a530_pm4.fw a530_pfp.fw a540_gpmu.fw2; do dump "$f" "$fw/qcom/$f"; done
+for end in b00 b01 b02 mdt; do dump "a540_zap.$end" "$fw/qcom/walleye/a540_zap.$end"; done
+for end in b00 b01 b02 b03 b04 b05 b06 b07 b08 b09 b10 b11 b12 b13 b14 mdt; do
+    dump "slpi_v2.$end" "$hw/firmware/qcom/walleye/slpi_v2.$end"
+done
+for end in b00 b01 b02 b03 b04 mdt; do dump "venus.$end" "$hw/firmware/qcom/walleye/venus.$end"; done
+for end in b00 b01 b02 b03 b04 b05 b06 b07 mdt; do
+    dump "fpctzappfingerprint.$end" "$hw/firmware/fpctzappfingerprint.$end"
+done
+for f in start ui radio modem lease shutdown voice ims audio peripherals usb-network radio-session wifi-session; do
+    install -Dm755 "$runtime/$f" "$r/usr/libexec/walleye/$f"
+done
+install -Dm755 "$build/81voltd" "$r/usr/libexec/walleye/81voltd"
+install -Dm644 "$build/radio.tar.gz" "$r/usr/share/walleye/radio.tar.gz"
+install -Dm644 "$runtime/inittab" "$r/etc/inittab"
+install -Dm644 "$runtime/asound.conf" "$r/etc/alsa/conf.d/60-walleye.conf"
+install -Dm644 "$device/hardware/audio/61-walleye-mic.conf" "$r/etc/alsa/conf.d/61-walleye-mic.conf"
+install -Dm755 "$build/libasound_module_pcm_walleye_mic.so" "$r/usr/lib/alsa-lib/libasound_module_pcm_walleye_mic.so"
+install -Dm755 "$runtime/hardware" "$hw/start"
+install -Dm755 "$runtime/configure-ssc-haptics.py" "$hw/configure-ssc-haptics.py"
+install -Dm755 "$build/sns-reg" "$hw/sns-reg"
+for f in fpc-touch qsee-supplicant qsee-app-loader; do
+    install -Dm755 "$build/$f" "$hw/optional/$f"
+done
+install -Dm644 "$r/usr/lib/libqrtr.so.1" "$hw/libqrtr.so.1"
+install -Dm644 "$build/groups.conf" "$hw/groups.conf"
+install -Dm644 "$device/hardware/audio/module-order" "$base/audio/load-order"
+install -Dm644 "$device/hardware/hardware/module-order" "$hw/load-order"
+install -Dm755 "$runtime/peripheral-session" "$base/peripherals/start"
+install -Dm644 "$device/hardware/radio/peripheral-modules" "$base/peripherals/peripheral-modules"
+for set in audio hardware peripherals; do
+    order=$base/$set/load-order
+    if [ "$set" = peripherals ]; then order=$base/$set/peripheral-modules; fi
+    while read -r module; do
+        file=${module##*/}
+        install -Dm644 "$build/device-modules/$file" "$base/$set/modules/$file"
+    done < "$order"
+done
+for f in ipa.ko rmnet.ko walleye-radio-smem.ko; do install -Dm644 "$build/device-modules/$f" "$hw/modules/$f"; done
+install -Dm755 "$runtime/walleye-media" "$r/usr/bin/walleye-media"
+install -Dm755 "$cam/bin/cam" "$media/bin/cam"
+for f in media-ctl v4l2-ctl; do ln -sf "/usr/bin/$f" "$media/bin/$f"; done
+install -Dm755 "$build/camera-viewfinder" "$media/bin/camera-viewfinder"
+for f in libcamera.so.0.8 libcamera-base.so.0.8; do install -Dm755 "$cam/lib/$f" "$media/lib/$f"; done
+install -Dm755 "$cam/lib/libcamera/ipa/ipa_softisp.so" "$media/ipa/ipa_softisp.so"
+install -Dm755 "$cam/libexec/libcamera/softisp_ipa_proxy" "$media/proxy/softisp_ipa_proxy"
+install -Dm644 "$cam/share/libcamera/ipa/softisp/uncalibrated.yaml" "$media/config/softisp/uncalibrated.yaml"
+ops=$r/usr/libexec/cheip
+for f in camera-preview camera-viewfinder; do install -Dm755 "$runtime/$f" "$ops/$f"; done
+install -Dm755 "$build/camera-record" "$ops/camera-record"
+for f in wifi-scan wifi-connect mobile-data camera-still-back; do
+    action=$runtime/$f
+    [ "$f" != camera-still-back ] || action=$device/hdrplus/$f
+    install -Dm755 "$action" "$ops/device-actions/$f"
+    install -Dm755 "$runtime/shell-action" "$ops/$f"
+done
+install -Dm755 "$device/hdrplus/capture-burst" "$hdr/capture-burst"
+mkdir "$hdr/runtime"
+cp -a "$build/android-runtime/." "$hdr/runtime/"
+install -Dm755 "$build/live-capture" "$hdr/runtime/system/bin/live-capture"
+mkdir -p "$hdr/runtime"/dev "$hdr/runtime"/proc "$hdr/runtime"/sys "$hdr/runtime"/run "$hdr/runtime"/apex/com.android.runtime/bin
+ln -s /system/bin/linker "$hdr/runtime/apex/com.android.runtime/bin/linker"
+for f in null zero urandom mnh_sm easelcomm-client; do touch "$hdr/runtime/dev/$f"; done
+ln -s /run/probe "$r/probe"
+ln -s /run/qmi "$r/qmi"

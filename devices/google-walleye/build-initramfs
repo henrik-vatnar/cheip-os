@@ -1,0 +1,43 @@
+#!/bin/sh
+# Build in a native Alpine container with apk-tools, e2fsprogs-extra,
+# qemu-aarch64, GNU cpio, coreutils, findutils and gzip.
+set -eu
+set -o pipefail
+umask 022
+if [ "$#" != 3 ]; then
+    echo 'Usage: build-initramfs busybox-static-aarch64.apk vendor.img new-initramfs.gz' >&2
+    exit 2
+fi
+device=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
+apk=$(realpath "$1")
+vendor=$(realpath "$2")
+output=$(realpath -m "$3")
+test ! -e "$output"
+test ! -L "$output"
+tmp=$(mktemp -d "$(dirname "$output")/.ramdisk.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+echo "90f5d79184546a2b7200dbb3a2783ebc6e45781b8acaf69199efe5ccbf17131b  $apk" | sha256sum -c
+echo "10fc30bf290b6011fa76bd6e90a191ab22c9c585b059a2d7bab9afa9f0e78306  $vendor" | sha256sum -c
+mkdir package root
+(cd package && apk --keys-dir /usr/share/apk/keys/aarch64 extract "$apk")
+cd root
+mkdir -p bin dev proc sys lib/firmware/qcom/walleye
+install -m755 ../package/bin/busybox.static bin/busybox
+install -m755 "$device/init" init
+qemu-aarch64 bin/busybox sh -n init
+qemu-aarch64 bin/busybox --list > ../applets
+for cmd in sh blkid blockdev cat grep mkdir mount poweroff reboot sleep switch_root tr watchdog; do
+    grep -Fxq "$cmd" ../applets
+    ln -s busybox "bin/$cmd"
+done
+for suffix in mdt b00 b01 b02 b03 b04 b05 b06 b08 b09 b11; do
+    dest=lib/firmware/qcom/walleye/adsp.$suffix
+    debugfs -R "dump /firmware/adsp.$suffix $dest" "$vendor"
+    test -s "$dest"
+    chmod 644 "$dest"
+done
+find . -exec touch -h -d @0 {} +
+find . -print0 | LC_ALL=C sort -z | cpio --null --quiet -o -H newc --owner=0:0 --reproducible | gzip -n -9 > ../built.gz
+ln ../built.gz "$output"
+sha256sum "$output"

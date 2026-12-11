@@ -1,0 +1,184 @@
+#!/usr/bin/python3
+"""Route walleye's hostless modem audio and play caller-side ringback."""
+import ctypes
+import math
+import os
+import re
+import selectors
+import socket
+import struct
+import subprocess
+import time
+import wave
+from contextlib import ExitStack
+from pathlib import Path
+
+CARD = "GooglePixel2"
+TONE = Path("/run/walleye-ringback.wav")
+ASOUND = ctypes.CDLL("libasound.so.2")
+
+
+def checked(result):
+    if result < 0:
+        raise OSError(f"ALSA error {result}")
+
+
+def amixer(action, name, *args):
+    return subprocess.check_output(["amixer", "-c", CARD, action, "name=" + name, *args],
+                                   text=True, timeout=4)
+
+
+def open_voice(stack):
+    pcm = Path("/proc/asound/pcm").read_text()
+    match = re.search(r"^(\d+)-(\d+): VoiceMMode1\b.*playback 1 : capture 1", pcm, re.M)
+    if not match:
+        raise RuntimeError("VoiceMMode1 duplex PCM absent")
+    device = ("hw:%d,%d" % tuple(map(int, match.groups()))).encode()
+    # WCD9340 handset speaker from device 7 of the walleye ACDB; the DSP
+    # accepts its built-in single-mic TX on the DMIC1 / SLIM TX7 route.
+    controls = (("VoiceMMode1 RX Topology", str(0x10f8b)),
+                ("VoiceMMode1 TX Topology", str(0x10f71)),
+                ("QUAT_MI2S_RX Voice Mixer VoiceMMode1", "on"),
+                ("VoiceMMode1 Capture Mixer SLIMBUS_0_TX", "on"))
+    for name, value in controls:
+        original = re.search(r"^\s*: values=(\S+)$", amixer("cget", name), re.M).group(1)
+        amixer("cset", name, value)
+        stack.callback(amixer, "cset", name, original)
+
+    handles = []
+    for stream in (0, 1):
+        handle = ctypes.c_void_p()
+        checked(ASOUND.snd_pcm_open(ctypes.byref(handle), device, stream, 1))
+        stack.callback(ASOUND.snd_pcm_close, handle)
+        checked(ASOUND.snd_pcm_set_params(handle, 2, 3, 1, 8000, 0, 500000))
+        handles.append(handle)
+
+    sw = ctypes.c_void_p()
+    checked(ASOUND.snd_pcm_sw_params_malloc(ctypes.byref(sw)))
+    try:
+        for handle in handles:
+            boundary = ctypes.c_ulong()
+            checked(ASOUND.snd_pcm_sw_params_current(handle, sw))
+            checked(ASOUND.snd_pcm_sw_params_get_boundary(sw, ctypes.byref(boundary)))
+            # No samples cross this PCM. The DSP owns them; ALSA must still
+            # deliver START to WCD934x or it never enables the SLIMbus stream.
+            checked(ASOUND.snd_pcm_sw_params_set_stop_threshold(handle, sw, boundary))
+            checked(ASOUND.snd_pcm_sw_params(handle, sw))
+            checked(ASOUND.snd_pcm_start(handle))
+            stack.callback(ASOUND.snd_pcm_drop, handle)
+    finally:
+        ASOUND.snd_pcm_sw_params_free(sw)
+
+
+def network_ringback():
+    # QMI VOICE Get All Call Info. Read only call IDs, direction, state and
+    # alerting type; never log remote numbers. Version 2 is used on walleye.
+    lookup = subprocess.check_output(["chroot", "/qmi", "/usr/bin/qrtr-lookup"],
+                                     text=True, timeout=2)
+    row = next(line.split() for line in lookup.splitlines() if line.split()[:4] == ["9", "2", "0", "0"])
+    peer = (0, int(row[4]))
+    with socket.socket(socket.AF_QIPCRTR, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(0.4)
+        sock.sendto(struct.pack("<BHHH", 0, 1, 0x2f, 0), peer)
+        data, sender = sock.recvfrom(8192)
+    if sender != peer or data[:7] != struct.pack("<BHHH", 2, 1, 0x2f, len(data) - 7):
+        return False
+    fields = {}
+    pos = 7
+    while pos + 3 <= len(data):
+        tag, size = struct.unpack_from("<BH", data, pos)
+        pos += 3
+        if pos + size > len(data):
+            return False
+        fields[tag] = data[pos:pos + size]
+        pos += size
+    calls, alerts = fields.get(0x10, b""), fields.get(0x13, b"")
+    if fields.get(2) != bytes(4) or not calls or not alerts:
+        return False
+    if len(calls) != 1 + calls[0] * 7 or len(alerts) != 1 + alerts[0] * 2:
+        return False
+    types = dict(struct.iter_unpack("BB", alerts[1:]))
+    return any(state == 5 and direction == 1 and types.get(cid) == 0
+               for cid, state, _, direction, _, _, _ in struct.iter_unpack("7B", calls[1:]))
+
+
+def call_mode():
+    listing = subprocess.run(["mmcli", "-m", "any", "--voice-list-calls"], capture_output=True,
+                             text=True, timeout=3)
+    calls = re.findall(r"/Call/\d+\s+(incoming|outgoing)\s+\(([\w-]+)\)", listing.stdout)
+    if any(state == "active" for _, state in calls):
+        return "active"
+    if ("outgoing", "ringing-out") in calls:
+        try:
+            if network_ringback():
+                return "network ringback"
+        except (OSError, subprocess.SubprocessError, StopIteration):
+            pass
+        return "local ringback"
+    return "idle"
+
+
+def write_tone():
+    # Norwegian ringback: 425 Hz, one second on and four seconds off.
+    rate = 16000
+    with wave.open(str(TONE), "wb") as wav:
+        wav.setparams((1, 2, rate, rate, "NONE", "not compressed"))
+        samples = (round(3100 * min(1, i / 80, (rate - 1 - i) / 80) *
+                         math.sin(2 * math.pi * 425 * i / rate)) for i in range(rate))
+        wav.writeframes(struct.pack(f"<{rate}h", *samples))
+
+
+def stop_player(player):
+    if player.poll() is None:
+        player.terminate()
+        try:
+            player.wait(timeout=.5)
+        except subprocess.TimeoutExpired:
+            player.kill()
+            player.wait()
+
+
+def serve():
+    write_tone()
+    # D-Bus wakes the idle daemon on transitions. Periodic reconciliation
+    # covers startup with a call in progress and missed notifications.
+    rule = "type='signal',interface='org.freedesktop.ModemManager1.Call',member='StateChanged'"
+    with subprocess.Popen(["dbus-monitor", "--system", "--profile", rule],
+                          stdout=subprocess.PIPE) as changes, selectors.DefaultSelector() as sel, ExitStack() as cleanup:
+        cleanup.callback(stop_player, changes)
+        audio = cleanup.enter_context(ExitStack())
+        sel.register(changes.stdout, selectors.EVENT_READ)
+        mode, player, next_tone = "idle", None, 0
+        try:
+            while changes.poll() is None:
+                desired = call_mode()
+                if desired != mode:
+                    if player is not None:
+                        stop_player(player)
+                        player = None
+                    # Re-open at answer: the modem then owns the same session
+                    # that passed the two-way speech test on this board.
+                    audio.close()
+                    mode = "idle"
+                    if desired in ("network ringback", "active"):
+                        open_voice(audio)
+                    mode = desired
+                    next_tone = 0
+                    print(mode, flush=True)
+                if mode == "local ringback" and time.monotonic() >= next_tone:
+                    if player is None or player.poll() is not None:
+                        player = subprocess.Popen(["aplay", "-q", "-B", "60000", "-D", "default", str(TONE)])
+                    next_tone = time.monotonic() + 5
+                if sel.select(1 if mode != "idle" else 5):
+                    if not os.read(changes.stdout.fileno(), 8192):
+                        break
+        finally:
+            if player is not None:
+                stop_player(player)
+
+
+if __name__ == "__main__":
+    os.environ["LC_ALL"] = "C"
+    while not Path("/run/dbus/system_bus_socket").is_socket():
+        time.sleep(2)
+    serve()

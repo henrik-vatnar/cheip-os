@@ -1,0 +1,12 @@
+::sysinit:/usr/libexec/walleye/start
+::respawn:/usr/bin/dropbear -F -E -s -j -k -r /etc/dropbear/hostkey -p 22
+::respawn:/usr/bin/env SEATD_VTBOUND=0 /usr/bin/seatd -g video
+::respawn:/usr/libexec/walleye/ui
+::once:/usr/libexec/walleye/radio
+::ctrlaltdel:/sbin/reboot
+::shutdown:/usr/libexec/walleye/shutdown
+::once:/usr/libexec/walleye/audio
+::once:/usr/libexec/walleye/peripherals
+::once:/usr/lib/walleye/hardware/start
+::respawn:/usr/libexec/walleye/ims
+::respawn:/usr/libexec/walleye/voice

@@ -1,0 +1,215 @@
+#!/usr/bin/python3
+"""Join an open or personal WPA/WPA2 network using the running wlan0 station."""
+from contextlib import ExitStack
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+
+class JoinError(Exception):
+    pass
+
+
+# Never leave the tested 2.4 GHz / low 5 GHz channels, even while roaming.
+FREQUENCIES = "2412 2417 2422 2427 2432 2437 2442 2447 2452 2457 2462 5180 5200 5220 5240"
+LEASE = Path("/run/wlan-lease")
+TEMP_TAG = '"cheip-settings"'
+
+
+def wait_for(predicate, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if predicate():
+            return True
+        time.sleep(0.25)
+    return False
+
+
+class Station:
+    def request(self, text):
+        # On WCN3990 removal of the previous pairwise key alone can take
+        # over 3 s. Give the station time to finish. A new reply address per
+        # command also keeps a late reply out of the rollback transaction.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.bind("")
+            sock.settimeout(12)
+            sock.connect("/qmi/run/wpa_supplicant/wlan0")
+            sock.send(text.encode())
+            try:
+                return sock.recv(65536).decode(errors="replace").rstrip("\n")
+            except TimeoutError:
+                raise JoinError("Timed out waiting for the Wi-Fi driver") from None
+
+    def change(self, text):
+        if self.request(text) != "OK":
+            raise JoinError("Wi-Fi service rejected the request")
+
+    def status(self):
+        return dict(line.split("=", 1) for line in self.request("STATUS").splitlines() if "=" in line)
+
+    def associated(self, network):
+        state = self.status()
+        return state.get("wpa_state") == "COMPLETED" and state.get("id") == network
+
+    def enabled(self):
+        rows = [line.split("\t") for line in self.request("LIST_NETWORKS").splitlines()[1:]]
+        return [row[0] for row in rows if len(row) == 4 and row[0].isdigit() and "[DISABLED]" not in row[3]]
+
+
+def dhcp_client():
+    # USB uses a different address and DHCP service. Signal only the station's
+    # existing udhcpc, keeping its supervised parent and lease script intact.
+    for path in Path("/proc").glob("[0-9]*/comm"):
+        try:
+            if path.read_bytes().strip() != b"udhcpc":
+                continue
+            args = path.with_name("cmdline").read_bytes().split(b"\0")
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if (os.path.basename(args[0]) == b"udhcpc" and b"-i" in args
+                and args[args.index(b"-i")+1] == b"wlan0" and b"/usr/libexec/walleye/lease" in args):
+            return int(path.parent.name)
+    raise JoinError("Wi-Fi address service unavailable")
+
+
+def auth_timed_out(log):
+    # /dev/kmsg returns one record per read. Only recover if the last
+    # authentication result for wlan0 was a timeout, before WPA or DHCP.
+    timed_out = False
+    try:
+        while record := log.read(65536):
+            message = record.partition(b";")[2].split(b"\n", 1)[0]
+            if message == b"wlan0: authenticated":
+                timed_out = False
+            elif re.fullmatch(rb"wlan0: authentication with [0-9a-f:]{17} timed out", message):
+                timed_out = True
+    except OSError:
+        return False
+    return timed_out
+
+
+def associate(station, network):
+    select = "SELECT_NETWORK " + network
+    with ExitStack() as stack:
+        try:
+            log = stack.enter_context(open("/dev/kmsg", "rb", buffering=0))
+            os.set_blocking(log.fileno(), False)
+            log.seek(0, os.SEEK_END)
+        except OSError:
+            log = None
+        station.change(select)
+        if wait_for(lambda: station.associated(network), 24):
+            return
+        if log is None or not auth_timed_out(log):
+            raise JoinError("Could not join. Check the password and network signal.")
+
+    # WCN3990 can still scan at full signal while authentication times out.
+    # Pause other attempts and cycle only wlan0 before retrying this profile.
+    station.change("DISCONNECT")
+    try:
+        try:
+            subprocess.run(["ip", "link", "set", "wlan0", "down"], check=True, timeout=5)
+            time.sleep(1)
+        finally:
+            subprocess.run(["ip", "link", "set", "wlan0", "up"], check=True, timeout=5)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise JoinError("Could not restart the Wi-Fi interface") from exc
+    station.change(select)
+    if not wait_for(lambda: station.associated(network), 24):
+        raise JoinError("Still could not join after restarting Wi-Fi. Check the password and network signal.")
+
+
+def join(station, ssid, password):
+    name = ssid.encode()
+    secret = password.encode()
+    if not 1 <= len(name) <= 32:
+        raise JoinError("Unsupported network name")
+    if not secret:
+        psk = None
+    elif re.fullmatch(rb"[a-fA-F0-9]{64}", secret):
+        psk = secret.decode()
+    elif 8 <= len(secret) <= 63:
+        psk = hashlib.pbkdf2_hmac("sha1", secret, name, 4096, 32).hex()
+    else:
+        raise JoinError("Personal Wi-Fi passwords are 8–63 bytes or a 64-digit hex key")
+
+    dhcp = dhcp_client()
+    old = station.status().get("id")
+    enabled = station.enabled()
+    original_freqs = station.request("GET freq_list")
+    if not re.fullmatch(r"\d+( \d+)*", original_freqs):
+        raise JoinError("Cannot verify station channel limits")
+    network = station.request("ADD_NETWORK")
+    if not network.isdigit():
+        raise JoinError("Cannot create a Wi-Fi profile")
+    switched = success = False
+    try:
+        for field, value in (("ssid", name.hex()), ("id_str", TEMP_TAG), ("priority", "10"),
+                             ("freq_list", FREQUENCIES), ("scan_freq", FREQUENCIES),
+                             ("key_mgmt", "WPA-PSK" if psk else "NONE")):
+            station.change(f"SET_NETWORK {network} {field} {value}")
+        if psk:
+            station.change(f"SET_NETWORK {network} psk {psk}")
+        station.change("SET freq_list " + FREQUENCIES)
+        switched = True
+        os.kill(dhcp, signal.SIGUSR2)
+        if not wait_for(lambda: not LEASE.exists(), 4):
+            raise JoinError("Could not release the previous Wi-Fi address")
+        associate(station, network)
+        os.kill(dhcp, signal.SIGUSR1)
+        if not wait_for(lambda: LEASE.exists() and station.associated(network), 18):
+            raise JoinError("Joined Wi-Fi, but no IPv4 address was received")
+        for other in enabled:
+            if station.request(f"GET_NETWORK {other} id_str") == TEMP_TAG:
+                station.change("REMOVE_NETWORK " + other)
+            else:
+                station.change("ENABLE_NETWORK " + other)
+        success = True
+    finally:
+        if not success:
+            station.request("REMOVE_NETWORK " + network)
+            if switched:
+                station.request("SET freq_list " + original_freqs)
+                if old and old in enabled:
+                    station.request("SELECT_NETWORK " + old)
+                for other in enabled:
+                    if other != old:
+                        station.request("ENABLE_NETWORK " + other)
+                if old:
+                    wait_for(lambda: station.associated(old), 15)
+                elif enabled:
+                    station.request("RECONNECT")
+                # USR2 leaves udhcpc released. Rearm it even if the previous
+                # AP is temporarily out of range so later association works.
+                os.kill(dhcp, signal.SIGUSR1)
+
+
+def main():
+    request = json.load(sys.stdin)
+    if not isinstance(request, list) or len(request) != 2 or not all(isinstance(v, str) for v in request):
+        raise JoinError("Invalid connection request")
+    with open("/run/cheip-wifi-connect.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise JoinError("Another Wi-Fi connection is in progress") from None
+        join(Station(), *request)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except JoinError as exc:
+        print(exc)
+        sys.exit(1)
+    except (OSError, ValueError):
+        print("Wi-Fi service unavailable")
+        sys.exit(1)

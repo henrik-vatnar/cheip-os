@@ -3,7 +3,7 @@
 set -eu
 if [ "$#" != 4 ]; then
     echo "Usage: build.sh Image.gz board.dtb walleye-initramfs.gz new-boot.img" >&2
-    echo "Requires a matching private initramfs; this port has no public installer image." >&2
+    echo "Use the guarded ramdisk from build-initramfs or the exact installed reference." >&2
     exit 2
 fi
 test ! -e "$4"
@@ -16,7 +16,11 @@ cp "$3" "$tmp/ramdisk"
 # Refuse a generic postmarketOS ramdisk: it lacks the device and partition guards.
 test "$(sha256sum "$2" | cut -d' ' -f1)" = aa92c1499b674a696d9a95ca85bf6f10dac5cd3f494641305b4395e03adfc1c8
 cd "$tmp"
-echo '148bdf691eaf7870cf75c32f36bc8d0a7ec89f30dc6b287ed21017fe65030fed  ramdisk' | sha256sum -c
+case "$(sha256sum ramdisk | cut -d' ' -f1)" in
+    148bdf691eaf7870cf75c32f36bc8d0a7ec89f30dc6b287ed21017fe65030fed) ;; # installed reference
+    654deb99cd961d538f6c7dc88874347d5efcfc6f2b45ae56b18f5845b4740f50) ;; # build-initramfs
+    *) echo 'Unexpected slot-B ramdisk' >&2; exit 1 ;;
+esac
 test "$(wc -c < kernel-dtb)" -lt "$((0x1000000 - 0x8000 - 524288))"
 cmdline='clk_ignore_unused ignore_loglevel panic=5 androidboot.dtbo_idx=3 initramfs_async=0 rdinit=/init rootfstype=tmpfs console=tty0 printk.devkmsg=on ufshcd_core.walleye_system_b_rw=1 pd_ignore_unused'
 mkbootimg --header_version 0 --base 0 --kernel_offset 0x8000 \

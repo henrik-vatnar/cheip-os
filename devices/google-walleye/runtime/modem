@@ -1,0 +1,34 @@
+#!/bin/sh
+# The installed radio service keeps the modem's EFS and firmware in RAM.
+set -eu
+exec >/run/modem.log 2>&1
+install -d /run/dbus
+# Image assembly skips the dbus and polkit-common APK pre-install scripts.
+for service in messagebus polkitd; do
+    if ! id "$service" >/dev/null 2>&1; then
+        grep -q "^$service:" /etc/group || addgroup -S "$service"
+        adduser -S -D -H -G "$service" -s /sbin/nologin "$service"
+    fi
+done
+helper=/usr/libexec/dbus-daemon-launch-helper
+if [ "$(stat -c '%U:%G:%a' "$helper")" != root:messagebus:4750 ]; then
+    chown root:messagebus "$helper"
+    chmod 4750 "$helper"
+fi
+if [ ! -S /run/dbus/system_bus_socket ]; then
+    dbus-daemon --system --fork --nopidfile
+fi
+cd /probe/ipa
+sha256sum -c manifest
+mkdir -p /lib/firmware/qcom/walleye
+cp ipa_fws.* /lib/firmware/qcom/walleye/
+modules=/usr/lib/walleye/hardware/modules
+ipa=/probe/ipa.ko
+if [ -f "$modules/ipa.ko" ]; then
+    ipa=$modules/ipa.ko
+    if [ ! -d /sys/module/rmnet ]; then insmod "$modules/rmnet.ko"; fi
+fi
+if [ ! -d /sys/module/ipa ]; then insmod "$ipa"; fi
+udevadm trigger --subsystem-match=net --sysname-match=rmnet_ipa0 --action=add
+udevadm settle --timeout=10
+exec /usr/sbin/ModemManager
