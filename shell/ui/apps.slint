@@ -531,7 +531,7 @@ export component HelperCameraApp inherits Rectangle {
     // portrait: controls under the picture, anchored to the bottom
     property <length> ctl-h: 150px;
 
-    Timer { interval: 100ms; running: HelperCam.available && Shell.app-open && !Shell.screen-off; triggered => { HelperCam.refresh(); } }
+    Timer { interval: 33ms; running: HelperCam.available && Shell.app-open && !Shell.screen-off; triggered => { HelperCam.refresh(); } }
     AppGear { x: root.land ? root.width - 56px - 112px : root.width - 56px; y: 30px; app: "camera"; }
     Text { y: 30px; height: 44px; width: root.land ? parent.width - 112px : parent.width; text: HelperCam.front ? "Front camera" : "Rear camera"; color: Theme.muted; font-family: Theme.body; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
 
@@ -540,10 +540,23 @@ export component HelperCameraApp inherits Rectangle {
         width: root.land ? parent.width - 16px - 112px : parent.width - 16px;
         height: root.land ? parent.height - 78px - 16px : parent.height - 80px - root.ctl-h - 12px;
         border-radius: 12px; background: #161616; clip: true;
-        if HelperCam.ready: Image { source: HelperCam.preview; width: parent.width; height: parent.height; image-fit: contain; }
-        if HelperCam.message != "": Text {
+        if HelperCam.ready: Image {
+            property <bool> quarter-turn: mod(HelperCam.preview-rotation, 180) != 0;
+            width: self.quarter-turn ? parent.height : parent.width;
+            height: self.quarter-turn ? parent.width : parent.height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            transform-origin: { x: self.width / 2, y: self.height / 2 };
+            transform-rotation: HelperCam.preview-rotation * 1deg;
+            source: HelperCam.preview; image-fit: contain;
+            source-clip-x: HelperCam.preview-inset;
+            source-clip-width: self.source.width - 2 * HelperCam.preview-inset;
+            source-clip-height: self.source.height;
+        }
+        if HelperCam.message != "" || !HelperCam.ready: Text {
             y: parent.height - 40px; width: parent.width; height: 40px;
-            text: HelperCam.message; color: white; stroke: black; stroke-width: 1px; font-family: Theme.body; font-size: 13px;
+            text: HelperCam.message != "" ? HelperCam.message : "Waiting for camera…";
+            color: white; stroke: black; stroke-width: 1px; font-family: Theme.body; font-size: 13px;
             horizontal-alignment: center;
         }
     }
@@ -556,19 +569,26 @@ export component HelperCameraApp inherits Rectangle {
         x: root.cx - 36px; y: root.land ? max(140px, (root.height - 72px) / 2 + 20px) : root.cy - 36px; width: 72px; height: 72px;
         border-radius: 36px; border-width: 3px; border-color: Theme.text;
         core := Rectangle {
-            width: sh.pressed ? 50px : 58px;
+            width: HelperCam.recording ? 32px : sh.pressed ? 50px : 58px;
             height: self.width;
-            border-radius: self.width / 2;
-            background: HelperCam.ready && !HelperCam.saving ? Theme.text : Theme.muted;
+            border-radius: HelperCam.recording ? 6px : self.width / 2;
+            background: HelperCam.video-mode ? #e24545 : HelperCam.ready && !HelperCam.saving ? Theme.text : Theme.muted;
             animate width, border-radius { duration: 220ms; easing: Theme.ease; }
         }
-        sh := TouchArea { enabled: HelperCam.ready && !HelperCam.saving; clicked => { HelperCam.capture(); } }
+        sh := TouchArea { enabled: HelperCam.recording || (HelperCam.ready && !HelperCam.saving); clicked => { HelperCam.capture(); } }
+    }
+    if HelperCam.video-available: Rectangle {
+        x: root.land ? root.cx - 42px : 8px;
+        y: root.land ? 82px : root.cy - 22px; width: 84px; height: 44px;
+        border-radius: 22px; background: #303030;
+        Text { text: HelperCam.video-mode ? "Photo" : "Video"; color: white; horizontal-alignment: center; vertical-alignment: center; }
+        TouchArea { enabled: !HelperCam.recording && !HelperCam.saving; clicked => { HelperCam.video-mode = !HelperCam.video-mode; } }
     }
     RoundButton {
         x: root.land ? root.cx - 22px : root.width - 76px;
         y: root.land ? root.height - 16px - 44px : root.cy - 22px;
         icon: Icons.flip;
-        visible: HelperCam.available;
+        visible: HelperCam.available && !HelperCam.recording && !HelperCam.saving;
         clicked => { HelperCam.front = !HelperCam.front; }
     }
 }

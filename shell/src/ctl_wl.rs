@@ -1463,7 +1463,7 @@ pub fn key(ui: &AppWindow, t: &str) -> bool {
 
 /// App buffers as GL textures in the shell's own context (zero copy):
 /// EGL_EXT_image_dma_buf_import + GL_OES_EGL_image
-mod gpu {
+pub(crate) mod gpu {
     use std::cell::RefCell;
     use std::num::NonZeroU32;
     use std::os::fd::{AsRawFd, OwnedFd};
@@ -1492,6 +1492,7 @@ mod gpu {
         get_string: unsafe extern "C" fn(u32) -> *const std::ffi::c_char,
         bind_buffer: unsafe extern "C" fn(u32, u32),
         get_error: unsafe extern "C" fn() -> u32,
+        finish: unsafe extern "C" fn(),
     }
 
     fn sym(lib: &std::ffi::CStr, name: &std::ffi::CStr) -> usize {
@@ -1538,6 +1539,7 @@ mod gpu {
                 gl(c"glGetString"),
                 gl(c"glBindBuffer"),
                 gl(c"glGetError"),
+                gl(c"glFinish"),
             ];
             if v.iter().any(|p| *p == 0) {
                 return None;
@@ -1561,6 +1563,7 @@ mod gpu {
                     get_string: std::mem::transmute(v[14]),
                     bind_buffer: std::mem::transmute(v[15]),
                     get_error: std::mem::transmute(v[16]),
+                    finish: std::mem::transmute(v[17]),
                 })
             }
         })
@@ -1759,6 +1762,14 @@ mod gpu {
         let k = t.token;
         free(t);
         k
+    }
+
+    pub fn release_camera_texture(t: Tex) {
+        // The camera can start CPU writes as soon as its lease is returned.
+        if let Some(f) = fns() {
+            unsafe { if (f.ctx)() != 0 { (f.finish)(); } }
+        }
+        free(t);
     }
 
     fn free(t: Tex) {

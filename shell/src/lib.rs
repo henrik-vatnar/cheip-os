@@ -23,6 +23,8 @@ pub mod ctl_rotate;
 pub mod ctl_bright;
 pub mod ctl_battery;
 #[cfg(feature = "native")]
+mod camera_dmabuf;
+#[cfg(feature = "native")]
 mod ctl_camera_helper;
 #[cfg(feature = "native")]
 pub mod ctl_wl;

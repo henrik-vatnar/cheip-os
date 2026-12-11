@@ -883,6 +883,12 @@ pub fn radio(kind: &str, on: bool) {
         }
         "wwan" => {
             std::thread::spawn(move || {
+                // Some devices manage the data bearer independently of radio power.
+                let backend = "/usr/libexec/cheip/mobile-data";
+                if Path::new(backend).is_file() {
+                    run(backend, &[if on { "on" } else { "off" }]);
+                    return;
+                }
                 run("nmcli", &["radio", "wwan", if on { "on" } else { "off" }]);
                 if on {
                     // the mobile connection with the operator's APN, made once

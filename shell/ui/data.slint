@@ -426,6 +426,11 @@ export global Notes {
 
 export global HelperCam {
     in property <bool> available: false;
+    in property <bool> video-available;
+    in-out property <bool> video-mode;
+    in property <bool> recording;
+    in property <int> preview-rotation;
+    in property <int> preview-inset;
     in property <bool> ready;
     in property <bool> saving;
     in property <image> preview;
