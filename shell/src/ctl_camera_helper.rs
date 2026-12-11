@@ -1,6 +1,7 @@
 use crate::{AppWindow, HelperCam};
+use crate::camera_preview::{Frame, Latest, Presented};
 use image::{imageops, RgbImage};
-use slint::{ComponentHandle, Image, Rgb8Pixel, SharedPixelBuffer};
+use slint::{ComponentHandle, Image, SharedPixelBuffer};
 use std::cell::RefCell;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -10,51 +11,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const HELPER: &str = "/usr/libexec/cheip/camera-preview";
 const REAR_STILL: &str = "/usr/libexec/cheip/camera-still-back";
 const RECORD: &str = "/usr/libexec/cheip/camera-record";
 const VIEWFINDER: &str = "/usr/libexec/cheip/camera-viewfinder";
 
-enum Pixels {
-    Rgb(SharedPixelBuffer<Rgb8Pixel>),
-    Camera(crate::camera_dmabuf::Buffer),
-}
-
-impl Pixels {
-    fn snapshot(&self) -> io::Result<RgbImage> {
-        match self {
-            Self::Rgb(p) => Ok(RgbImage::from_raw(p.width(), p.height(), p.as_bytes().to_vec()).unwrap()),
-            Self::Camera(buffer) => buffer.snapshot(),
-        }
-    }
-}
-
-struct Frame {
-    pixels: Pixels,
-    clockwise: u32,
-    time: Instant,
-}
-
-struct Presented {
-    frame: Arc<Frame>,
-    degrees: u32,
-    texture: Option<crate::ctl_wl::gpu::Tex>,
-}
-
-impl Drop for Presented {
-    fn drop(&mut self) {
-        if let Some(tex) = self.texture.take() {
-            crate::ctl_wl::gpu::release_camera_texture(tex);
-        }
-    }
-}
-
 // A slow compositor skips old frames rather than queuing camera buffers.
 #[derive(Default)]
 struct Feed {
-    frame: Option<Arc<Frame>>,
+    frames: Latest,
     error: Option<String>,
     saved: Option<String>,
     rear_still: bool,
@@ -64,7 +31,7 @@ type Session = Arc<Mutex<Feed>>;
 
 fn stream_ended(feed: &Session, error: io::Error) {
     let mut feed = feed.lock().unwrap();
-    feed.frame = None;
+    feed.frames.clear();
     if !feed.stopping {
         eprintln!("camera: preview stream ended: {error}");
         feed.error = Some("Camera stream stopped".into());
@@ -90,12 +57,13 @@ fn read_header(input: &mut impl BufRead) -> io::Result<(u32, u32, u32)> {
 fn read_frames(pipe: impl Read, feed: &Session) -> io::Result<()> {
     let mut input = BufReader::new(pipe);
     let (width, height, clockwise) = read_header(&mut input)?;
+    let frames = feed.lock().unwrap().frames.clone();
     loop {
         // Drain complete frames at camera speed. Only the newest one is
         // presented, and the renderer can share its unrotated pixels.
         let mut pixels = SharedPixelBuffer::new(width, height);
         input.read_exact(pixels.make_mut_bytes())?;
-        feed.lock().unwrap().frame = Some(Arc::new(Frame { pixels: Pixels::Rgb(pixels), clockwise, time: Instant::now() }));
+        frames.publish(Frame::rgb(pixels, clockwise));
     }
 }
 
@@ -113,23 +81,21 @@ fn camera_socket() -> io::Result<(Arc<OwnedFd>, Stdio)> {
     Ok((Arc::new(socket), Stdio::from(helper)))
 }
 
-fn read_buffers(socket: Arc<OwnedFd>, mut buffer: crate::camera_dmabuf::Buffer, feed: &Session) -> io::Result<()> {
+fn read_buffers(socket: Arc<OwnedFd>, mut frame: Frame, feed: &Session) -> io::Result<()> {
+    let frames = feed.lock().unwrap().frames.clone();
     loop {
-        feed.lock().unwrap().frame = Some(Arc::new(Frame {
-            clockwise: buffer.clockwise, time: buffer.captured, pixels: Pixels::Camera(buffer),
-        }));
-        buffer = crate::camera_dmabuf::Buffer::receive(&socket)?;
+        frames.publish(frame);
+        frame = crate::camera_dmabuf::receive(&socket)?;
     }
 }
 
 fn start_viewfinder(lens: &str, feed: Session) -> io::Result<Preview> {
-    use crate::camera_dmabuf::Buffer;
     let (socket, helper) = camera_socket()?;
     let mut child = Command::new(VIEWFINDER).arg(lens).stdin(helper).stdout(Stdio::null()).spawn()?;
     // Confirm the device/format works before switching away from the RGB helper.
     let mut pollfd = libc::pollfd { fd: socket.as_raw_fd(), events: libc::POLLIN, revents: 0 };
     let first = if unsafe { libc::poll(&mut pollfd, 1, 4500) } > 0 {
-        Buffer::receive(&socket)
+        crate::camera_dmabuf::receive(&socket)
     } else { Err(io::ErrorKind::TimedOut.into()) };
     let first = match first {
         Ok(buffer) => buffer,
@@ -180,7 +146,7 @@ fn start(lens: &str, feed: Session, record: Option<(u32, bool, mpsc::Sender<Requ
     let ended = record.map(|(_, _, tx)| (tx, child.id()));
     let reader = std::thread::spawn(move || {
         let result = match socket {
-            Some(socket) => crate::camera_dmabuf::Buffer::receive(&socket)
+            Some(socket) => crate::camera_dmabuf::receive(&socket)
                 .and_then(|first| read_buffers(socket, first, &reader_feed)),
             None => read_frames(pipe.unwrap(), &reader_feed),
         };
@@ -302,7 +268,7 @@ pub(crate) fn wire(ui: &AppWindow) {
                 Request::RearStill(feed, rotation) => {
                     let result = rear_still(rotation);
                     let mut state = feed.lock().unwrap();
-                    state.frame = None;
+                    state.frames.clear();
                     state.error = None;
                     state.saved = Some(match result {
                         Ok(()) => "Saved to Pictures/Camera".into(),
@@ -381,7 +347,7 @@ pub(crate) fn wire(ui: &AppWindow) {
             cam.set_message(error.as_str().into());
             return;
         }
-        let Some(frame) = feed.frame.clone() else { return };
+        let Some(frame) = feed.frames.get() else { return };
         drop(feed);
         if frame.time.elapsed() > Duration::from_secs(2) {
             cam.set_preview(Image::default());
@@ -391,31 +357,12 @@ pub(crate) fn wire(ui: &AppWindow) {
         }
         let degrees = (frame.clockwise + 360 - crate::ctl_rotate::current()) % 360;
         if picture.borrow().as_ref().is_some_and(|p| Arc::ptr_eq(&p.frame, &frame) && p.degrees == degrees) { return; }
-        let (image, texture) = match &frame.pixels {
-            Pixels::Rgb(pixels) => (Image::from_rgb8(pixels.clone()), None),
-            Pixels::Camera(buffer) => match buffer.texture() {
-                Some((image, tex)) => {
-                    if picture.borrow().as_ref().is_none_or(|p| p.texture.is_none()) {
-                        eprintln!("camera: presenting camera DMA buffers on GPU");
-                    }
-                    (image, Some(tex))
-                }
-                None => {
-                    let Ok(rgb) = buffer.snapshot() else { return };
-                    let pixels = SharedPixelBuffer::clone_from_slice(rgb.as_raw(), rgb.width(), rgb.height());
-                    (Image::from_rgb8(pixels), None)
-                }
-            }
-        };
-        let inset = match (&frame.pixels, &texture) {
-            (Pixels::Camera(buffer), Some(_)) => buffer.inset(),
-            _ => 0,
-        };
-        cam.set_preview_inset(inset as i32);
+        let Ok((image, presented)) = Presented::new(frame, degrees, picture.borrow().as_ref()) else { return };
+        cam.set_preview_crop(presented.crop.clone());
         cam.set_preview_rotation(degrees as i32);
         cam.set_preview(image);
         cam.set_ready(true);
-        *picture.borrow_mut() = Some(Presented { frame, degrees, texture });
+        *picture.borrow_mut() = Some(presented);
     });
     let weak = ui.as_weak();
     cam.on_capture(move || {
@@ -450,7 +397,7 @@ pub(crate) fn wire(ui: &AppWindow) {
         cam.set_message("Saving…".into());
         std::thread::spawn(move || {
             let dir = crate::files::home().join("Pictures/Camera");
-            let snapshot = frame.pixels.snapshot().map_err(Box::<dyn std::error::Error>::from);
+            let snapshot = frame.snapshot().map_err(Box::<dyn std::error::Error>::from);
             let result = match snapshot.and_then(|rgb| save_photo(&rgb, degrees, &dir)) {
                 Ok(_) => "Saved to Pictures/Camera".into(),
                 Err(e) => format!("Couldn't save photo: {e}"),

@@ -1,9 +1,9 @@
 //! Camera: libcamera through GStreamer (libcamerasrc). The phone's sensors
 //! come from the device tree (each one says where it faces and how it is
-//! turned on the board), the picture is turned upright here before it goes
-//! to the interface, to the photo or to the video file.
+//! turned on the board). The viewfinder rotates in the renderer; photos and
+//! recordings are turned upright when they are saved.
 //!
-//! Preview: 1280x960 frames, turned, to an appsink in RGBA.
+//! Preview: packed RGB(A/x) frames to an appsink, retaining the capture buffer.
 //! Photo: the preview stops, the camera runs once more at the sensor's full
 //! size for a few frames (the exposure settles), the last one is saved as
 //! JPEG in ~/Pictures.
@@ -238,6 +238,7 @@ pub use real::{Preview, Rec, Still};
 #[cfg(feature = "native")]
 mod real {
     use super::{flip_method, CamInfo};
+    use crate::camera_preview::{Frame, Latest};
     use crate::media;
     use gstreamer as gst;
     use gstreamer::prelude::*;
@@ -259,23 +260,21 @@ mod real {
         gst::Caps::builder("video/x-raw").field("format", "RGBA").field("width", w as i32).field("height", h as i32).build()
     }
 
-    fn appsink<F>(on_frame: F) -> gst_app::AppSink
+    fn appsink<F>(on_sample: F) -> gst_app::AppSink
     where
-        F: Fn(u32, u32, Vec<u8>) + Send + Sync + 'static,
+        F: Fn(&gst::Sample) + Send + Sync + 'static,
     {
         let sink = gst_app::AppSink::builder()
-            .caps(&gst::Caps::builder("video/x-raw").field("format", "RGBA").build())
             .max_buffers(1)
             .drop(true)
             .sync(false)
+            .enable_last_sample(false)
             .build();
         sink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
                 .new_sample(move |s| {
                     let sample = s.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-                    if let Some((w, h, data)) = media::sample_rgba(&sample) {
-                        on_frame(w, h, data);
-                    }
+                    on_sample(&sample);
                     Ok(gst::FlowSuccess::Ok)
                 })
                 .build(),
@@ -307,14 +306,50 @@ mod real {
             if !media::gst_ready() {
                 return Err("GStreamer not available".into());
             }
+            let sink = appsink(move |sample| {
+                if let Some((w, h, rgba)) = media::sample_rgba(sample) { on_frame(w, h, rgba); }
+            });
+            Self::pipeline(cam, rec, sink, Some(flip_method(rot, mirror)))
+        }
+
+        pub(crate) fn viewfinder(cam: &CamInfo, rot: u32, rec: Option<Rec>, frames: &Latest) -> Result<Self, String> {
+            if !media::gst_ready() { return Err("GStreamer not available".into()); }
+            let publish = frames.publisher();
+            let sink = appsink(move |sample| {
+                if let Some(frame) = Frame::from_sample(sample, rot, Instant::now()) {
+                    publish(frame);
+                }
+            });
+            // libcamerasrc copies padded frames into system memory unless the
+            // sink agrees to read the producer's per-buffer plane layout.
+            sink.static_pad("sink").unwrap().add_probe(gst::PadProbeType::QUERY_DOWNSTREAM, |_, probe| {
+                if let Some(gst::QueryViewMut::Allocation(query)) = probe.query_mut().map(|q| q.view_mut()) {
+                    query.add_allocation_meta::<gstreamer_video::VideoMeta>(None);
+                    query.add_allocation_meta::<gstreamer_video::VideoCropMeta>(None);
+                    return gst::PadProbeReturn::Handled;
+                }
+                gst::PadProbeReturn::Ok
+            });
+            Self::pipeline(cam, rec, sink, None)
+        }
+
+        fn pipeline(cam: &CamInfo, rec: Option<Rec>, sink: gst_app::AppSink, cpu_flip: Option<&str>) -> Result<Self, String> {
             let pipe = gst::Pipeline::new();
             let src = source(cam)?;
             let caps = make("capsfilter")?;
-            caps.set_property("caps", rgba_caps(1280, 960));
-            let flip = make("videoflip")?;
-            flip.set_property_from_str("method", flip_method(rot, mirror));
-            let sink = appsink(on_frame);
-            pipe.add_many([&src, &caps, &flip, sink.upcast_ref()]).map_err(|e| e.to_string())?;
+            let mut formats = rgba_caps(1280, 960);
+            if cpu_flip.is_none() {
+                formats.make_mut().structure_mut(0).unwrap().set("format", gst::List::new(["RGBA", "RGBx"]));
+            }
+            caps.set_property("caps", formats);
+            pipe.add_many([&src, &caps, sink.upcast_ref()]).map_err(|e| e.to_string())?;
+            let display = if let Some(method) = cpu_flip {
+                let flip = make("videoflip")?;
+                flip.set_property_from_str("method", method);
+                pipe.add(&flip).map_err(|e| e.to_string())?;
+                flip.link(&sink).map_err(|e| e.to_string())?;
+                flip
+            } else { sink.upcast() };
             let recording = rec.is_some();
             if let Some(r) = rec {
                 let tee = make("tee")?;
@@ -339,7 +374,7 @@ mod real {
                 file.set_property("location", r.path.to_string_lossy().to_string());
                 pipe.add_many([&tee, &q1, &q2, &vflip, &conv, &i420, &enc, &parse, &mux, &file]).map_err(|e| e.to_string())?;
                 gst::Element::link_many([&src, &caps, &tee]).map_err(|e| e.to_string())?;
-                gst::Element::link_many([&tee, &q1, &flip, sink.upcast_ref()]).map_err(|e| e.to_string())?;
+                gst::Element::link_many([&tee, &q1, &display]).map_err(|e| e.to_string())?;
                 gst::Element::link_many([&tee, &q2, &vflip, &conv, &i420, &enc, &parse, &mux]).map_err(|e| e.to_string())?;
                 mux.link(&file).map_err(|e| e.to_string())?;
                 if r.audio {
@@ -354,7 +389,7 @@ mod real {
                     gst::Element::link_many([&asrc, &aconv, &ares, &acaps, &aq, &aenc, &mux]).map_err(|e| e.to_string())?;
                 }
             } else {
-                gst::Element::link_many([&src, &caps, &flip, sink.upcast_ref()]).map_err(|e| e.to_string())?;
+                gst::Element::link_many([&src, &caps, &display]).map_err(|e| e.to_string())?;
             }
             pipe.set_state(gst::State::Playing).map_err(|e| format!("camera did not start: {e}"))?;
             Ok(Preview { pipe, recording, started: Instant::now() })

@@ -424,13 +424,15 @@ export global Notes {
     callback close-list(int);
 }
 
+export struct CameraCrop { x: int, y: int, w: int, h: int }
+
 export global HelperCam {
     in property <bool> available: false;
     in property <bool> video-available;
     in-out property <bool> video-mode;
     in property <bool> recording;
     in property <int> preview-rotation;
-    in property <int> preview-inset;
+    in property <CameraCrop> preview-crop;
     in property <bool> ready;
     in property <bool> saving;
     in property <image> preview;
@@ -445,8 +447,12 @@ export global Cam {
     in property <bool> available: false;
     // a problem to show over the picture ("" = none)
     in property <string> message: "Camera sensor not supported on this model yet";
-    // the preview, already turned upright
+    // Untouched capture pixels; the viewfinder applies these display transforms.
     in property <image> frame;
+    in property <CameraCrop> frame-crop;
+    in property <int> frame-rotation;
+    in property <bool> frame-mirror;
+    callback refresh();
     // frames are coming in
     in property <bool> live: false;
     // "12 MP · 4:3"

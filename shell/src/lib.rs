@@ -25,6 +25,8 @@ pub mod ctl_battery;
 #[cfg(feature = "native")]
 mod camera_dmabuf;
 #[cfg(feature = "native")]
+mod camera_preview;
+#[cfg(feature = "native")]
 mod ctl_camera_helper;
 #[cfg(feature = "native")]
 pub mod ctl_wl;

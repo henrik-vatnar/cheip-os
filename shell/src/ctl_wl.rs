@@ -1466,7 +1466,7 @@ pub fn key(ui: &AppWindow, t: &str) -> bool {
 pub(crate) mod gpu {
     use std::cell::RefCell;
     use std::num::NonZeroU32;
-    use std::os::fd::{AsRawFd, OwnedFd};
+    use std::os::fd::AsRawFd;
 
     pub struct Tex {
         pub tex: NonZeroU32,
@@ -1574,7 +1574,7 @@ pub(crate) mod gpu {
         fns().is_some()
     }
 
-    pub fn import(w: i32, h: i32, fourcc: u32, modifier: u64, fd: &OwnedFd, offset: u32, stride: u32) -> Option<Tex> {
+    pub fn import(w: i32, h: i32, fourcc: u32, modifier: u64, fd: &impl AsRawFd, offset: u32, stride: u32) -> Option<Tex> {
         let f = fns()?;
         unsafe {
             // the shell's GL context stays current on the UI thread between frames
@@ -1612,10 +1612,13 @@ pub(crate) mod gpu {
             (f.param)(0x0DE1, 0x2800, 0x2601); // MAG_FILTER LINEAR
             (f.param)(0x0DE1, 0x2802, 0x812F); // WRAP_S CLAMP_TO_EDGE
             (f.param)(0x0DE1, 0x2803, 0x812F); // WRAP_T
+            (f.get_error)();
             (f.target)(0x0DE1, image);
+            let bound_image = (f.get_error)() == 0;
             (f.bind)(0x0DE1, bound as u32);
             (f.active)(active as u32);
-            let Some(tex) = NonZeroU32::new(tex) else {
+            let Some(tex) = NonZeroU32::new(tex).filter(|_| bound_image) else {
+                (f.del)(1, &tex);
                 (f.destroy)(dpy, image);
                 return None;
             };

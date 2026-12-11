@@ -8,14 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::camera::{self, CamInfo, Preview, Rec, Still};
+use crate::camera_preview::{Latest, Presented};
 use crate::controller::ui_handle;
 use crate::{AppWindow, Cam, Shell};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
 
 /// A photo is being taken: the preview stays off until the frame is in
 static CAPTURING: AtomicBool = AtomicBool::new(false);
-/// A frame is on its way to the interface: newer ones wait their turn
-static PENDING: AtomicBool = AtomicBool::new(false);
 /// The microphone works in recordings (off after one failed)
 static REC_AUDIO: AtomicBool = AtomicBool::new(true);
 
@@ -26,6 +25,8 @@ struct St {
     /// The rear lens to go back to from the front camera
     rear: usize,
     preview: Option<Preview>,
+    frames: Latest,
+    shown: Option<Presented>,
     /// Screen rotation the preview was started for
     ui_rot: u32,
     retry_at: Option<Instant>,
@@ -42,17 +43,22 @@ fn image(w: u32, h: u32, data: &[u8]) -> Image {
     Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(data, w, h))
 }
 
-fn on_frame(w: u32, h: u32, data: Vec<u8>) {
-    if PENDING.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    let _ = slint::invoke_from_event_loop(move || {
-        PENDING.store(false, Ordering::Release);
-        if let Some(ui) = ui_handle() {
-            let c = ui.global::<Cam>();
-            c.set_frame(image(w, h, &data));
-            c.set_live(true);
-        }
+fn refresh() {
+    let Some(ui) = ui_handle() else { return };
+    ST.with(|st| {
+        let mut s = st.borrow_mut();
+        if s.preview.is_none() { return; }
+        let Some(frame) = s.frames.get() else { return };
+        if s.shown.as_ref().is_some_and(|p| std::sync::Arc::ptr_eq(&frame, &p.frame)) { return; }
+        let degrees = frame.clockwise;
+        let Ok((image, shown)) = Presented::new(frame, degrees, s.shown.as_ref()) else { return };
+        let c = ui.global::<Cam>();
+        c.set_frame_rotation(degrees as i32);
+        c.set_frame_mirror(c.get_front());
+        c.set_frame_crop(shown.crop.clone());
+        c.set_frame(image);
+        c.set_live(true);
+        s.shown = Some(shown);
     });
 }
 
@@ -79,7 +85,17 @@ fn push_labels(ui: &AppWindow, s: &St) {
     c.set_has_flash(!cam.front && camera::torch_led().is_some());
 }
 
-fn stop_preview(s: &mut St) {
+fn clear_frame(ui: &AppWindow, s: &mut St) {
+    let c = ui.global::<Cam>();
+    c.set_live(false);
+    c.set_frame(Image::default());
+    s.shown = None;
+    // A late callback from a previous session can only write its own slot.
+    s.frames = Latest::default();
+}
+
+fn stop_preview(ui: &AppWindow, s: &mut St) {
+    clear_frame(ui, s);
     if let Some(p) = s.preview.take() {
         p.finish();
     }
@@ -90,7 +106,7 @@ fn stop_all(ui: &AppWindow, s: &mut St) {
     if s.preview.as_ref().is_some_and(|p| p.recording) {
         stop_recording(ui, s);
     }
-    stop_preview(s);
+    stop_preview(ui, s);
     camera::set_torch(false);
     ui.global::<Cam>().set_live(false);
 }
@@ -105,7 +121,7 @@ fn start_preview(ui: &AppWindow, s: &mut St) {
     }
     s.ui_rot = crate::ctl_rotate::current();
     let rot = total_rot(&cam, s.ui_rot);
-    match Preview::start(&cam, rot, cam.front, None, on_frame) {
+    match Preview::viewfinder(&cam, rot, None, &s.frames) {
         Ok(p) => {
             s.preview = Some(p);
             s.retry_at = None;
@@ -125,13 +141,13 @@ fn start_preview(ui: &AppWindow, s: &mut St) {
 
 fn start_recording(ui: &AppWindow, s: &mut St) {
     let Some(cam) = s.cams.get(s.idx).cloned() else { return };
-    stop_preview(s);
+    stop_preview(ui, s);
     let path = camera::new_path("Videos", "VID", "mp4");
     s.ui_rot = crate::ctl_rotate::current();
     let rot = total_rot(&cam, s.ui_rot);
     let audio = REC_AUDIO.load(Ordering::Relaxed) && crate::perms::allowed("camera", "mic");
     let rec = Rec { path: &path, rot, audio };
-    match Preview::start(&cam, rot, cam.front, Some(rec), on_frame) {
+    match Preview::viewfinder(&cam, rot, Some(rec), &s.frames) {
         Ok(p) => {
             eprintln!("camera: recording {} (audio {audio})", path.display());
             s.preview = Some(p);
@@ -159,9 +175,20 @@ fn stop_recording(ui: &AppWindow, s: &mut St) {
     let Some(p) = s.preview.take() else { return };
     let c = ui.global::<Cam>();
     c.set_recording(false);
-    // the last preview frame stands for the video in the thumbnail
-    c.set_last(c.get_frame());
-    c.set_has_last(true);
+    // A thumbnail outlives the capture session; don't retain a borrowed GL
+    // texture (or a slot in the camera pool) for it.
+    if let Some(shown) = &s.shown {
+        if let Ok(rgb) = shown.frame.snapshot() {
+            let thumb = image::DynamicImage::ImageRgb8(rgb).thumbnail(160, 160);
+            let thumb = match shown.degrees {
+                90 => thumb.rotate90(), 180 => thumb.rotate180(), 270 => thumb.rotate270(), _ => thumb,
+            };
+            let thumb = if c.get_front() { thumb.fliph() } else { thumb }.to_rgba8();
+            c.set_last(image(thumb.width(), thumb.height(), thumb.as_raw()));
+            c.set_has_last(true);
+        }
+    }
+    clear_frame(ui, s);
     let path = s.rec_path.take();
     // closing the file takes a moment: off the interface thread, and the
     // preview waits until the camera is free again
@@ -183,7 +210,7 @@ fn take_photo(ui: &AppWindow, s: &mut St) {
     }
     c.set_busy(true);
     CAPTURING.store(true, Ordering::Release);
-    stop_preview(s);
+    stop_preview(ui, s);
     let rot = total_rot(&cam, crate::ctl_rotate::current());
     let wide = c.get_aspect() == 1;
     let flash = c.get_flash() == 1 && !cam.front;
@@ -308,6 +335,7 @@ fn tick() {
                     // the microphone failed: the same video again without sound
                     REC_AUDIO.store(false, Ordering::Relaxed);
                     let path = s.rec_path.take();
+                    clear_frame(&ui, &mut s);
                     s.preview.take();
                     if let Some(path) = path {
                         let _ = std::fs::remove_file(path);
@@ -317,7 +345,7 @@ fn tick() {
                     if recording {
                         stop_recording(&ui, &mut s);
                     }
-                    stop_preview(&mut s);
+                    stop_preview(&ui, &mut s);
                     c.set_message(crate::i18n::tr("Camera stopped").into());
                     s.retry_at = Some(Instant::now() + Duration::from_secs(3));
                 }
@@ -328,7 +356,7 @@ fn tick() {
                 c.set_rec_time(format!("{}:{:02}", t / 60, t % 60).into());
             } else if crate::ctl_rotate::current() != s.ui_rot {
                 // the phone turned: the picture turns with it
-                stop_preview(&mut s);
+                stop_preview(&ui, &mut s);
             }
             return;
         }
@@ -345,7 +373,7 @@ fn switch_to(ui: &AppWindow, idx: usize) {
         if idx == s.idx || idx >= s.cams.len() || s.preview.as_ref().is_some_and(|p| p.recording) {
             return;
         }
-        stop_preview(&mut s);
+        stop_preview(ui, &mut s);
         camera::set_torch(false);
         s.idx = idx;
         if !s.cams[idx].front {
@@ -365,6 +393,7 @@ pub fn wire(ui: &AppWindow, live: bool) {
     }
     let c = ui.global::<Cam>();
     c.set_available(!cams.is_empty());
+    c.on_refresh(refresh);
     ST.with(|st| {
         let mut s = st.borrow_mut();
         s.cams = cams;

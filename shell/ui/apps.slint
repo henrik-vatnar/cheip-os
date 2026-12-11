@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Sys, Shell, Cal, Notes, Cam, HelperCam, EventItem, NoteItem, CheckRow, ShareG } from "data.slint";
+import { Sys, Shell, Cal, Notes, Cam, HelperCam, CameraCrop, EventItem, NoteItem, CheckRow, ShareG } from "data.slint";
 import { Icon, Icons, StatusBar, Badge, RoundButton, PillButton, Card, Field, Fab, EmptyState, AppGear, Segmented, CheipLoader, BottomSheet } from "components.slint";
 import { TimePicker } from "clock.slint";
 
@@ -523,6 +523,34 @@ component CamChip inherits Rectangle {
 // The camera, laid out as Camera Lite: a row of chips on top (flash, timer,
 // format, grid, options), the picture with its lens pills, the modes, then
 // the last photo, the shutter and the switch between front and back
+component CameraPicture inherits Rectangle {
+    in property <image> source;
+    in property <CameraCrop> crop;
+    in property <int> degrees;
+    in property <bool> mirror;
+    in property <bool> fill-view;
+    Rectangle {
+        width: parent.width; height: parent.height;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        transform-scale-x: root.mirror ? -1 : 1;
+        Image {
+            property <bool> quarter-turn: mod(root.degrees, 180) != 0;
+            width: self.quarter-turn ? parent.height : parent.width;
+            height: self.quarter-turn ? parent.width : parent.height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            transform-origin: { x: self.width / 2, y: self.height / 2 };
+            transform-rotation: root.degrees * 1deg;
+            source: root.source;
+            image-fit: root.fill-view ? ImageFit.cover : ImageFit.contain;
+            source-clip-x: root.crop.x;
+            source-clip-y: root.crop.y;
+            source-clip-width: root.crop.w > 0 ? root.crop.w : self.source.width;
+            source-clip-height: root.crop.h > 0 ? root.crop.h : self.source.height;
+        }
+    }
+}
+
 export component HelperCameraApp inherits Rectangle {
     background: Theme.bg;
     // landscape (a turned phone, a tablet on its side): the picture on the
@@ -540,18 +568,10 @@ export component HelperCameraApp inherits Rectangle {
         width: root.land ? parent.width - 16px - 112px : parent.width - 16px;
         height: root.land ? parent.height - 78px - 16px : parent.height - 80px - root.ctl-h - 12px;
         border-radius: 12px; background: #161616; clip: true;
-        if HelperCam.ready: Image {
-            property <bool> quarter-turn: mod(HelperCam.preview-rotation, 180) != 0;
-            width: self.quarter-turn ? parent.height : parent.width;
-            height: self.quarter-turn ? parent.width : parent.height;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            transform-origin: { x: self.width / 2, y: self.height / 2 };
-            transform-rotation: HelperCam.preview-rotation * 1deg;
-            source: HelperCam.preview; image-fit: contain;
-            source-clip-x: HelperCam.preview-inset;
-            source-clip-width: self.source.width - 2 * HelperCam.preview-inset;
-            source-clip-height: self.source.height;
+        if HelperCam.ready: CameraPicture {
+            width: parent.width; height: parent.height;
+            source: HelperCam.preview; crop: HelperCam.preview-crop;
+            degrees: HelperCam.preview-rotation;
         }
         if HelperCam.message != "" || !HelperCam.ready: Text {
             y: parent.height - 40px; width: parent.width; height: 40px;
@@ -595,6 +615,7 @@ export component HelperCameraApp inherits Rectangle {
 
 export component CameraApp inherits Rectangle {
     background: #000;
+    Timer { interval: 33ms; running: Cam.available && Shell.app-open && !Shell.screen-off; triggered => { Cam.refresh(); } }
     // landscape (a turned phone, a tablet on its side): the picture on the
     // left, the controls in a column on the right, like a real camera
     property <bool> land: root.width > root.height;
@@ -646,9 +667,10 @@ export component CameraApp inherits Rectangle {
         width: root.pw; height: root.ph;
         border-radius: 4px; background: #101010; clip: true;
         animate width, height, x, y { duration: 260ms; easing: Theme.ease; }
-        if Cam.live: Image {
+        if Cam.live: CameraPicture {
             width: parent.width; height: parent.height;
-            source: Cam.frame; image-fit: cover;
+            source: Cam.frame; crop: Cam.frame-crop; degrees: Cam.frame-rotation;
+            mirror: Cam.frame-mirror; fill-view: true;
         }
         // rule of thirds
         if Cam.grid: Rectangle {
