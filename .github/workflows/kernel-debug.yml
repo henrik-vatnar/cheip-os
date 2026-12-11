@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -52,9 +52,12 @@ jobs:
         run: make ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- -j"$(nproc)" zImage dtbs
 
       - name: Boot images
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -e
-          curl -fsSL -o img.xz "https://github.com/${GITHUB_REPOSITORY}/releases/download/v0.4.11/dist-qcom-msm8226.img.xz"
+          # the initramfs from the stable release (v0.4.11 lost its image: 404)
+          gh release download "v$(tr -d ' \n' < STABLE)" --repo "$GITHUB_REPOSITORY" -p dist-qcom-msm8226.img.xz -O img.xz
           xz -dc img.xz | dd of=boot.part bs=512 skip=2048 count=997376 iflag=fullblock status=none
           rm img.xz
           debugfs -R "dump /initramfs initramfs" boot.part

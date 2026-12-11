@@ -10,6 +10,17 @@ the Camera app (all three cameras: preview, photos, video with sound)
 and the sensors (accelerometer, light, proximity, compass, read from the
 sensor DSP) work; SSH over USB, stable UFS storage.
 
+Tested with 0.6.37 from the web installer (2026-12-10): it boots from RAM
+and, flashed to `boot_a`, starts by itself with no PC attached; Settings >
+About shows 0.6.37, the screen is smooth, Wi-Fi gets online and comes back
+by itself after a restart. Two things fail because the shell now runs as
+the normal user (not specific to this phone): joining a Wi-Fi network with
+a password from Settings (the shell cannot write to
+`/etc/NetworkManager/system-connections/`) and the camera preview stays
+black (libcamera cannot open `/dev/dma_heap/*` or `/dev/udmabuf`, both
+root-only). With those device nodes in the `video` group the camera works
+again.
+
 ## Screenshots
 
 Taken on the phone (power and volume down), scaled to half size.
@@ -54,6 +65,10 @@ pmbootstrap export
 Slot a is used, slot b (LineageOS here) is never written. Back up `boot_a`,
 `dtbo_a` and `OP_a` first if you want slot a back later.
 
+The [web installer](https://cheipstudio-cmyk.github.io/cheip-os/install.html)
+does steps 1 to 4 below with the images the release builds (Chrome or Edge,
+phone in fastboot). Step 5 is still done by hand.
+
 1. Phone off, hold Vol Down and plug in USB: fastboot.
 2. Empty dtbo on slot a, so LG's bootloader does not lay its overlays over
    the mainline device tree, and make slot a active:
@@ -77,8 +92,12 @@ Slot a is used, slot b (LineageOS here) is never written. Back up `boot_a`,
    ```sh
    fastboot reboot bootloader
    fastboot boot boot.img
-   ssh user@172.16.42.1
    ```
+
+   The release images have the user `cheip` (first password 147147, the
+   phone asks to change it). Over USB, `172.16.42.1` takes SSH keys only;
+   a password login works on the phone's IPv6 link-local address on the
+   same USB link (`ssh cheip@fe80::...%<interface>`).
 
 5. Once it works, flash it so the phone starts Cheip OS by itself:
 

@@ -10,6 +10,13 @@ for f in /etc/NetworkManager/conf.d/cheip-wifi.conf /etc/doas.d/cheip.conf \
 	/etc/init.d/cheip-usb /etc/modprobe.d/cheip-gpu.conf /etc/sysctl.d/90-cheip.conf; do
 	[ -e "$f.apk-new" ] && mv -f "$f.apk-new" "$f"
 done
+# An installed update wins over a test build: a test shell left in
+# shell.env kept running after the 0.6.35 update, so the phone still said
+# 0.6.34 and offered the same update again
+if grep -q '^CHEIP_SHELL_BIN=' /var/lib/cheip/shell.env 2>/dev/null; then
+	sed -i '/^CHEIP_SHELL_BIN=/d; /test-shell-tried/d' /var/lib/cheip/shell.env
+	rm -f /var/lib/cheip/cheip-shell-test
+fi
 # Boot logo: cheip-bootfix writes Theme=cheip in plymouthd.conf and rebuilds
 # the initramfs when it is missing. A changed theme clears it so it is rebuilt
 T=/usr/share/plymouth/themes/cheip

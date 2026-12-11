@@ -154,6 +154,7 @@ pub fn show(ui: &AppWindow, id: &str) {
     g.set_installed(!controller::removed(id));
     g.set_has_update(up.is_some());
     g.set_options(ModelRc::new(VecModel::from(rows(ui, id))));
+    g.set_credits(crate::credits::app(id).join(", ").into());
     g.set_open(true);
 }
 

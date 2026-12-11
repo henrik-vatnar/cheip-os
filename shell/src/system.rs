@@ -1272,6 +1272,52 @@ pub fn wifi_scan() -> Result<Vec<WifiNet>, String> {
         .map(|o| parse_wifi(&String::from_utf8_lossy(&o.stdout)))
 }
 
+/// What Battery Saver does on this phone, the same plan cheip-helper
+/// applies: (cores left on, cores in all, top speed in kHz). One cluster:
+/// half the cores; big.LITTLE: only the slowest cluster. Top speed: the
+/// highest step at or below 67% of that cluster's own top
+pub fn saver_plan() -> (usize, usize, u32) {
+    let c = Path::new("/sys/devices/system/cpu");
+    let total = fs::read_dir(c)
+        .map(|rd| rd.flatten().filter(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.strip_prefix("cpu").map(|r| !r.is_empty() && r.chars().all(|x| x.is_ascii_digit())).unwrap_or(false)
+        }).count())
+        .unwrap_or(4)
+        .max(1);
+    let mut pols: Vec<PathBuf> = fs::read_dir(c.join("cpufreq"))
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.file_name().map(|n| n.to_string_lossy().starts_with("policy")).unwrap_or(false)).collect())
+        .unwrap_or_default();
+    if pols.is_empty() {
+        pols.push(c.join("cpu0/cpufreq"));
+    }
+    let num = |p: &Path, f: &str| -> u32 { fs::read_to_string(p.join(f)).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0) };
+    let slow = pols.iter().min_by_key(|p| num(p, "cpuinfo_max_freq")).cloned().unwrap_or_else(|| c.join("cpu0/cpufreq"));
+    let on = if pols.len() > 1 {
+        let r = fs::read_to_string(slow.join("related_cpus")).unwrap_or_default();
+        r.split_whitespace().count().max(1)
+    } else {
+        total.div_ceil(2)
+    };
+    let mut fr: Vec<u32> = fs::read_to_string(slow.join("scaling_available_frequencies")).unwrap_or_default().split_whitespace().filter_map(|v| v.parse().ok()).collect();
+    fr.sort();
+    let khz = match fr.last() {
+        Some(&mx) => {
+            let lim = (mx as u64 * 67 / 100) as u32;
+            fr.iter().copied().filter(|f| *f <= lim).max().unwrap_or(fr[0])
+        }
+        None => 787_200,
+    };
+    (on, total, khz)
+}
+
+/// Battery Saver in words for this phone: "2 of 4 cores, up to 787 MHz"
+pub fn saver_words() -> String {
+    let (on, total, khz) = saver_plan();
+    let speed = if khz >= 1_000_000 { format!("{:.2} GHz", khz as f32 / 1_000_000.0) } else { format!("{} MHz", khz / 1000) };
+    crate::i18n::tr("%1 of %2 cores, up to %3").replace("%1", &on.to_string()).replace("%2", &total.to_string()).replace("%3", &speed)
+}
+
 pub fn wifi_connect(ssid: &str, password: &str) -> Result<(), String> {
     let connector = Path::new("/usr/libexec/cheip/wifi-connect");
     if connector.exists() {
@@ -1300,6 +1346,33 @@ pub fn wifi_connect(ssid: &str, password: &str) -> Result<(), String> {
     }
     let bytes: String = ssid.bytes().map(|b| format!("{b};")).collect();
     let psk: String = password.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+    // The shell runs as the phone's user (0.6.36): the keyfile folder is
+    // root's, so the helper writes it, the password on its stdin
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } != 0 {
+        use std::io::Write;
+        let ssid_line = ssid.replace(['\n', '\r'], " ");
+        let mut child = Command::new("doas")
+            .args(["-n", "/usr/libexec/cheip/cheip-helper", "wifi-connect"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|_| "Connection failed".to_string())?;
+        if let Some(mut i) = child.stdin.take() {
+            let _ = write!(i, "{ssid_line}\n{uuid}\n{bytes}\n{psk}\n");
+        }
+        let out = child.wait_with_output().map_err(|_| "Connection failed".to_string())?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        return if err.contains("Secrets were required") || err.contains("secrets") || err.contains("802-1X") {
+            Err("Wrong password".into())
+        } else {
+            Err("Connection failed".into())
+        };
+    }
     let file = format!("/etc/NetworkManager/system-connections/cheip-{uuid}.nmconnection");
     let body = format!(
         "[connection]\nid={}\nuuid={uuid}\ntype=wifi\nautoconnect=true\n\n[wifi]\nmode=infrastructure\nssid={bytes}\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk={psk}\n\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n",

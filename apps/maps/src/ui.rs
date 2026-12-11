@@ -12,14 +12,17 @@ use std::rc::Rc;
 
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
+use super::nav3d;
 use super::net::{self, Place, Route};
 use super::tiles::{Done, Key, Tiles};
 use super::Win;
-use crate::{MapLabel, MapPlace, MapStep, MapTile, Maps};
+use crate::{MapLabel, MapMark, MapPlace, MapStep, MapTile, Maps};
 
 /// What the system gives the app: position, voice, language
 pub struct Host {
     pub location: fn() -> Option<(f64, f64)>,
+    /// the screen is on (with it off the map asks for no position, unless guiding)
+    pub awake: fn() -> bool,
     pub gps_on: fn() -> bool,
     pub gps_enable: fn(&Win),
     pub speak: fn(&str),
@@ -167,6 +170,8 @@ struct St {
     me: Option<(f64, f64)>,
     pin: Option<Place>,
     results: Vec<Place>,
+    /// the results stand on the map as red dots
+    marks: bool,
     route: Option<Route>,
     dest: Option<Place>,
     nav: Nav,
@@ -192,6 +197,7 @@ impl Default for St {
             me: None,
             pin: None,
             results: Vec::new(),
+            marks: false,
             route: None,
             dest: None,
             nav: Nav::default(),
@@ -207,6 +213,8 @@ thread_local! {
     static ST: Rc<RefCell<St>> = Rc::new(RefCell::new(St::default()));
     static SOON: slint::Timer = slint::Timer::default();
     static TOAST: slint::Timer = slint::Timer::default();
+    /// a 3D picture is on its way to the screen: the painter waits for it
+    static SHOWN: std::sync::Arc<std::sync::atomic::AtomicBool> = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 }
 
 fn st() -> Rc<RefCell<St>> {
@@ -363,6 +371,15 @@ fn refresh(ui: &Win, anchor: bool) {
     } else {
         m.set_has_me(false);
     }
+    let mk: Vec<MapMark> = if s.marks && !m.get_navigating() {
+        s.results.iter().map(|p| {
+            let (x, y) = ap(&s, p.lat, p.lon);
+            MapMark { x, y }
+        }).collect()
+    } else {
+        Vec::new()
+    };
+    m.set_marks(ModelRc::new(VecModel::from(mk)));
     if let Some(p) = s.pin.clone().or_else(|| s.dest.clone()) {
         let (x, y) = ap(&s, p.lat, p.lon);
         m.set_pin_x(x);
@@ -500,8 +517,10 @@ fn location_loop(ui: &Win) {
         let nav = NAV_ON.load(std::sync::atomic::Ordering::Relaxed);
         let alive = ALIVE.load(std::sync::atomic::Ordering::Relaxed);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        // only while the app is on screen, or guiding
-        if nav || now.saturating_sub(alive) < 8 {
+        // only while the app is on screen with the screen lit, or guiding:
+        // left open under a dark screen it kept the GPS and Wi-Fi lookups
+        // going all night (10/12, the 735 flat by the morning)
+        if nav || (now.saturating_sub(alive) < 8 && (h.awake)()) {
             if let Some(p) = (h.location)().filter(|(a, b)| *a != 0.0 || *b != 0.0) {
                 let w = w.clone();
                 let _ = slint::invoke_from_event_loop(move || {
@@ -659,6 +678,7 @@ fn guide(ui: &Win, me: (f64, f64)) {
         }
     }
     let walk = m.get_mode() == 1;
+    feed_3d(ui, &s, &r, bi, bt);
     // off the way: three positions in a row, then a new way from here
     if best > if walk { 35.0 } else { 50.0 } {
         s.nav.off += 1;
@@ -735,9 +755,59 @@ fn guide(ui: &Win, me: (f64, f64)) {
     }
 }
 
+/// The 3D view follows the car along the way: where it is on it now, and
+/// how fast it goes (from the last two fixes)
+fn feed_3d(ui: &Win, s: &St, r: &Route, bi: usize, bt: f64) {
+    let m = ui.global::<Maps>();
+    let Ok(mut f) = nav3d::follow().lock() else { return };
+    let same = f.route.len() == r.points.len() && f.route.first() == r.points.first() && f.route.last() == r.points.last();
+    if !same {
+        f.route = std::sync::Arc::new(r.points.clone());
+        f.cum = std::sync::Arc::new(nav3d::cumulative(&r.points));
+        f.t0 = None;
+        f.v = 0.0;
+    }
+    let seg = if bi + 1 < f.cum.len() { f.cum[bi + 1] - f.cum[bi] } else { 0.0 };
+    let d = f.cum.get(bi).copied().unwrap_or(0.0) + seg * bt;
+    let now = std::time::Instant::now();
+    if let Some(t0) = f.t0 {
+        let dt = now.duration_since(t0).as_secs_f64();
+        if dt > 0.2 {
+            let v = ((d - f.d0) / dt).clamp(0.0, 70.0);
+            f.v = if d < f.d0 { 0.0 } else { f.v * 0.5 + v * 0.5 };
+        }
+    }
+    f.d0 = d;
+    f.t0 = Some(now);
+    f.on = m.get_navigating() && m.get_view_3d();
+    f.awake = HOST.get().is_none_or(|h| (h.awake)());
+    f.dark = s.dark;
+    f.w = m.get_view_w().max(1.0) as u32;
+    f.h = m.get_view_h().max(1.0) as u32;
+    drop(f);
+    let shown = SHOWN.with(|x| x.clone());
+    let w = ui.as_weak();
+    nav3d::start(shown.clone(), move |buf| {
+        let w = w.clone();
+        let shown = shown.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = w.upgrade() {
+                let m = ui.global::<Maps>();
+                m.set_nav_frame(slint::Image::from_rgba8_premultiplied(buf));
+                m.set_nav_3d_ready(true);
+            }
+            shown.store(false, std::sync::atomic::Ordering::Release);
+        });
+    });
+}
+
 fn stop_nav(ui: &Win) {
     let m = ui.global::<Maps>();
     m.set_navigating(false);
+    m.set_nav_3d_ready(false);
+    if let Ok(mut f) = nav3d::follow().lock() {
+        f.on = false;
+    }
     NAV_ON.store(false, std::sync::atomic::Ordering::Relaxed);
     let sw = st();
     let mut s = sw.borrow_mut();
@@ -912,12 +982,118 @@ pub fn wire(ui: &Win) {
                         let sw = st();
                         let mut s = sw.borrow_mut();
                         s.results = list;
+                        s.marks = true;
+                        m.set_near_kind(-1);
                         push_results(&ui, &s);
                     }
                     Err(_) => toast(&ui, &tr("Search is not available now. Check the connection")),
                 }
             });
         });
+    });
+    let w = ui.as_weak();
+    m.on_near(move |k| {
+        let Some(ui) = w.upgrade() else { return };
+        let m = ui.global::<Maps>();
+        // the same chip again: the dots go away
+        if m.get_near_kind() == k {
+            m.set_near_kind(-1);
+            m.set_query("".into());
+            {
+                let sw = st();
+                let mut s = sw.borrow_mut();
+                s.results.clear();
+                s.marks = false;
+                push_results(&ui, &s);
+            }
+            refresh(&ui, true);
+            return;
+        }
+        const TAGS: [&str; 7] = ["amenity=restaurant", "amenity=cafe", "shop=supermarket", "amenity=fuel", "amenity=pharmacy", "amenity=parking", "tourism=hotel"];
+        let Some(tag) = TAGS.get(k as usize).copied() else { return };
+        m.set_near_kind(k);
+        m.set_busy(true);
+        // around you when the phone knows where it is, else around the map
+        let near = {
+            let s = st();
+            let s = s.borrow();
+            s.me.unwrap_or_else(|| {
+                let k0 = scale_px(s.z);
+                unmerc(s.c.0 + m.get_pan_x() as f64 / k0, s.c.1 + m.get_pan_y() as f64 / k0)
+            })
+        };
+        let label = m.get_query().to_string();
+        let w = ui.as_weak();
+        std::thread::spawn(move || {
+            let r = net::nearby(tag, near);
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = w.upgrade() else { return };
+                let m = ui.global::<Maps>();
+                m.set_busy(false);
+                if m.get_near_kind() != k {
+                    return;
+                }
+                match r {
+                    Ok(mut list) if !list.is_empty() => {
+                        for p in list.iter_mut() {
+                            if p.name.is_empty() {
+                                p.name = label.trim_end_matches('s').to_string();
+                            }
+                        }
+                        // the map shows you and the nearest ones
+                        let (mut la0, mut la1, mut lo0, mut lo1) = (near.0, near.0, near.1, near.1);
+                        for p in list.iter().take(8) {
+                            la0 = la0.min(p.lat);
+                            la1 = la1.max(p.lat);
+                            lo0 = lo0.min(p.lon);
+                            lo1 = lo1.max(p.lon);
+                        }
+                        let (w_px, h_px) = ((m.get_view_w() as f64).max(200.0), (m.get_view_h() as f64).max(200.0));
+                        let span_x = ((lo1 - lo0) / 360.0).max(1e-6);
+                        let (y0, y1) = (merc(la1, lo0).1, merc(la0, lo0).1);
+                        let span_y = (y1 - y0).max(1e-6);
+                        let z = ((w_px * 0.8 / 256.0 / span_x).log2()).min((h_px * 0.6 / 256.0 / span_y).log2()).clamp(11.0, 17.0);
+                        {
+                            let sw = st();
+                            let mut s = sw.borrow_mut();
+                            s.results = list;
+                            s.marks = true;
+                            push_results(&ui, &s);
+                        }
+                        m.set_no_results(false);
+                        m.set_follow(false);
+                        go_to(&ui, (la0 + la1) / 2.0, (lo0 + lo1) / 2.0, Some(z));
+                    }
+                    Ok(_) => {
+                        m.set_near_kind(-1);
+                        toast(&ui, &tr("Nothing of this kind nearby"));
+                    }
+                    Err(_) => {
+                        m.set_near_kind(-1);
+                        toast(&ui, &tr("Search is not available now. Check the connection"));
+                    }
+                }
+            });
+        });
+    });
+    let w = ui.as_weak();
+    m.on_tap(move |dx, dy| {
+        let Some(ui) = w.upgrade() else { return };
+        let m = ui.global::<Maps>();
+        let (px, py, sc) = (m.get_pan_x(), m.get_pan_y(), m.get_scale());
+        let mut best = (f32::MAX, None);
+        for (i, mk) in m.get_marks().iter().enumerate() {
+            let (x, y) = ((mk.x - px) * sc, (mk.y - py) * sc);
+            let d = (x - dx).powi(2) + (y - dy).powi(2);
+            if d < best.0 {
+                best = (d, Some(i));
+            }
+        }
+        if let (d, Some(i)) = best {
+            if d < 30.0 * 30.0 {
+                m.invoke_pick(i as i32);
+            }
+        }
     });
     let w = ui.as_weak();
     m.on_pick(move |i| {

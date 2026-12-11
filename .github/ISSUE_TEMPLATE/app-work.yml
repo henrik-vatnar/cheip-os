@@ -1,0 +1,24 @@
+name: Working on an app
+description: Say which system app you are improving, so nobody else does the same thing at the same time
+title: "[App] "
+labels: ["app-work"]
+body:
+  - type: dropdown
+    id: app
+    attributes:
+      label: App
+      options: [Novagram, Maps, Phone, Messages, Files, Camera, Mail, Music and Radio, Browser, Clock, Weather, Store, Detox, Settings, Calculator, Games, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What you will change
+      description: One change per issue. Short and concrete.
+    validations:
+      required: true
+  - type: input
+    id: when
+    attributes:
+      label: When you expect the pull request
+      placeholder: in 3 days

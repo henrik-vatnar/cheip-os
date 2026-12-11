@@ -1,9 +1,11 @@
 From: Cheip OS <noreply@cheipos>
 Subject: [PATCH] power: supply: qcom_battmgr: charge_behaviour on SM8350-type firmware
 
-The SM4450 ADSP (Redmi 12 5G) never answers BATTMGR_CHG_CTRL_LIMIT_EN, so
-the charge_control thresholds cannot be used. Expose charge_behaviour
-(auto / inhibit-charge) through the BATT_CHG_CTRL_EN battery property, so
+The SM4450 ADSP (Redmi 12 5G) never answers BATTMGR_CHG_CTRL_LIMIT_EN, and
+its Xiaomi firmware has no BATT_CHG_CTRL_EN property (the battery property
+list ends at 23): it acks the write and keeps charging. Expose
+charge_behaviour (auto / inhibit-charge) through Xiaomi's own charger input
+suspend (XM status set 0x51, property 3, as their StopCharging_Test), so
 userspace can hold the battery at a limit.
 ---
 diff -ruN a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
@@ -29,14 +31,18 @@ diff -ruN a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_batt
  	if (battmgr->variant == QCOM_BATTMGR_SC8280XP ||
  	    battmgr->variant == QCOM_BATTMGR_X1E80100)
  		ret = qcom_battmgr_bat_sc8280xp_update(battmgr, psp);
-@@ -766,12 +772,36 @@
+@@ -766,12 +772,40 @@
  	return 0;
  }
  
++/* Xiaomi firmware: charger input suspend (downstream XM_PROP_INPUT_SUSPEND) */
++#define BATTMGR_XM_STATUS_SET		0x51
++#define XM_PROP_INPUT_SUSPEND		3
++
 +/*
-+ * Charging on/off through BATT_CHG_CTRL_EN. Firmware that never answers
-+ * BATTMGR_CHG_CTRL_LIMIT_EN (the SM4450 ADSP) still takes this, so
-+ * userspace can hold the battery at a limit.
++ * Charging on/off through the Xiaomi input suspend: the SM4450 ADSP neither
++ * answers BATTMGR_CHG_CTRL_LIMIT_EN nor knows BATT_CHG_CTRL_EN. While
++ * suspended the phone runs from the battery.
 + */
 +static int qcom_battmgr_set_charge_behaviour(struct qcom_battmgr *battmgr, int behaviour)
 +{
@@ -47,8 +53,8 @@ diff -ruN a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_batt
 +		return -EINVAL;
 +
 +	mutex_lock(&battmgr->lock);
-+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_SET, BATT_CHG_CTRL_EN,
-+					    behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO);
++	ret = qcom_battmgr_request_property(battmgr, BATTMGR_XM_STATUS_SET, XM_PROP_INPUT_SUSPEND,
++					    behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE);
 +	mutex_unlock(&battmgr->lock);
 +	if (!ret)
 +		battmgr->charge_behaviour = behaviour;
@@ -66,7 +72,7 @@ diff -ruN a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_batt
  		return 1;
  	default:
  		return 0;
-@@ -794,6 +824,8 @@
+@@ -794,6 +828,8 @@
  		return qcom_battmgr_set_charge_start_threshold(battmgr, pval->intval);
  	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
  		return qcom_battmgr_set_charge_end_threshold(battmgr, pval->intval);
@@ -75,7 +81,7 @@ diff -ruN a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_batt
  	default:
  		return -EINVAL;
  	}
-@@ -894,6 +926,7 @@
+@@ -894,6 +930,7 @@
  	POWER_SUPPLY_PROP_INTERNAL_RESISTANCE,
  	POWER_SUPPLY_PROP_STATE_OF_HEALTH,
  	POWER_SUPPLY_PROP_POWER_NOW,
@@ -83,7 +89,7 @@ diff -ruN a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_batt
  };
  
  static const struct power_supply_desc sm8350_bat_psy_desc = {
-@@ -902,6 +935,10 @@
+@@ -902,6 +939,10 @@
  	.properties = sm8350_bat_props,
  	.num_properties = ARRAY_SIZE(sm8350_bat_props),
  	.get_property = qcom_battmgr_bat_get_property,
@@ -94,11 +100,11 @@ diff -ruN a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_batt
  };
  
  static const enum power_supply_property sm8550_bat_props[] = {
-@@ -1566,6 +1603,7 @@
+@@ -1566,6 +1607,7 @@
  		break;
  	case BATTMGR_REQUEST_NOTIFICATION:
  	case BATTMGR_CHG_CTRL_LIMIT_EN:
-+	case BATTMGR_BAT_PROPERTY_SET:
++	case BATTMGR_XM_STATUS_SET:
  		battmgr->error = 0;
  		break;
  	default:

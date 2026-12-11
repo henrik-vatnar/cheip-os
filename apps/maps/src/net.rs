@@ -274,3 +274,43 @@ pub fn route(from: (f64, f64), to: (f64, f64), mode: i32, lang: &str) -> Result<
     }
     Ok(Route { points, steps, meters: sum["length"].as_f64().unwrap_or(0.0) * 1000.0, secs: sum["time"].as_f64().unwrap_or(0.0) })
 }
+
+/// One kind of place around a point, from OpenStreetMap itself (Overpass):
+/// the restaurants, cafés, pharmacies... really near, not a search by name.
+/// `tag` is "key=value"; the circle grows when it finds almost nothing
+pub fn nearby(tag: &str, near: (f64, f64)) -> Result<Vec<Place>, String> {
+    let (k, v) = tag.split_once('=').ok_or("tag")?;
+    let mut last = Vec::new();
+    for radius in [1500, 4000, 10000] {
+        let q = format!("[out:json][timeout:20];nwr[\"{k}\"=\"{v}\"](around:{radius},{:.5},{:.5});out center 60;", near.0, near.1);
+        let r = agent().post("https://overpass-api.de/api/interpreter").send_form(&[("data", &q)]).map_err(|e| e.to_string())?;
+        let j: serde_json::Value = r.into_json().map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for e in j.get("elements").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+            let lat = e.get("lat").or_else(|| e.pointer("/center/lat")).and_then(|x| x.as_f64());
+            let lon = e.get("lon").or_else(|| e.pointer("/center/lon")).and_then(|x| x.as_f64());
+            let (Some(lat), Some(lon)) = (lat, lon) else { continue };
+            let t = &e["tags"];
+            let s = |k: &str| t.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let name = [s("name"), s("brand"), s("operator")].into_iter().find(|x| !x.is_empty()).unwrap_or_default();
+            let street = match (s("addr:street"), s("addr:housenumber")) {
+                (st, n) if !st.is_empty() && !n.is_empty() => format!("{st} {n}"),
+                (st, _) => st,
+            };
+            let sub = [street, s("addr:city")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
+            out.push(Place { name, sub, lat, lon });
+        }
+        // nameless parkings and the like keep a place, named by their kind later
+        let d = |p: &Place| {
+            let (dy, dx) = (p.lat - near.0, (p.lon - near.1) * near.0.to_radians().cos());
+            dy * dy + dx * dx
+        };
+        out.sort_by(|a, b| d(a).partial_cmp(&d(b)).unwrap_or(std::cmp::Ordering::Equal));
+        out.truncate(40);
+        if out.len() >= 5 {
+            return Ok(out);
+        }
+        last = out;
+    }
+    Ok(last)
+}

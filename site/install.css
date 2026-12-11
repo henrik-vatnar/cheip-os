@@ -319,3 +319,21 @@ dialog .btns { margin-top: 18px; }
 .drag-hint { position: absolute; left: 0; right: 0; bottom: 8px; text-align: center; font-size: 14px; color: rgba(217, 239, 232, .55); }
 @media (min-width: 901px) { .hero .inner { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 900px) { .c-hero { height: 520px; min-height: 0; } .c-apps { order: -1; height: 440px; } .c-shop { height: 480px; order: -1; } .c-ring { height: 440px; } }
+
+/* phones: smaller type and tighter rows, the device list is long */
+@media (max-width: 600px) {
+  body { font-size: 16px; }
+  h2 { font-size: 30px; }
+  .lede { font-size: 16px; margin-top: 12px; }
+  .hero h1 { font-size: 46px; }
+  .hero .sub { font-size: 16px; margin: 20px 0 24px; }
+  section { padding: 52px 0; }
+  .devs { margin-top: 24px; }
+  .devs li { font-size: 16px; padding: 0; }
+  .devs summary { padding: 11px 0; gap: 10px; }
+  .devs li .st, .devs summary .st { font-size: 11px; padding: 3px 9px; }
+  .devs li .m { font-size: 12px; }
+  .devs .dv { font-size: 14px; padding-bottom: 16px; }
+  .ways b { font-size: 18px; }
+  .price { font-size: 44px; }
+}

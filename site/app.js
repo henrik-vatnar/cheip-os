@@ -65,7 +65,15 @@ const IT_MSG = {
 "Cheip OS bootloader ready. microSD:": "Bootloader di Cheip OS pronto. microSD:",
 "Phone connected, Cheip bootloader, microSD": "Telefono collegato, bootloader di Cheip, microSD",
 "The card is too small: Cheip OS needs": "La scheda è troppo piccola: Cheip OS ha bisogno di",
-"Installing Cheip OS…": "Installazione di Cheip OS…"
+"Installing Cheip OS…": "Installazione di Cheip OS…",
+"This image does not have the Lumia 830, 640 and 640 XL device trees yet: they come with the next release.": "Questa immagine non ha ancora i device tree di Lumia 830, 640 e 640 XL: arrivano con la prossima release.",
+"Not in this image yet": "Non ancora in questa immagine",
+"Good: the same Cheip OS as the 735, with this phone's own device tree. Calls, SMS and mobile data come next.": "Bene: lo stesso Cheip OS del 735, con il device tree di questo telefono. Chiamate, SMS e dati mobili sono il prossimo passo.",
+"Loading the image list…": "Carico l'elenco dei pezzi dell'immagine…",
+"The bootloader is locked: unlock it first, then try again.": "Il bootloader è bloccato: sbloccalo prima, poi riprova.",
+"Nothing was written.": "Non è stato scritto niente.",
+"Done: Cheip OS is starting. The first start takes a couple of minutes.": "Fatto: Cheip OS si sta avviando. Il primo avvio richiede un paio di minuti.",
+"Restart the phone into fastboot and press Install again.": "Riavvia il telefono in fastboot e premi di nuovo Installa."
 };
 const L = (s) => (document.documentElement.lang === "it" && IT_MSG[s]) || s;
 const $ = (s) => document.querySelector(s);
@@ -95,7 +103,21 @@ function renderDevices() {
 // The system, the bootloader and the boot menu are built for the Lumia 735
 // only (the 730 has another chip and was never tried). On another Lumia they can stop it from starting, so the
 // boot menu and the install refuse to run until the model is confirmed
-function modelOk() { return store.get("cheip-model", "") === "735"; }
+function modelOk() { return ["735", "830", "640", "640xl"].includes(store.get("cheip-model", "")); }
+// the 830 and the 640 run the same system with their own device tree: the
+// installer writes its path where extlinux.conf names the 735's (same length)
+const FDT = { "830": "/lum830/qcom-msm8926-microsoft-tesla.dtb", "640": "/l640/qcom-msm8226-microsoft-dempsey.dtb", "640xl": "/xl/qcom-msm8226-microsoft-makepeace.dtb" };
+function fdtFix(buf, c) {
+  const path = FDT[store.get("cheip-model", "")];
+  if (!path || !manifest || !manifest.fdt) return buf;
+  const enc = new TextEncoder().encode(path);
+  const out = new Uint8Array(buf);
+  for (const at of manifest.fdt) {
+    const i = at - c.offset;
+    if (i >= 0 && i + enc.length <= out.length) out.set(enc, i);
+  }
+  return out.buffer;
+}
 function renderModel() {
   document.querySelectorAll("#model-pick button").forEach((b) => {
     b.classList.toggle("on", b.dataset.m === store.get("cheip-model", ""));
@@ -106,6 +128,7 @@ function renderModel() {
   if (note) {
     note.dataset.kind = m === "" ? "idle" : modelOk() ? "ok" : "no";
     note.textContent = m === "" ? L("Pick your phone first: the installer only runs on the models Cheip OS supports today.")
+      : m === "830" || m === "640" || m === "640xl" ? L("Good: the same Cheip OS as the 735, with this phone's own device tree. Calls, SMS and mobile data come next.")
       : modelOk() ? L("Good: Cheip OS is made for this phone.")
       : L("Not yet. Cheip OS for the 735 can stop another Lumia from starting, so the installer stays locked. Ask in the shop to hear when yours is ready.");
   }
@@ -237,7 +260,9 @@ function espState(ok, label) {
   $("#esp-state").textContent = label;
 }
 
-$("#esp-install").addEventListener("click", () => installMenu(false));
+// both buttons copy the 735/830/640 bootloader onto the phone: never on a
+// Lumia we do not support (a Lumia 820, another chip, got it this way)
+$("#esp-install").addEventListener("click", () => { if (modelGate()) installMenu(false); });
 $("#esp-default").addEventListener("click", () => { if (modelGate()) installMenu(true); });
 async function installMenu(makeDefault) {
   try {
@@ -439,6 +464,12 @@ async function autoInstall() {
 async function installOs(auto) {
   if (!dev || !sd || !manifest || busy) return;
   if (manifest.size > sd.bytes) return log(L("The microSD is too small for Cheip OS."));
+  // the 640 XL's device tree is in the images from 0.6.38 on
+  const older = (v) => String(v || "0").split(".").map(Number).reduce((a, n, i) => a || (n !== [0, 6, 38][i] ? (n < [0, 6, 38][i] ? 1 : -1) : 0), 0) === 1;
+  if (FDT[store.get("cheip-model", "")] && (!(manifest.fdt && manifest.fdt.length) || (store.get("cheip-model", "") === "640xl" && older(manifest.version)))) {
+    log(L("This image does not have the Lumia 830, 640 and 640 XL device trees yet: they come with the next release."));
+    return phone("error", L("Not in this image yet"), L("This image does not have the Lumia 830, 640 and 640 XL device trees yet: they come with the next release."));
+  }
   const ask = manifest.rescue
     ? L("Repair: only the boot files of Cheip OS are rewritten (kernel, device tree, boot menu). Your apps and data stay. Continue?")
     : (document.documentElement.lang === "it" ? `Tutto quello che c'è sulla microSD da ${human(sd.bytes)} del telefono verrà cancellato e sostituito da Cheip OS ${manifest.version}. Continuare?` : `Everything on the ${human(sd.bytes)} microSD inside the phone will be erased and replaced by Cheip OS ${manifest.version}. Continue?`);
@@ -454,7 +485,7 @@ async function installOs(auto) {
       const c = manifest.chunks[i];
       const buf = await next;
       if (i + 1 < manifest.chunks.length) next = getChunk(manifest.chunks[i + 1]); // download ahead while writing
-      await dev.upload("sd", buf, (p) => progress((done + p * c.length) / total));
+      await dev.upload("sd", fdtFix(buf, c), (p) => progress((done + p * c.length) / total));
       await dev.runCommand(`oem sd-write ${(c.offset / sd.bs).toString(16)}`);
       done += c.length;
       progress(done / total);
@@ -736,3 +767,121 @@ renderSteps();
 renderModel();
 loadRelease();
 loadManifest();
+
+// ---------- One click for the fastboot ports (OnePlus 6T, LG G8X, Mi MAX 3...) ----------
+// The phone in its own fastboot mode, the image in pieces from the "ports"
+// release (through the bot's worker, which adds CORS). Each group of pieces
+// goes to the phone as an Android sparse image that touches only its own
+// blocks, so the browser never holds more than one group in memory.
+const SPARSE = { RAW: 0xcac1, FILL: 0xcac2, SKIP: 0xcac3 }, BLK = 4096;
+function sparseImage(totalBlocks, parts) {
+  // parts: [{blk, n, data?}] in order, data = Uint8Array (raw) or undefined (zeros)
+  const list = [];
+  let at = 0;
+  for (const p of parts) { if (p.blk > at) list.push({ t: SPARSE.SKIP, n: p.blk - at }); list.push(p.data ? { t: SPARSE.RAW, n: p.n, data: p.data } : { t: SPARSE.FILL, n: p.n }); at = p.blk + p.n; }
+  if (at < totalBlocks) list.push({ t: SPARSE.SKIP, n: totalBlocks - at });
+  const size = 28 + list.reduce((s, c) => s + 12 + (c.t === SPARSE.RAW ? c.n * BLK : c.t === SPARSE.FILL ? 4 : 0), 0);
+  const out = new Uint8Array(size), v = new DataView(out.buffer);
+  v.setUint32(0, 0xed26ff3a, true); v.setUint16(4, 1, true); v.setUint16(6, 0, true); v.setUint16(8, 28, true); v.setUint16(10, 12, true);
+  v.setUint32(12, BLK, true); v.setUint32(16, totalBlocks, true); v.setUint32(20, list.length, true); v.setUint32(24, 0, true);
+  let o = 28;
+  for (const c of list) {
+    const body = c.t === SPARSE.RAW ? c.n * BLK : c.t === SPARSE.FILL ? 4 : 0;
+    v.setUint16(o, c.t, true); v.setUint16(o + 2, 0, true); v.setUint32(o + 4, c.n, true); v.setUint32(o + 8, 12 + body, true); o += 12;
+    if (c.t === SPARSE.RAW) { out.set(c.data, o); o += body; } else if (c.t === SPARSE.FILL) { v.setUint32(o, 0, true); o += 4; }
+  }
+  return out;
+}
+async function portPiece(base, c) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const r = await fetch(base + c.file);
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const buf = await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+      if (buf.byteLength !== c.length || (await sha256hex(buf)) !== c.sha256) throw new Error("corrupted download");
+      return new Uint8Array(buf);
+    } catch (e) {
+      if (attempt >= 3) throw new Error(`${c.file}: ${e.message || e}`);
+    }
+  }
+}
+async function portWriteImage(d, part, base, m, onBytes) {
+  const max = Math.min(Number.parseInt(await d.getVariable("max-download-size").catch(() => ""), 16) || 0x10000000, 0x8000000) - (1 << 20);
+  const total = Math.ceil(m.size / BLK);
+  // the whole image as segments: data pieces and the zeros between them
+  const segs = [];
+  let at = 0;
+  for (const c of [...m.chunks].sort((a, b) => a.offset - b.offset)) {
+    if (c.offset > at) segs.push({ off: at, len: c.offset - at });
+    segs.push({ off: c.offset, len: c.length, c });
+    at = c.offset + c.length;
+  }
+  if (at < m.size) segs.push({ off: at, len: m.size - at });
+  let group = [], bytes = 0;
+  const flush = async () => {
+    if (!group.length) return;
+    const parts = [];
+    for (const s of group) {
+      const blk = Math.floor(s.off / BLK), n = Math.ceil(s.len / BLK);
+      if (!s.c) { parts.push({ blk, n }); continue; }
+      const raw = await portPiece(base, s.c);
+      const data = new Uint8Array(n * BLK); data.set(raw);
+      parts.push({ blk, n, data });
+    }
+    const img = sparseImage(total, parts);
+    await d.upload(part, img, () => {});
+    await d.runCommand("flash:" + part);
+    onBytes(group.reduce((s, g) => s + (g.c ? g.len : 0), 0));
+    group = []; bytes = 0;
+  };
+  for (const s of segs) {
+    if (s.c && bytes + s.len > max) await flush();
+    group.push(s); if (s.c) bytes += s.len;
+  }
+  await flush();
+}
+window.cheipPortInstall = async (dv, ui) => {
+  const say = (t, kind) => ui.status(t, kind || "busy");
+  if (!("usb" in navigator)) return say(L("This browser has no WebUSB. Open the page in Chrome or Edge on a PC."), "error");
+  const base = ui.base;
+  let d;
+  try {
+    say(L("Loading the image list…"));
+    const m = await (await fetch(base + dv.id + "-manifest.json")).json();
+    setDebugLevel(0);
+    d = new FastbootDevice();
+    await connectRetry(d);
+    const product = (await d.getVariable("product").catch(() => "")) || "";
+    const unlocked = (await d.getVariable("unlocked").catch(() => "")) || "";
+    if (unlocked && unlocked !== "yes") return say(L("The bootloader is locked: unlock it first, then try again."), "error");
+    const ask = document.documentElement.lang === "it"
+      ? `Telefono trovato (${product || "fastboot"}). Cheip OS ${m.version} viene scritto su ${dv.name}: Android e tutti i dati vengono cancellati. Continuare?`
+      : `Phone found (${product || "fastboot"}). Cheip OS ${m.version} goes onto the ${dv.name}: Android and all your data are erased. Continue?`;
+    if (!confirm(ask)) return say(L("Nothing was written."), "idle");
+    let boot = null;
+    const getBoot = async () => boot || (boot = new Uint8Array(await (await fetch(base + m.boot.file)).arrayBuffer()));
+    const total = m.data + m.boot.size * dv.plan.flash.filter((f) => f.file === "boot").length;
+    let done = 0;
+    const tick = (n) => { done += n; ui.progress(done / total); say(`${L("Installing Cheip OS…")} ${Math.round((done / total) * 100)}%`); };
+    for (const f of dv.plan.flash) {
+      if (f.zero) { await d.upload(f.partition, new Uint8Array(f.zero), () => {}); await d.runCommand("flash:" + f.partition); continue; }
+      if (f.file === "boot") {
+        const b = await getBoot();
+        await d.upload(f.partition, b, () => {}); await d.runCommand("flash:" + f.partition); tick(b.length); continue;
+      }
+      await portWriteImage(d, f.partition, base, m, tick);
+    }
+    if (dv.plan.active) await d.runCommand("set_active:" + dv.plan.active).catch(() => {});
+    if (dv.plan.then === "boot") {
+      // LG: the bootloader wants a restart into itself before every boot from the computer
+      await d.reboot("bootloader", true).catch(() => {});
+      await d.bootBlob(new Blob([await getBoot()]));
+    } else {
+      await d.reboot().catch(() => {});
+    }
+    ui.progress(1);
+    say(L("Done: Cheip OS is starting. The first start takes a couple of minutes."), "ok");
+  } catch (e) {
+    say(L("Install stopped: ") + (e.message || e) + " " + L("Restart the phone into fastboot and press Install again."), "error");
+  }
+};

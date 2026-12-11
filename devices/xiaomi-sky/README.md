@@ -76,6 +76,28 @@ both slots. If that ever happens, a GPT backup flashed with
 partition tables (first and last MiB of each `/dev/block/sdX`) before
 experimenting.
 
+## Charge limit (optional)
+
+Keeps the battery between 75 % and 80 % instead of 100 %, which ages it
+less. It is off by default. While the limit holds, the phone runs from the
+battery even with the cable in.
+
+It needs the kernel patch on the `xiaomi-sky-charge-limit` branch of
+[manjuu08/cheip-os](https://github.com/manjuu08/cheip-os/tree/xiaomi-sky-charge-limit):
+Xiaomi's charger firmware ignores the mainline "stop charging" property, and
+the branch switches to Xiaomi's own charger input suspend. Build from that
+branch (`sh devices/xiaomi-sky/build.sh`), install the kernel package on the
+phone and flash its new `/boot/boot.img` to `boot_a`, then turn it on:
+
+```sh
+sudo sed -i 's/^CHARGE_STOP=.*/CHARGE_STOP=80/' /etc/charge-limit.conf
+sudo systemctl restart xiaomi-sky-charge-limit
+```
+
+Off again: `CHARGE_STOP=100`, then the same restart. Check it with
+`cat /sys/class/power_supply/qcom-battmgr-bat/charge_behaviour`
+(`[inhibit-charge]` above the limit).
+
 ## Notes
 
 The vendor kernel source is on Xiaomi's GitHub

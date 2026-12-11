@@ -1,0 +1,2 @@
+# Type-C partner attached/detached or data role changed (ADSP UCSI): follow it
+ACTION=="add|remove|change", SUBSYSTEM=="typec", KERNEL=="port0*", RUN+="/usr/bin/systemctl --no-block start xiaomi-sky-usb-role.service"

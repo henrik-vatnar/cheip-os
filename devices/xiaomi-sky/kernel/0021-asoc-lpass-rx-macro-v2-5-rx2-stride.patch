@@ -1,0 +1,57 @@
+From: Cheip OS <noreply@cheipos>
+Subject: [PATCH] ASoC: codecs: lpass-rx-macro: fix RX2 DSM/SEC7 offset on v2.5+
+
+On codec v2.5 and later the RX2 (AUX) path registers from SEC7 on still
+sit 0xc above the plain stride: CDC_2_5_RX_RX2_RX_PATH_SEC7 is 0x5c0 and
+CDC_2_5_RX_RX2_RX_PATH_DSM_CTL is 0x5cc (0x434/0x440 + 2 * 0xc0 + 0xc),
+as the driver's own defines say. rxn_reg_stride2 was 0 there, so
+enabling the AUX interpolator set the DSM clock bit in SEC7 and the real
+DSM_CTL stayed 0: the WCD AUX PA powered up but got no data, and the
+speaker behind it stayed silent.
+
+How tested: Redmi 12 5G (SM4450, codec v2.5): during playback 0x5c0
+read 0x01 and 0x5cc read 0x00 without this change.
+---
+diff -ruN a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro.c
+--- a/sound/soc/codecs/lpass-rx-macro.c	2026-12-10 19:43:08.800952224 +0900
++++ b/sound/soc/codecs/lpass-rx-macro.c	2026-12-10 19:43:08.808804581 +0900
+@@ -2171,10 +2171,6 @@
+ {
+ 	u8 pcm_rate, val;
+ 
+-	/* AUX does not have compander */
+-	if (comp == INTERP_AUX)
+-		return 0;
+-
+ 	pcm_rate = snd_soc_component_read(component, CDC_RX_RXn_RX_PATH_CTL(rx, comp)) & 0x0F;
+ 	if (pcm_rate < 0x06)
+ 		val = 0x03;
+@@ -2192,6 +2188,10 @@
+ 	if (SND_SOC_DAPM_EVENT_OFF(event))
+ 		snd_soc_component_update_bits(component, CDC_RX_RXn_RX_PATH_CFG3(rx, comp),
+ 					      CDC_RX_DC_COEFF_SEL_MASK, 0x3);
++	/* AUX does not have compander */
++	if (comp == INTERP_AUX)
++		return 0;
++
+ 	if (!rx->comp_enabled[comp])
+ 		return 0;
+ 
+@@ -2389,7 +2389,7 @@
+ 	case INTERP_AUX:
+ 		snd_soc_component_update_bits(component,
+ 				CDC_RX_RXn_RX_PATH_CFG0(rx, 2),
+-				CDC_RX_RX2_DLY_Z_EN_MASK, 1);
++				CDC_RX_RX2_DLY_Z_EN_MASK, CDC_RX_RX2_DLY_Z_EN_MASK);
+ 		snd_soc_component_write_field(component,
+ 				CDC_RX_RXn_RX_PATH_CFG0(rx, 2),
+ 				CDC_RX_RX2_CLSH_EN_MASK, 1);
+@@ -3839,7 +3839,7 @@
+ 	case LPASS_CODEC_VERSION_2_7:
+ 	case LPASS_CODEC_VERSION_2_8:
+ 		rx->rxn_reg_stride = 0xc0;
+-		rx->rxn_reg_stride2 = 0x0;
++		rx->rxn_reg_stride2 = 0xc;
+ 		def_count = ARRAY_SIZE(rx_defaults) + ARRAY_SIZE(rx_2_5_defaults);
+ 		reg_defaults = kmalloc_array(def_count, sizeof(struct reg_default), GFP_KERNEL);
+ 		if (!reg_defaults)

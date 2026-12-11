@@ -11,3 +11,8 @@ SUBSYSTEM=="block", ENV{PARTNAME}=="MODEM_FSC", SYMLINK+="disk/by-partlabel/fsc"
 # ModemManager: the QMI port (rpmsg) and the data link (BAM-DMUX) are one modem
 SUBSYSTEMS=="wwan", ENV{ID_MM_PHYSDEV_UID}="qcom-soc"
 SUBSYSTEM=="net", DRIVERS=="bam-dmux", ENV{ID_MM_PHYSDEV_UID}="qcom-soc"
+
+# Camera on libcamera's software ISP: dma-buf buffers for the shell, which
+# runs as the phone's user (in the video group), not root
+SUBSYSTEM=="dma_heap", GROUP="video", MODE="0660"
+KERNEL=="udmabuf", GROUP="video", MODE="0660"

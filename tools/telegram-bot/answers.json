@@ -30,6 +30,18 @@
    "Port Cheip OS to your device"
   ],
   [
+   "apps",
+   "The apps, and how to make them better or make new ones"
+  ],
+  [
+   "novagram",
+   "Novagram: Telegram for Cheip OS"
+  ],
+  [
+   "code",
+   "Code: editor, assistant and terminal"
+  ],
+  [
    "phones",
    "Which phones can run it"
   ],
@@ -64,11 +76,11 @@
  "device": "Tell me which one, for example /device yoga or /device backflip. Full list: /devices",
  "news": "{news}\n\n📱 <b>Devices and ports</b>\n{ports}",
  "version": "📦 Latest stable: <b>Cheip OS {version}</b>\nPhones get it over the air. What changed: /news",
- "install": "🛠 <b>Install</b>\n\nOpen the <a href=\"https://cheipstudio-cmyk.github.io/cheip-os/install.html\">web installer</a> on a PC with Chrome or Edge and connect the phone: it recognises the device and shows the steps for it.\n\n✅ Installable now: <b>{official}</b>\n🧪 Devices in testing join the installer once their install steps are tested. Status of each: /devices",
+ "install": "🛠 <b>Install</b>\n\nOpen the <a href=\"https://cheipstudio-cmyk.github.io/cheip-os/install.html\">web installer</a> on a PC with Chrome or Edge and connect the phone: it recognises the device and shows the steps for it.\n\n✅ Installable now: <b>{official}</b>\n🧪 Devices in testing join the installer once their install steps are tested. Status of each: /devices\n\n📦 One click in the installer for the Lumia 735, 830, 640 LTE and 640 XL, the OnePlus 6T, the LG G8X and the Mi MAX 3: pick the phone, connect it, press Install.",
  "port": "🔧 <b>Port Cheip OS to your device</b>\n\n1. Fork the project and work only in <code>devices/your-codename/</code>\n2. Follow <a href=\"https://github.com/cheipstudio-cmyk/cheip-os/blob/main/docs/OFFICIAL-PORTS.md\">how a port becomes official</a>: device.json, kernel, build and install steps all go in that folder\n3. Open a pull request: it shows up as 🔧 in progress here, on the site and in the installer right away\n4. Once merged it becomes 🧪 testing; once the install steps are tested it becomes ✅ official\n\nBefore you start: <a href=\"https://github.com/cheipstudio-cmyk/cheip-os/blob/main/docs/guides/UNLOCK-BOOTLOADER.md\">unlock the bootloader</a>\nGuides: <a href=\"https://github.com/cheipstudio-cmyk/cheip-os/blob/main/docs/PORTING.md\">porting</a> · <a href=\"https://github.com/cheipstudio-cmyk/cheip-os/blob/main/docs/PORT-WITH-CLAUDE.md\">porting with Claude</a>",
  "phones": "📋 <b>Which phones can run it</b>\n\n✅ Good chances: Qualcomm Snapdragon (msm8916, msm8953, msm8974, sdm660, sm8250 and many more), 1 GB of RAM or more, an unlockable bootloader\n⚠️ Hard: Exynos and older MediaTek\n❌ Not for now: Spreadtrum/Unisoc and Broadcom chips\n\nIf your phone is on the <a href=\"https://wiki.postmarketos.org/wiki/Devices\">postmarketOS device list</a>, a port is realistic. Then /port",
- "android": "🤖 <b>Android apps</b>\n\nThey run through Waydroid, an optional download from Settings, Android apps (about 600 MB). They work, but on 1 GB of RAM they start slowly. The native apps (Mail, Music, Files, Browser...) are much faster.",
- "status": "✅ <b>What works</b> depends on the device: /device name shows its list (for example /device yoga).\n\n📶 <b>Modem</b>: on the Lumia 735 the modem starts and its GPS works, also without a SIM. The SIM is not read yet, so calls, SMS and mobile data are the next step. The Poco F1 port calls and texts.\n🗺 <b>Maps</b> with voice guidance and 📞 <b>Novagram calls</b> (Telegram, over Wi-Fi or data) came with 0.6.35.\n📷 <b>Camera</b>: works on the Xiaomi Mi MAX 3 port. Not yet on the Lumia 735 (Linux has no driver for its camera block).\n\nWhat's new: /news",
+ "android": "🤖 <b>Android apps</b>\n\nThey run through Waydroid, an optional download from Settings, Android apps (about 600 MB). They work, but on 1 GB of RAM they start slowly. The native apps (Novagram for Telegram, Mail, Maps, Code, Music, Files, Browser...) are much faster: /apps",
+ "status": "✅ <b>What works</b> depends on the device: /device name shows its list (for example /device yoga).\n\n📶 <b>Calls, SMS and mobile data on the Lumia 735, 640 and 830 come next.</b> The 735's modem already starts and its GPS works, also without a SIM. The Poco F1 port calls and texts.\n🗺 <b>Maps</b> with voice guidance and 📞 <b>Novagram calls</b> (Telegram, over Wi-Fi or data) came with 0.6.35.\n📷 <b>Camera</b>: works on the Xiaomi Mi MAX 3 port. Not yet on the Lumia 735 (Linux has no driver for its camera block).\n\nWhat's new: /news",
  "security": "🔒 <b>Security</b>\n\n<b>Today (0.6.35):</b> updates are signed, debug access works only over the USB cable, and the screen can be locked with a PIN or a pattern. The interface and the apps still run as root and saved passwords are not encrypted.\n\n<b>Since 0.6.35:</b> the interface and the apps run as a normal user, saved passwords and the Telegram session are encrypted behind the PIN, Store apps get a private home folder and the browser is sandboxed away from the system's data, and every app has permission switches (camera, microphone, network) in Settings.\n\n<b>Being worked on:</b> full disk encryption at install, a separate user for every app.\n<b>Not possible on most old phones:</b> keys kept in a security chip and verified boot.\n\nIt is not at Android's level and we say so. Details: <a href=\"https://github.com/cheipstudio-cmyk/cheip-os/blob/main/SECURITY.md\">SECURITY.md</a>",
  "ai": "🧠 <b>Made with AI?</b>\n\nYes, with Claude. Every feature is decided and tested on real phones by the developer; Claude writes most of the code and reads the logs. It's open source, so every line can be checked on <a href=\"https://github.com/cheipstudio-cmyk/cheip-os\">GitHub</a>.",
  "links": "🌐 <a href=\"https://cheipstudio-cmyk.github.io/cheip-os/\">Website</a>\n📥 <a href=\"https://cheipstudio-cmyk.github.io/cheip-os/install.html\">Installer</a>\n💻 <a href=\"https://github.com/cheipstudio-cmyk/cheip-os\">GitHub</a>\n🗳 <a href=\"https://github.com/cheipstudio-cmyk/cheip-os/issues/15\">Vote the next device</a>\n🔧 <a href=\"https://github.com/cheipstudio-cmyk/cheip-os/blob/main/docs/OFFICIAL-PORTS.md\">Porting guide</a>\n📚 <a href=\"https://github.com/cheipstudio-cmyk/cheip-os/tree/main/docs/guides\">Guides</a> (bootloader unlock, modem, translations)\n🌍 <a href=\"https://github.com/cheipstudio-cmyk/cheip-os/blob/main/docs/guides/TRANSLATE.md\">Translate Cheip OS</a>\n📝 <a href=\"https://github.com/cheipstudio-cmyk/cheip-os/blob/main/CHANGELOG.md\">Changelog</a>",
@@ -124,12 +136,20 @@
  "question": "^(when|how|can|will|does|do|is|are|any|what|which|where|why|quando|come|cosa|quale|funziona|novit)",
  "rules": [
   [
+   "novagram",
+   "\\b(novagram|telegram client|client telegram)"
+  ],
+  [
+   "code",
+   "\\b(code editor|editor di codice|terminal|terminale)\\b"
+  ],
+  [
    "news",
    "\\b(news|new version|novit|changelog|what'?s new|cosa c'è di nuovo)|\\b0\\.\\d+\\.\\d+"
   ],
   [
    "devices",
-   "\\b(samsung|galaxy|xiaomi|redmi|poco|realme|oppo|huawei|motorola|moto|lg|nokia|oneplus|pixel|htc|sony|lenovo|asus|zte|tablet|ipad|iphone|lumia|device|port|supported|support my|rom|dispositiv|quando)\\b"
+   "\\b(samsung|galaxy|xiaomi|redmi|poco|realme|oppo|huawei|motorola|moto|lg|nokia|oneplus|pixel|htc|sony|lenovo|asus|zte|tablet|ipad|iphone|lumia|supported|support my|dispositiv|quando)\\b"
   ],
   [
    "install",
@@ -150,6 +170,13 @@
   [
    "ai",
    "\\b(ai|chatgpt|claude|vibe ?cod)"
+  ],
+  [
+   "apps",
+   "\\b(system apps?|app di sistema|new app|nuova app|reddit client|discord client)\\b"
   ]
- ]
+ ],
+ "apps": "🧩 <b>The Cheip OS apps</b>\n\nBuilt in Rust and Slint for Cheip OS, fast on 1 GB of RAM:\n• <b>Novagram</b>: Telegram with calls, voice messages, reactions, profile photos, replies from the notification\n• <b>Code</b> (0.6.37): code editor with error checks, an assistant with your own AI key and a Linux terminal\n• <b>Maps</b>: search, places nearby, walking and driving directions with a voice, guiding in 3D (0.6.39)\n• <b>Remote</b> (0.6.40): the phone as a TV remote, on phones with infrared\n• <b>Detox</b>: one big clock and only the apps you choose\n• Phone, Messages, Mail, Browser, Files, Camera, Music, Radio, Clock, Calendar, Notes, Calculator, Weather, Store\nNovagram, Maps and Code are added from the Store. Apps update together with Cheip OS.\n\n🛠 <b>Make them better</b>, anyone can on GitHub:\n1. Open an issue <i>Working on an app</i> (or <i>New app</i>) so nobody else does the same thing\n2. Follow <a href=\"https://github.com/cheipstudio-cmyk/cheip-os/blob/main/docs/SYSTEM-APPS.md\">the rules</a>: Rust and Slint, Material 3 with the phone's accent colour, upright and sideways\n3. Open a pull request with screenshots\n\nNever written code? <a href=\"https://github.com/cheipstudio-cmyk/cheip-os/blob/main/docs/APPS-WITH-CLAUDE.md\">Do it with Claude</a> (<a href=\"https://github.com/cheipstudio-cmyk/cheip-os/blob/main/docs/APPS-WITH-CLAUDE.it.md\">italiano</a>): the steps and the messages to paste, for a change or a whole new app (a Reddit, Discord or WhatsApp client, a game...).\n\nEvery change is reviewed and tried on a phone before it goes in.",
+ "code": "💻 <b>Code</b>, new in 0.6.37\n\nAn editor for real projects on the phone: colours for 16 languages, tabs, undo, find and replace, brackets and indents done for you.\n• Errors found as you write, and by the real tools: cargo, Python, Node, gcc, shell\n• An assistant that explains and fixes the file, with <b>your own</b> Anthropic or OpenAI key (it stays on the phone)\n• A Linux terminal inside the app\n• Share or export a file in one tap\n\nAdd it from the Store. Improve it: /apps",
+ "novagram": "✈️ <b>Novagram</b>, Telegram made for Cheip OS\n\nChats, groups and channels, profile photos, voice messages, photos and videos with its own viewer and player, reactions, swipe to reply, a tap on a quote jumps to the message, links open in the Browser.\nAnswer or play a voice message right from the notification. Telegram calls ring like phone calls, end-to-end encrypted. Mute, block, clear or leave a chat from its menu.\n\nIt talks only to Telegram's servers. Add it from the Store. Improve it: /apps"
 }

@@ -1,0 +1,16 @@
+#!/sbin/openrc-run
+description="Mi MAX 3 Wi-Fi: the phone's own calibration file, then the driver"
+
+depend() {
+	need localmount
+	after modules msm-firmware-loader nitrogen-modem
+	before networkmanager
+}
+
+# Runs in the background: the phone's modem partition is mounted a little
+# after boot, and the driver needs the calibration file in place first
+start() {
+	ebegin "Starting Wi-Fi"
+	/usr/libexec/cheip/nitrogen-wifi-setup >/var/log/nitrogen-wifi.log 2>&1 &
+	eend 0
+}

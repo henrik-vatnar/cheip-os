@@ -236,6 +236,10 @@ dump folder or the repo):
 - No vendor blobs in git.
 - No device checks in `shell/`.
 
+Your name goes in the credits in Settings > About on every phone: add
+yourself to `shell/credits.json` in your pull request (GitHub name and
+"<device> port"), or the owner adds you when he merges it.
+
 ## Open a device request
 
 No time to port it yourself? Open an issue with the *Device request*

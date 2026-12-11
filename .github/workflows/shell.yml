@@ -10,35 +10,47 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # ubuntu-latest moved to 26.04 on 10/12 and its apt found none of
+    # these packages (every test run red): the image the builds were made on
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: GStreamer, FFmpeg e MuPDF per i test media
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-libav ffmpeg mupdf-tools libfontconfig1-dev libxkbcommon-dev libudev-dev libinput-dev libgbm-dev libdrm-dev
+          # the Ubuntu mirror sometimes answers with an empty list (a red run
+          # on 10/12 with nothing wrong in the code): three tries
+          for i in 1 2 3; do
+            sudo apt-get update -qq && sudo apt-get install -y -qq libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-libav ffmpeg mupdf-tools libfontconfig1-dev libxkbcommon-dev libudev-dev libinput-dev libgbm-dev libdrm-dev && break
+            [ "$i" = 3 ] && exit 1
+            sleep 20
+          done
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: shell
+          # a fresh cache: the one left by the Ubuntu 26.04 runs had no slint
+          # in it ("can't find crate for slint", 10/12)
+          prefix-key: v2-u2404
       - name: Test
         working-directory: shell
         run: cargo test --no-default-features --features screens --lib
       - name: Screenshot 720x1280
         working-directory: shell
         run: cargo run --release --no-default-features --features screens --bin cheip-screens -- ../screens
-      - name: Maps and Novagram, upright and sideways
+      - name: Maps, Novagram and Code, upright and sideways
         working-directory: shell
         run: |
           B=target/release/cheip-screens
-          for app in maps novagram; do
+          for app in maps novagram code remote; do
             CHEIP_ONLY=$app $B ../screens-$app || true
             CHEIP_ONLY=$app CHEIP_W=1280 CHEIP_H=720 $B ../screens-$app-wide || true
           done
           mkdir -p ../screens-apps
-          for d in ../screens-maps ../screens-maps-wide ../screens-novagram ../screens-novagram-wide; do
+          for d in ../screens-maps ../screens-maps-wide ../screens-novagram ../screens-novagram-wide ../screens-code ../screens-code-wide ../screens-remote ../screens-remote-wide; do
             for f in $d/*.png; do [ -f "$f" ] && cp "$f" "../screens-apps/$(basename $d | sed 's/screens-//')-$(basename $f)"; done
           done
+          # the shade, the keyboard and the app pages of the shell too, to check them anywhere
+          for f in ../screens/*contro*.png ../screens/*keyboard*.png; do [ -f "$f" ] && cp "$f" "../screens-apps/shell-$(basename $f)"; done
           ls ../screens-apps
       - name: App pictures on shell-dev (to look at them on the phone or anywhere)
         if: github.event_name == 'push'

@@ -441,6 +441,7 @@ pub fn app_tone(id: &str) -> (Color, Color) {
         "messages" => (0x1a73e8, 0xffffff),
         "browser" => (0xea4335, 0xffffff),
         "camera" => (0x3c4043, 0xffffff),
+        "remote" => (0x37474f, 0xffcc80),
         "files" => (0x4285f4, 0xffffff),
         "calendar" => (0x3367d6, 0xffffff),
         "notes" => (0xfbbc04, 0x3c2f00),
@@ -450,6 +451,7 @@ pub fn app_tone(id: &str) -> (Color, Color) {
         "calculator" => (0x4a3b00, 0xffe08a),
         "novagram" => (0x16181c, 0xd9a85c),
         "maps" => (0x1f8a5b, 0xffffff),
+        "code" => (0x1e2a44, 0x8fd3ff),
         _ => {
             let h = id.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
             let palette = [0x7b1fa2, 0x00897b, 0xef6c00, 0x3949ab, 0xc2185b, 0x2e7d32];

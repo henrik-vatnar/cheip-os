@@ -1,0 +1,17 @@
+Subject: [PATCH] arm64: dts: qcom: xiaomi-nitrogen: Add the second amplifier
+
+The TAS2560 at 0x4d, as in the stock device tree (ti,tas2560-addr).  It stays
+off until "TAS2560 Switch" is set.
+
+---
+diff --git a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+--- a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
++++ b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+@@ -169,5 +169,6 @@
+ 
+ 	tas2557: codec@4c {
+ 		compatible = "ti,tas2557";
+-		reg = <0x4c>;
++		reg = <0x4c>, <0x4d>;
++		reg-names = "tas2557", "tas2560";
+ 		#sound-dai-cells = <0>;

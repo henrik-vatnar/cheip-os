@@ -32,7 +32,7 @@ async function fill(A,s,t){
     version:async()=>(await get(R+"STABLE",0)).trim(),commands:()=>A.commands.map(c=>"/"+c[0]+" · "+c[1]).join("\n")};
   for(const k in r)if(s.includes("{"+k+"}"))s=s.split("{"+k+"}").join(await r[k]());return s}
 export default{async fetch(q,e){
-  const u=new URL(q.url);if(!e.BOT_TOKEN)return new Response("BOT_TOKEN missing");const S=await sec(e.BOT_TOKEN);
+  const u=new URL(q.url);const pm=u.pathname.match(/^\/ports\/([a-z0-9-]+(?:-boot\.img|-manifest\.json|-\d{4}\.gz))$/);if(pm){const h={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Methods":"GET","Cache-Control":"public, max-age=600"};if(q.method=="OPTIONS")return new Response(null,{headers:h});const r=await fetch("https://github.com/"+G+"/releases/download/ports/"+pm[1],{headers:{"User-Agent":"cheip-bot"},cf:{cacheTtl:600,cacheEverything:true}});for(const k of["content-type","content-length"]){const v=r.headers.get(k);if(v)h[k]=v}return new Response(r.body,{status:r.status,headers:h})}if(!e.BOT_TOKEN)return new Response("BOT_TOKEN missing");const S=await sec(e.BOT_TOKEN);
   const A=await get(R+"tools/telegram-bot/answers.json"),menu=()=>tg(e,"setMyCommands",{commands:A.commands.map(c=>({command:c[0],description:c[1]}))});
   if(u.pathname=="/setup"){const r=await tg(e,"setWebhook",{url:u.origin+"/hook",secret_token:S,allowed_updates:["message"]});await menu();
     return new Response((await r.json()).ok?"Bot ready":"Setup failed")}

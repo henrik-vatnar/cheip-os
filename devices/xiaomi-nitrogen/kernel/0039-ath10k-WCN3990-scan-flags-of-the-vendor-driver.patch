@@ -1,0 +1,44 @@
+From: Cheip OS <noreply@example.invalid>
+Subject: [PATCH] wifi: ath10k: send the vendor driver's scan flags to the WCN3990
+
+On the SDM630/660 phones the WCN3990 firmware (WLAN.HL.1.0.1) crashes at the
+first scan: err_qdi.c "wlan_process" with PC=b00a5xxx, a NULL vdev pointer read
+a few instructions after the scan command arrives. wlan0 comes up fine; the
+crash always follows "wmi tlv start scan". The cause is the scan control
+flags: ath10k flips WMI_SCAN_FILTER_PROBE_REQ for WMI-TLV, the Qualcomm vendor
+driver sends 0x82e. Send 0x82e to the WCN3990.
+
+Found by the Xiaomi Mi Note 3 mainline port (jiaw-Zh/xiaomi-note3-mainline-linux,
+patch 0002), which has the same chip and firmware family. Untested on the
+Mi MAX 3 until this patch is tried.
+
+---
+--- a/drivers/net/wireless/ath/ath10k/wmi-tlv.c
++++ b/drivers/net/wireless/ath/ath10k/wmi-tlv.c
+@@ -1973,6 +1973,14 @@
+ 	return skb;
+ }
+ 
++/* The WCN3990 firmware of the SDM630/660 phones (Hexagon, WLAN.HL.1.0.1)
++ * dereferences a NULL vdev pointer and crashes at the first scan when it gets
++ * the flags the other chips take. These are the flags the Qualcomm vendor
++ * driver sends: broadcast probe request, CCK and OFDM rates, probe request
++ * filter, and bit 11.
++ */
++#define WCN3990_SCAN_CTRL_FLAGS 0x82e
++
+ static struct sk_buff *
+ ath10k_wmi_tlv_op_gen_start_scan(struct ath10k *ar,
+ 				 const struct wmi_start_scan_arg *arg)
+@@ -2024,7 +2032,10 @@
+ 	/* FIXME: There are some scan flag inconsistencies across firmwares,
+ 	 * e.g. WMI-TLV inverts the logic behind the following flag.
+ 	 */
+-	cmd->common.scan_ctrl_flags ^= __cpu_to_le32(WMI_SCAN_FILTER_PROBE_REQ);
++	if (QCA_REV_WCN3990(ar))
++		cmd->common.scan_ctrl_flags = __cpu_to_le32(WCN3990_SCAN_CTRL_FLAGS);
++	else
++		cmd->common.scan_ctrl_flags ^= __cpu_to_le32(WMI_SCAN_FILTER_PROBE_REQ);
+ 
+ 	ptr += sizeof(*tlv);
+ 	ptr += sizeof(*cmd);

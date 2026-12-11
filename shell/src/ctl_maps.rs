@@ -4,6 +4,8 @@
 //! network switch of Settings > Apps.
 #[path = "../../apps/maps/src/mvt.rs"]
 mod mvt;
+#[path = "../../apps/maps/src/nav3d.rs"]
+mod nav3d;
 #[path = "../../apps/maps/src/net.rs"]
 mod net;
 #[path = "../../apps/maps/src/render.rs"]
@@ -73,11 +75,19 @@ fn wifi_location() -> Option<(f64, f64)> {
             aps.push(serde_json::json!({ "macAddress": mac, "signalStrength": sig / 2 - 100 }));
         }
     }
-    let body = serde_json::json!({ "wifiAccessPoints": aps, "considerIp": true, "fallbacks": { "ipf": true, "lacf": true } });
+    // never the internet address: it put the phone in another town (10/12)
+    if aps.len() < 2 {
+        return None;
+    }
+    let body = serde_json::json!({ "wifiAccessPoints": aps, "considerIp": false, "fallbacks": { "ipf": false, "lacf": false } });
     let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(12)).user_agent("CheipOS-Maps/1.0 (+https://cheipstudio.org/cheip-os)").build();
     let v: serde_json::Value = agent.post("https://api.beacondb.net/v1/geolocate").send_json(body).ok()?.into_json().ok()?;
     let lat = v["location"]["lat"].as_f64()?;
     let lon = v["location"]["lng"].as_f64()?;
+    // only an answer good to a few streets is a position
+    if v["accuracy"].as_f64().unwrap_or(f64::MAX) > 800.0 {
+        return None;
+    }
     Some((lat, lon))
 }
 
@@ -88,6 +98,7 @@ fn gps_on() -> bool {
 pub fn wire(ui: &Win) {
     let _ = ui::HOST.set(ui::Host {
         location,
+        awake: || !crate::ctl_wl::standby(),
         gps_on,
         gps_enable: |ui| {
             if !gps_on() {

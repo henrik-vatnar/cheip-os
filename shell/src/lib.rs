@@ -2,6 +2,7 @@ slint::include_modules!();
 
 pub mod apk;
 pub mod appinfo;
+pub mod credits;
 pub mod night;
 #[macro_use]
 pub mod theme_file;
@@ -55,6 +56,8 @@ pub mod ctl_novagram;
 #[cfg(feature = "native")]
 pub mod ctl_maps;
 #[cfg(feature = "native")]
+pub mod ctl_code;
+#[cfg(feature = "native")]
 pub mod ctl_store;
 #[cfg(feature = "native")]
 pub mod evdev_lite;
@@ -71,12 +74,16 @@ pub mod store;
 pub mod style;
 pub mod ctl_style;
 pub mod ctl_clock;
+#[cfg(feature = "native")]
+pub mod ctl_sleep;
 pub mod ctl_detox;
 pub mod ctl_share;
 pub mod linux_apps;
 pub mod games;
 pub mod ctl_games;
 pub mod ctl_weather;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ctl_remote;
 pub mod ctl_audio;
 pub mod sensorproxy;
 pub mod system;

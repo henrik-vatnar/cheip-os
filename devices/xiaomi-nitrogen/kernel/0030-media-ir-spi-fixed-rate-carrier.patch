@@ -6,7 +6,9 @@ rounds up, so the carrier would be 60 kHz and every pulse and space 37%
 short: no TV understands that, although the write succeeds.
 
 Send at spi-max-frequency instead, set to 960000, which the clock can do,
-and draw the carrier into the pulses bit by bit.
+and draw the carrier into the pulses bit by bit. The bus then really runs at
+768 kHz (measured: every signal took 1.25 times its length), so the carrier
+is drawn for 4/5 of the clock rate.
 
 ---
 diff --git a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
@@ -42,7 +44,7 @@ diff --git a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts b/arch/arm64/bo
  
  	struct rc_dev *rc;
  	struct spi_device *spi;
-@@ -38,41 +37,44 @@
+@@ -38,41 +37,45 @@
  {
  	int i;
  	int ret;
@@ -50,7 +52,8 @@ diff --git a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts b/arch/arm64/bo
  	struct ir_spi_data *idata = dev->priv;
  	struct spi_transfer xfer;
 -	u16 *tx_buf;
-+	u32 rate = idata->spi->max_speed_hz;
++	/* measured on the Mi MAX 3: the bus runs at 4/5 of the clock asked (768 kHz for 960) */
++	u32 rate = idata->spi->max_speed_hz / 5 * 4;
 +	u32 high = div_u64((u64)rate * idata->duty, 100);
 +	u32 phase, pos = 0, end, len;
 +	u64 us = 0;
@@ -105,12 +108,12 @@ diff --git a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts b/arch/arm64/bo
  
 -	xfer.speed_hz = idata->freq * IR_SPI_BITS_PER_PULSE;
 -	xfer.len = len * sizeof(*tx_buf);
-+	xfer.speed_hz = rate;
++	xfer.speed_hz = idata->spi->max_speed_hz;
 +	xfer.len = len;
  	xfer.tx_buf = tx_buf;
  
  	ret = regulator_enable(idata->regulator);
-@@ -110,16 +112,8 @@
+@@ -110,16 +113,8 @@
  static int ir_spi_set_duty_cycle(struct rc_dev *dev, u32 duty_cycle)
  {
  	struct ir_spi_data *idata = dev->priv;

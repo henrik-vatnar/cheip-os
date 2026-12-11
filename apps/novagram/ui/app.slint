@@ -4,6 +4,7 @@
 import { Ph } from "phosphor.slint";
 import { Theme } from "../../../shell/ui/theme.slint";
 import { Icons } from "../../../shell/ui/icons.slint";
+import { CheipLoader } from "../../../shell/ui/components.slint";
 
 component Ic inherits Path {
     in property <string> d;
@@ -15,12 +16,26 @@ component Ic inherits Path {
     fill: self.tint;
 }
 
-export struct NovaChat { id: string, name: string, last: string, time: string, unread: int, kind: int, pinned: bool, muted: bool, out: bool, initial: string, hue: int }
+// Novagram's own mark, the N of its launcher icon
+component NovaMark inherits Path {
+    in property <color> tint;
+    in property <length> size: 24px;
+    width: self.size; height: self.size;
+    commands: "M218-200L302-760H432L562-430L612-760H742L658-200H528L398-530L348-200Z";
+    viewbox-x: 0; viewbox-y: -960; viewbox-width: 960; viewbox-height: 960;
+    fill: self.tint;
+}
+
+export struct NovaChat { id: string, name: string, last: string, time: string, unread: int, kind: int, pinned: bool, muted: bool, out: bool, initial: string, hue: int, pic: image, has-pic: bool }
+// a link in a message: the site's name and the address it opens
+export struct NovaLink { site: string, url: string }
+// a reaction under a message: the emoji, how many, one is mine
+export struct NovaReact { e: string, n: int, mine: bool }
 export struct NovaRow { items: [string] }
 export struct NovaMsg {
     id: int, out: bool, text: string, time: string, day: string, sender: string, media: string, photo: image, has-photo: bool, edited: bool, service: bool, hue: int,
     // the message it answers: who and what (empty when none)
-    reply-who: string, reply-text: string,
+    reply-who: string, reply-text: string, reply-id: int,
     fwd: string,
     // a document that can be saved
     file: bool,
@@ -29,6 +44,11 @@ export struct NovaMsg {
     // a voice message: length, 30 bars from 0 to 31, playing now, how far
     voice: bool, secs: int, wave: [int], playing: bool, progress: float,
     sel: bool,
+    reacts: [NovaReact],
+    // played in Novagram: 2 a video, 3 music; how long
+    play: int, dur: string,
+    // the links in it: the site's name, and the address
+    links: [NovaLink],
 }
 
 // Colours and fonts are the system's (the theme chosen in Settings), like
@@ -70,6 +90,8 @@ export global Nova {
     in-out property <int> tab;
     in property <[int]> tab-unread: [0, 0, 0];
     in property <string> me-initial;
+    in property <image> me-pic;
+    in property <bool> me-has-pic;
     // the open chat
     in-out property <bool> chatting;
     in property <string> chat-name;
@@ -77,6 +99,31 @@ export global Nova {
     in property <string> chat-initial;
     in property <int> chat-hue;
     in property <int> chat-kind;
+    in property <image> chat-pic;
+    in property <bool> chat-has-pic;
+    // the chat's own menu: notifications, block, clear, leave
+    in-out property <bool> chat-menu;
+    in property <bool> chat-muted;
+    in property <bool> chat-blocked;
+    // asked before: 1 clear the chat, 2 leave it
+    in-out property <int> chat-ask;
+    // who a chat is (a tap on its name): the big photo, the bio, the members
+    in-out property <bool> profile-open;
+    in property <string> profile-name;
+    in property <string> profile-sub;
+    in property <string> profile-about;
+    in property <image> profile-pic;
+    in property <bool> profile-has-pic;
+    in property <string> profile-initial;
+    in property <int> profile-hue;
+    in property <bool> profile-mine;
+    in property <bool> profile-busy;
+    // a tap on a quoted message: the list goes to it and lights it up
+    in property <int> jump-id;
+    in property <int> jump-gen;
+    in-out property <length> jump-y;
+    in-out property <int> jump-done;
+    in property <int> flash-id;
     in property <[NovaMsg]> msgs;
     in property <bool> more;
     in property <bool> loading;
@@ -123,6 +170,21 @@ export global Nova {
     // a picture on the whole screen
     in-out property <bool> viewing;
     in-out property <image> viewer;
+    // the photos of the chat, one after the other in the viewer
+    in property <int> viewer-count;
+    in property <int> viewer-index;
+    // a video playing in Novagram's own player
+    in-out property <bool> video-on;
+    in property <image> video-frame;
+    in property <bool> video-playing;
+    in property <float> video-pos;
+    in property <string> video-time;
+    // music of a chat playing, in a bar over the chat
+    in property <bool> audio-on;
+    in property <string> audio-title;
+    in property <bool> audio-playing;
+    in property <float> audio-pos;
+    in property <string> audio-time;
     in-out property <bool> confirm-delete;
     // a Telegram call: 0 ringing here, 1 ringing there, 2 keys, 3 connecting,
     // 4 talking, 5 reconnecting, 6 over (the reason in call-end)
@@ -136,6 +198,12 @@ export global Nova {
     in property <bool> call-muted;
     in property <string> call-end;
     in-out property <bool> call-speaker;
+    in property <image> call-pic;
+    in property <bool> call-has-pic;
+    // the call shrunk to a line at the top (the phone stays usable)
+    in-out property <bool> call-small;
+    // the whole call screen asked for (a tap on the card or the line)
+    in-out property <bool> call-full;
     callback call-start();
     callback call-answer();
     callback call-hangup();
@@ -172,6 +240,27 @@ export global Nova {
     callback rec-stop(bool);
     // the app is on screen: Telegram starts if it had not yet
     callback opened();
+    callback react(int, string);
+    callback react-selected(string);
+    callback reply-to(int);
+    callback jump(int);
+    callback profile-show();
+    callback my-profile();
+    callback set-photo();
+    callback chat-menu-open();
+    callback watch(int);
+    callback open-link(string);
+    callback viewer-step(int);
+    callback viewer-at(int);
+    callback video-toggle();
+    callback video-seek(float);
+    callback video-close();
+    callback audio-toggle();
+    callback audio-close();
+    callback chat-mute(bool);
+    callback chat-block(bool);
+    callback chat-clear();
+    callback chat-leave();
 }
 
 component Avatar inherits Rectangle {
@@ -179,10 +268,14 @@ component Avatar inherits Rectangle {
     in property <int> hue;
     in property <int> kind;
     in property <length> size: 48px;
+    in property <image> pic;
+    in property <bool> has-pic;
     width: self.size; height: self.size; border-radius: self.size / 2;
+    clip: true;
     background: root.kind == 4 ? Ink.amber : Ink.avatar(root.hue).with-alpha(0.32);
     if root.kind == 4: Ic { d: Ph.bookmark-simple; size: root.size * 0.54; tint: Ink.on-amber; }
-    if root.kind != 4: Text {
+    if root.kind != 4 && root.has-pic: Image { width: parent.width; height: parent.height; source: root.pic; image-fit: cover; }
+    if root.kind != 4 && !root.has-pic: Text {
         text: root.initial;
         color: Ink.avatar(root.hue).brighter(0.9);
         font-family: Ink.body; font-size: root.size * 0.4; font-weight: 600;
@@ -294,7 +387,7 @@ component ChatRowView inherits Rectangle {
     callback open();
     height: 76px;
     background: ta.pressed ? Ink.surface : transparent;
-    Avatar { x: 20px; y: 14px; initial: root.c.initial; hue: root.c.hue; kind: root.c.kind; }
+    Avatar { x: 20px; y: 14px; initial: root.c.initial; hue: root.c.hue; kind: root.c.kind; pic: root.c.pic; has-pic: root.c.has-pic; }
     HorizontalLayout {
         x: 82px; y: 15px; width: parent.width - 102px; height: 22px; spacing: 0px;
         if root.c.kind == 1 || root.c.kind == 2: Rectangle { width: 18px; Ic { x: 0; d: root.c.kind == 1 ? Ph.users-three : Ph.megaphone; size: 14px; tint: Ink.muted; } }
@@ -343,8 +436,9 @@ component ChatList inherits Rectangle {
     property <bool> searching;
     // your own avatar, then the name of the tab in italics
     if !root.searching: Rectangle {
-        x: 20px; y: 43px; width: 34px; height: 34px; border-radius: 17px; background: Ink.surface-hi;
-        Text { text: Nova.me-initial; color: Ink.cream; font-family: Ink.body; font-size: 15px; font-weight: 600; }
+        x: 20px; y: 43px; width: 34px; height: 34px; border-radius: 17px; background: Ink.surface-hi; clip: true;
+        if !Nova.me-has-pic: Text { text: Nova.me-initial; color: Ink.cream; font-family: Ink.body; font-size: 15px; font-weight: 600; }
+        if Nova.me-has-pic: Image { width: parent.width; height: parent.height; source: Nova.me-pic; image-fit: cover; }
         TouchArea { clicked => { Nova.menu = true; } }
     }
     if !root.searching: Text {
@@ -397,9 +491,13 @@ component ChatList inherits Rectangle {
         Ic { d: Ph.pencil-simple; tint: Ink.on-amber; }
         fb := TouchArea { clicked => { Nova.contacts-open(); } }
     }
-    if Nova.chats.length == 0: Text {
+    if Nova.chats.length == 0 && !Nova.chats-loaded: CheipLoader {
+        x: (parent.width - self.width) / 2; y: root.top + (parent.height - root.top - 80px - self.height) / 2;
+        size: 56px; tint: Ink.amber;
+    }
+    if Nova.chats.length == 0 && Nova.chats-loaded: Text {
         y: root.top; height: parent.height - root.top - 80px; width: parent.width;
-        text: !Nova.chats-loaded ? @tr("Loading…") : Nova.filter != "" ? @tr("No results for \u{201c}") + Nova.filter + "\u{201d}." : Nova.tab == 0 ? @tr("No chats yet.") : Nova.tab == 1 ? @tr("No groups.") : @tr("No channels.");
+        text: Nova.filter != "" ? @tr("No results for \u{201c}") + Nova.filter + "\u{201d}." : Nova.tab == 0 ? @tr("No chats yet.") : Nova.tab == 1 ? @tr("No groups.") : @tr("No channels.");
         color: Ink.faint; font-family: Ink.body; font-size: 15px; horizontal-alignment: center; vertical-alignment: center;
     }
 }
@@ -436,11 +534,12 @@ component Bubble inherits Rectangle {
     property <length> pad: 14px;
     property <length> shift: Nova.selecting && !root.m.out ? 34px : 0px;
     property <bool> quoted: root.m.reply-who != "" || root.m.reply-text != "";
-    property <bool> filerow: root.m.media != "" && !root.m.has-photo && !root.m.voice;
+    property <bool> filerow: root.m.media != "" && !root.m.has-photo && !root.m.voice && root.m.play == 0;
     property <length> bw: min(root.maxw - root.shift, max(
         tx.preferred-width, meta.preferred-width + 8px, snd.preferred-width, fw.preferred-width,
-        root.m.has-photo ? 240px : 0px, root.m.voice ? 216px : 0px, root.quoted ? 180px : 0px,
-        root.filerow ? md.preferred-width + (root.m.file ? 52px : 0px) : 0px) + 2 * root.pad);
+        root.m.has-photo ? 240px : 0px, root.m.voice ? 216px : 0px, root.quoted ? 180px : 0px, root.m.play == 2 ? 240px : 0px, root.m.play == 3 ? 230px : 0px,
+        root.filerow ? md.preferred-width + (root.m.file ? 52px : 0px) : 0px,
+        root.m.reacts.length * 62px - 2 * root.pad + 8px, root.m.links.length > 0 ? 200px : 0px) + 2 * root.pad);
     property <length> ph: root.m.has-photo ? min(300px, (root.bw - 8px) * root.m.photo.height / max(1, root.m.photo.width)) : 0px;
     // the parts one under the other
     property <length> o-s: 8px;
@@ -448,9 +547,18 @@ component Bubble inherits Rectangle {
     property <length> o-r: root.o-f + (root.m.fwd != "" ? 20px : 0px);
     property <length> o-p: root.o-r + (root.quoted ? 48px : 0px);
     property <length> o-v: root.o-p + (root.m.has-photo ? root.ph + 8px : 0px);
-    property <length> o-m: root.o-v + (root.m.voice ? 50px : 0px);
+    property <length> o-m: root.o-v + (root.m.voice ? 50px : 0px) + (root.m.play == 2 ? 168px : root.m.play == 3 ? 52px : 0px);
     property <length> o-t: root.o-m + (root.filerow ? (root.m.file ? 46px : 26px) : 0px);
-    property <length> bh: root.o-t + (root.m.text != "" ? tx.preferred-height + 4px : 0px) + 22px;
+    property <length> o-x: root.o-t + (root.m.text != "" ? tx.preferred-height + 4px : 0px);
+    property <length> o-l: root.o-x + (root.m.reacts.length > 0 ? 36px : 0px);
+    property <length> bh: root.o-l + root.m.links.length * 40px + 22px;
+    // pulled to the left to answer it, as in Telegram
+    property <length> drag;
+    property <length> down-x;
+    property <length> down-y;
+    // the list asks where this message is (a tap on a quote of it)
+    property <int> jg: Nova.jump-gen;
+    changed jg => { if (root.m.id == Nova.jump-id) { Nova.jump-y = root.y; Nova.jump-done += 1; } }
     property <length> kw: min(root.width - 20px - root.shift, max(root.bw, 240px));
     height: (root.m.day != "" ? 44px : 0px) + (root.m.service ? 34px : root.bh + 6px + root.m.rows.length * 44px);
     property <length> top: root.m.day != "" ? 44px : 0px;
@@ -469,9 +577,16 @@ component Bubble inherits Rectangle {
         background: root.m.sel ? Ink.amber : transparent; border-width: 2px; border-color: root.m.sel ? Ink.amber : Ink.faint;
         if root.m.sel: Ic { d: Ph.check; size: 14px; tint: Ink.on-amber; }
     }
+    if root.m.id == Nova.flash-id && !root.m.service: Rectangle { y: root.top - 2px; height: root.bh + 6px; background: Ink.amber.with-alpha(0.18); }
+    // the arrow that appears while pulling
+    if root.drag < -8px: Rectangle {
+        x: parent.width - 44px; y: root.top + (root.bh - 32px) / 2; width: 32px; height: 32px; border-radius: 16px;
+        background: Ink.surface-hi; opacity: min(1, -root.drag / 60px);
+        Ic { d: Ph.reply; size: 18px; tint: Ink.cream; }
+    }
     bub := Rectangle {
         visible: !root.m.service;
-        x: root.m.out ? parent.width - self.width - 10px : 10px + root.shift;
+        x: (root.m.out ? parent.width - self.width - 10px : 10px + root.shift) + root.drag;
         y: root.top;
         width: root.bw;
         height: root.bh;
@@ -484,14 +599,25 @@ component Bubble inherits Rectangle {
         // held: starts choosing, as in Telegram
         TouchArea {
             pointer-event(e) => {
-                if (e.kind == PointerEventKind.down) { hold.restart(); }
-                else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) { hold.running = false; }
+                if (e.kind == PointerEventKind.down) { hold.restart(); root.down-x = self.mouse-x; root.down-y = self.mouse-y; root.drag = 0; }
+                else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                    hold.running = false;
+                    if (root.drag < -60px && e.kind == PointerEventKind.up && Nova.can-write) { Nova.reply-to(root.m.id); }
+                    root.drag = 0;
+                }
             }
-            moved => { hold.running = false; }
+            moved => {
+                hold.running = false;
+                let dx = self.mouse-x - root.down-x;
+                let dy = self.mouse-y - root.down-y;
+                if (!Nova.selecting && Nova.can-write && dx < 0 && abs(dx / 1px) > abs(dy / 1px)) { root.drag = max(-90px, dx); }
+            }
             clicked => {
-                if (hold.fired) { hold.fired = false; }
+                if (root.drag != 0) { }
+                else if (hold.fired) { hold.fired = false; }
                 else if (Nova.selecting) { Nova.toggle(root.m.id); }
-                else if (root.m.has-photo) { Nova.viewer = root.m.photo; Nova.viewing = true; }
+                else if (root.m.has-photo) { Nova.viewer = root.m.photo; Nova.viewing = true; Nova.viewer-at(root.m.id); }
+                else if (root.m.play > 0) { Nova.watch(root.m.id); }
                 else if (root.m.file) { Nova.download(root.m.id); }
             }
         }
@@ -517,12 +643,32 @@ component Bubble inherits Rectangle {
             Rectangle { x: 0; width: 3px; background: root.m.out ? Theme.on-primary-container : Ink.amber; }
             Text { x: 10px; y: 4px; width: parent.width - 16px; text: root.m.reply-who; overflow: elide; color: root.m.out ? Theme.on-primary-container : Ink.amber; font-family: Ink.body; font-size: 12px; font-weight: 700; }
             Text { x: 10px; y: 21px; width: parent.width - 16px; text: root.m.reply-text; overflow: elide; color: root.m.out ? Theme.on-primary-container.with-alpha(0.8) : Ink.muted; font-family: Ink.body; font-size: 13px; }
+            TouchArea { clicked => { if (Nova.selecting) { Nova.toggle(root.m.id); } else { Nova.jump(root.m.reply-id); } } }
         }
         if root.m.has-photo: Rectangle {
             x: 4px; y: root.o-p - (root.o-p == 8px ? 4px : 0px); width: parent.width - 8px; height: root.ph; border-radius: 14px; clip: true;
             Image { width: parent.width; height: parent.height; source: root.m.photo; image-fit: cover; }
         }
         if root.m.voice: VoiceRow { x: root.pad - 4px; y: root.o-v; width: parent.width - 2 * root.pad + 4px; m: root.m; }
+        // a video: a dark tile with play and its length; a tap plays it here
+        if root.m.play == 2: Rectangle {
+            x: 4px; y: root.o-v - (root.o-v == 8px ? 4px : 0px); width: parent.width - 8px; height: 160px; border-radius: 14px; background: #101215;
+            Rectangle { width: 56px; height: 56px; border-radius: 28px; background: #00000080; Ic { d: Ph.play; size: 28px; tint: #ffffff; } }
+            if root.m.dur != "": Rectangle {
+                x: 8px; y: 8px; height: 22px; width: vd.preferred-width + 14px; border-radius: 11px; background: #00000090;
+                vd := Text { text: root.m.dur; color: #ffffff; font-family: Ink.body; font-size: 12px; }
+            }
+        }
+        // music: play, the title, how long
+        if root.m.play == 3: Rectangle {
+            x: root.pad - 4px; y: root.o-v; width: parent.width - 2 * root.pad + 4px; height: 44px;
+            Rectangle {
+                width: 44px; height: 44px; x: 0; border-radius: 22px; background: root.m.out ? Theme.on-primary-container.with-alpha(0.16) : Ink.amber;
+                Ic { d: Ph.play; size: 20px; tint: root.m.out ? Theme.on-primary-container : Ink.on-amber; }
+            }
+            Text { x: 54px; y: 2px; width: parent.width - 54px; text: root.m.media; overflow: elide; color: root.m.out ? Theme.on-primary-container : Ink.cream; font-family: Ink.body; font-size: 14px; font-weight: 600; }
+            Text { x: 54px; y: 23px; text: root.m.dur; color: root.m.out ? Theme.on-primary-container.with-alpha(0.7) : Ink.muted; font-family: Ink.body; font-size: 12px; }
+        }
         if root.filerow && root.m.file: Rectangle {
             x: root.pad - 4px; y: root.o-m; width: 40px; height: 40px; border-radius: 20px;
             background: root.m.out ? Theme.on-primary-container.with-alpha(0.16) : Ink.amber.with-alpha(0.18);
@@ -537,6 +683,24 @@ component Bubble inherits Rectangle {
             y: root.o-t;
             text: root.m.text; visible: root.m.text != "";
             color: root.m.out ? Theme.on-primary-container : Ink.cream; font-family: Ink.body; font-size: 15px; wrap: word-wrap;
+        }
+        for r[ri] in root.m.reacts: Rectangle {
+            x: root.pad - 4px + ri * 62px; y: root.o-x + 2px; width: 58px; height: 30px; border-radius: 15px;
+            background: r.mine ? (root.m.out ? Theme.on-primary-container.with-alpha(0.28) : Ink.amber.with-alpha(0.35)) : (root.m.out ? Theme.on-primary-container.with-alpha(0.12) : Ink.surface-hi);
+            HorizontalLayout {
+                alignment: center; spacing: 4px;
+                Text { text: r.e; font-size: 15px; vertical-alignment: center; }
+                Text { text: r.n; color: root.m.out ? Theme.on-primary-container : Ink.cream; font-family: Ink.body; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+            }
+            TouchArea { clicked => { Nova.react(root.m.id, r.mine ? "" : r.e); } }
+        }
+        // the links: a tap opens the browser
+        for l[li] in root.m.links: Rectangle {
+            x: root.pad - 4px; y: root.o-l + li * 40px + 2px; width: parent.width - 2 * root.pad + 8px; height: 36px; border-radius: 10px;
+            background: la.pressed ? (root.m.out ? Theme.on-primary-container.with-alpha(0.24) : Ink.amber.with-alpha(0.3)) : (root.m.out ? Theme.on-primary-container.with-alpha(0.12) : Ink.amber.with-alpha(0.14));
+            Ic { x: 10px; d: Ph.at; size: 16px; tint: root.m.out ? Theme.on-primary-container : Ink.amber; }
+            Text { x: 32px; width: parent.width - 42px; text: l.site; overflow: elide; color: root.m.out ? Theme.on-primary-container : Ink.amber; font-family: Ink.body; font-size: 14px; font-weight: 600; }
+            la := TouchArea { clicked => { if (Nova.selecting) { Nova.toggle(root.m.id); } else { Nova.open-link(l.url); } } }
         }
         meta := Text {
             x: parent.width - self.width - root.pad; y: parent.height - 22px;
@@ -585,6 +749,8 @@ component Chat inherits Rectangle {
     }
     property <length> lh: lv.height;
     changed lh => { if (root.stick) { lv.viewport-y = min(0px, lv.height - root.vh); } }
+    property <int> jd: Nova.jump-done;
+    changed jd => { root.stick = false; lv.viewport-y = max(min(0px, lv.height - root.vh), min(0px, -(Nova.jump-y + mcol.y) + lv.height / 3)); }
     property <int> gen: Nova.bottom-gen;
     changed gen => { root.stick = true; lv.viewport-y = min(0px, lv.height - root.vh); }
     // the top: who, or what to do with the chosen messages
@@ -592,9 +758,12 @@ component Chat inherits Rectangle {
         y: 0; height: 92px; background: Ink.bg;
         if !Nova.selecting: Rectangle {
             IconBtn { x: 6px; y: 38px; icon: Ph.caret-left; clicked => { Nova.close(); } }
-            Avatar { x: 54px; y: 40px; size: 40px; initial: Nova.chat-initial; hue: Nova.chat-hue; kind: Nova.chat-kind == 4 ? 4 : 0; }
-            if Nova.chat-kind == 0: IconBtn { x: parent.width - 52px; y: 38px; icon: Ph.phone; clicked => { Nova.call-start(); } }
-            Text { x: 106px; y: Nova.chat-sub == "" ? 48px : 40px; width: parent.width - 122px - (Nova.chat-kind == 0 ? 48px : 0px); text: Nova.chat-name; overflow: elide; color: Ink.cream; font-family: Ink.display; font-size: 19px; font-weight: 500; }
+            Avatar { x: 54px; y: 40px; size: 40px; initial: Nova.chat-initial; hue: Nova.chat-hue; kind: Nova.chat-kind == 4 ? 4 : 0; pic: Nova.chat-pic; has-pic: Nova.chat-has-pic; }
+            // a tap on who it is: the page with the big photo and the bio
+            TouchArea { x: 50px; y: 36px; width: parent.width - 50px - (Nova.chat-kind == 0 ? 104px : 56px); height: 52px; clicked => { if (Nova.chat-kind != 4) { Nova.profile-show(); } } }
+            if Nova.chat-kind == 0: IconBtn { x: parent.width - 100px; y: 38px; icon: Ph.phone; clicked => { Nova.call-start(); } }
+            if Nova.chat-kind != 4: IconBtn { x: parent.width - 52px; y: 38px; icon: Ph.dots-three-vertical; clicked => { Nova.chat-menu-open(); } }
+            Text { x: 106px; y: Nova.chat-sub == "" ? 48px : 40px; width: parent.width - 122px - (Nova.chat-kind == 0 ? 96px : 48px); text: Nova.chat-name; overflow: elide; color: Ink.cream; font-family: Ink.display; font-size: 19px; font-weight: 500; }
             Text { x: 106px; y: 64px; width: parent.width - 122px; text: Nova.chat-sub; color: Ink.muted; font-family: Ink.body; font-size: 12px; overflow: elide; }
         }
         if Nova.selecting: Rectangle {
@@ -620,15 +789,20 @@ component Chat inherits Rectangle {
             alignment: start;
             if Nova.more: Rectangle {
                 height: 52px;
-                Button { x: (parent.width - self.width) / 2; y: 6px; height: 40px; solid: false; label: Nova.loading ? @tr("Loading...") : @tr("Earlier messages"); enabled: !Nova.loading; clicked => { root.prepending = true; root.stick = false; Nova.older(); } }
+                Button { x: (parent.width - self.width) / 2; y: 6px; height: 40px; solid: false; visible: !Nova.loading; label: @tr("Earlier messages"); enabled: !Nova.loading; clicked => { root.prepending = true; root.stick = false; Nova.older(); } }
+                if Nova.loading: CheipLoader { x: (parent.width - self.width) / 2; y: 8px; size: 36px; tint: Ink.amber; }
             }
             for m in Nova.msgs: Bubble { m: m; maxw: min(root.width * 0.82, 320px); }
             Rectangle { height: 8px; }
         }
     }
-    if Nova.msgs.length == 0: Text {
+    if Nova.msgs.length == 0 && Nova.loading: CheipLoader {
+        x: (parent.width - self.width) / 2; y: 92px + (parent.height - 92px - bar.height - self.height) / 2;
+        size: 56px; tint: Ink.amber;
+    }
+    if Nova.msgs.length == 0 && !Nova.loading: Text {
         y: 92px; height: parent.height - 92px - bar.height; width: parent.width;
-        text: Nova.loading ? @tr("Loading...") : @tr("No messages here yet"); color: Ink.faint; font-family: Ink.body; font-size: 15px; horizontal-alignment: center; vertical-alignment: center;
+        text: @tr("No messages here yet"); color: Ink.faint; font-family: Ink.body; font-size: 15px; horizontal-alignment: center; vertical-alignment: center;
     }
     // sending, saving
     if Nova.status != "": Rectangle {
@@ -749,6 +923,85 @@ component Chat inherits Rectangle {
             }
         }
     }
+    // music playing: its bar under the top
+    if Nova.audio-on: Rectangle {
+        y: 92px; height: 48px; background: Ink.surface;
+        Rectangle { y: parent.height - 2px; height: 2px; width: parent.width * Nova.audio-pos; background: Ink.amber; }
+        IconBtn { x: 4px; y: 2px; icon: Nova.audio-playing ? Ph.pause : Ph.play; clicked => { Nova.audio-toggle(); } }
+        Text { x: 52px; y: 6px; width: parent.width - 110px; text: Nova.audio-title; overflow: elide; color: Ink.cream; font-family: Ink.body; font-size: 14px; font-weight: 600; }
+        Text { x: 52px; y: 25px; text: Nova.audio-time; color: Ink.muted; font-family: Ink.body; font-size: 12px; }
+        IconBtn { x: parent.width - 48px; y: 2px; icon: Ph.x; size: 18px; clicked => { Nova.audio-close(); } }
+    }
+    // one message chosen: a reaction one tap away, as in Telegram
+    if Nova.selecting && Nova.sel-count == 1 && Nova.chat-kind != 2: Rectangle {
+        x: 12px; y: 96px; width: min(parent.width - 24px, 340px); height: 48px; border-radius: 24px; background: Ink.surface-hi;
+        drop-shadow-blur: 10px; drop-shadow-color: #00000060;
+        HorizontalLayout {
+            padding-left: 6px; padding-right: 6px; spacing: 0px;
+            for e in ["👍", "❤️", "😂", "😮", "😢", "🔥", "👏"]: Rectangle {
+                border-radius: 20px; background: ra.pressed ? Ink.line : transparent;
+                Text { text: e; font-size: 24px; horizontal-alignment: center; vertical-alignment: center; }
+                ra := TouchArea { clicked => { Nova.react-selected(e); } }
+            }
+        }
+    }
+    if Nova.chat-menu: Rectangle {
+        background: #00000060;
+        TouchArea { clicked => { Nova.chat-menu = false; } }
+        Rectangle {
+            x: parent.width - self.width - 10px; y: 84px; width: 250px; height: cm.preferred-height + 12px; border-radius: 18px; background: Ink.surface-hi;
+            drop-shadow-blur: 14px; drop-shadow-color: #00000070;
+            TouchArea { }
+            cm := VerticalLayout {
+                y: 6px; padding-left: 6px; padding-right: 6px;
+                Rectangle {
+                    height: 50px; border-radius: 12px; background: c1.pressed ? Ink.line : transparent;
+                    Ic { x: 14px; d: Nova.chat-muted ? Ph.bell : Ph.bell-slash; size: 20px; tint: Ink.cream; }
+                    Text { x: 48px; text: Nova.chat-muted ? @tr("Turn notifications on") : @tr("Mute notifications"); color: Ink.cream; font-family: Ink.body; font-size: 15px; vertical-alignment: center; }
+                    c1 := TouchArea { clicked => { Nova.chat-menu = false; Nova.chat-mute(!Nova.chat-muted); } }
+                }
+                Rectangle {
+                    height: 50px; border-radius: 12px; background: c2.pressed ? Ink.line : transparent;
+                    Ic { x: 14px; d: Ph.info; size: 20px; tint: Ink.cream; }
+                    Text { x: 48px; text: Nova.chat-kind == 0 || Nova.chat-kind == 3 ? @tr("View profile") : @tr("Info"); color: Ink.cream; font-family: Ink.body; font-size: 15px; vertical-alignment: center; }
+                    c2 := TouchArea { clicked => { Nova.chat-menu = false; Nova.profile-show(); } }
+                }
+                if Nova.chat-kind == 0 || Nova.chat-kind == 3: Rectangle {
+                    height: 50px; border-radius: 12px; background: c3.pressed ? Ink.line : transparent;
+                    Ic { x: 14px; d: Ph.user-minus; size: 20px; tint: Nova.chat-blocked ? Ink.cream : Ink.error; }
+                    Text { x: 48px; text: Nova.chat-blocked ? @tr("Unblock") : @tr("Block"); color: Nova.chat-blocked ? Ink.cream : Ink.error; font-family: Ink.body; font-size: 15px; vertical-alignment: center; }
+                    c3 := TouchArea { clicked => { Nova.chat-menu = false; Nova.chat-block(!Nova.chat-blocked); } }
+                }
+                if Nova.chat-kind != 2: Rectangle {
+                    height: 50px; border-radius: 12px; background: c4.pressed ? Ink.line : transparent;
+                    Ic { x: 14px; d: Ph.trash; size: 20px; tint: Ink.cream; }
+                    Text { x: 48px; text: @tr("Clear chat"); color: Ink.cream; font-family: Ink.body; font-size: 15px; vertical-alignment: center; }
+                    c4 := TouchArea { clicked => { Nova.chat-menu = false; Nova.chat-ask = 1; } }
+                }
+                Rectangle {
+                    height: 50px; border-radius: 12px; background: c5.pressed ? Ink.line : transparent;
+                    Ic { x: 14px; d: Ph.x; size: 20px; tint: Ink.error; }
+                    Text { x: 48px; text: Nova.chat-kind == 1 ? @tr("Leave group") : Nova.chat-kind == 2 ? @tr("Leave channel") : @tr("Delete chat"); color: Ink.error; font-family: Ink.body; font-size: 15px; vertical-alignment: center; }
+                    c5 := TouchArea { clicked => { Nova.chat-menu = false; Nova.chat-ask = 2; } }
+                }
+            }
+        }
+    }
+    if Nova.chat-ask > 0: Rectangle {
+        background: #000000a0;
+        TouchArea { clicked => { Nova.chat-ask = 0; } }
+        Rectangle {
+            width: min(parent.width - 48px, 440px); x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; height: 170px; border-radius: 24px; background: Ink.surface-hi;
+            TouchArea { }
+            Text {
+                x: 24px; y: 24px; width: parent.width - 48px; wrap: word-wrap; color: Ink.cream; font-family: Ink.body; font-size: 16px;
+                text: Nova.chat-ask == 1 ? @tr("Clear all the messages of this chat? Only for you, the others keep them.")
+                    : Nova.chat-kind == 1 ? @tr("Leave this group?") : Nova.chat-kind == 2 ? @tr("Leave this channel?") : @tr("Delete this chat? Only for you.");
+            }
+            Button { x: parent.width - self.width - 16px; y: parent.height - 64px; label: Nova.chat-ask == 1 ? @tr("Clear") : Nova.chat-kind == 1 || Nova.chat-kind == 2 ? @tr("Leave") : @tr("Delete"); clicked => { if (Nova.chat-ask == 1) { Nova.chat-clear(); } else { Nova.chat-leave(); } Nova.chat-ask = 0; } }
+            Button { x: parent.width - self.width - 130px; y: parent.height - 64px; solid: false; label: @tr("Cancel"); clicked => { Nova.chat-ask = 0; } }
+        }
+    }
     // the chosen messages go away for everyone: asked once
     if Nova.confirm-delete: Rectangle {
         background: #000000a0;
@@ -818,14 +1071,93 @@ component NewChat inherits Rectangle {
             open => { Nova.open-user(c.id); }
         }
     }
-    if Nova.contacts.length == 0: Text {
+    if Nova.contacts.length == 0 && !Nova.contacts-loaded: CheipLoader {
+        x: (parent.width - self.width) / 2; y: root.top + 56px; size: 56px; tint: Ink.amber;
+    }
+    if Nova.contacts.length == 0 && Nova.contacts-loaded: Text {
         y: root.top + 24px; height: 120px; width: parent.width; horizontal-alignment: center; vertical-alignment: center;
-        text: !Nova.contacts-loaded ? @tr("Loading…") : Nova.people-filter != "" ? @tr("No contact with this name. Look for the @name above.") : @tr("No contacts in this account yet.");
+        text: Nova.people-filter != "" ? @tr("No contact with this name. Look for the @name above.") : @tr("No contacts in this account yet.");
         color: Ink.faint; font-family: Ink.body; font-size: 14px; wrap: word-wrap;
     }
 }
 
 // The whole app, for a window of its own or for a place inside the shell
+// A photo on the whole screen: two fingers or a double tap zoom it, one
+// finger moves it when zoomed, a swipe goes to the photo before or after
+component PhotoViewer inherits Rectangle {
+    background: #000000;
+    property <float> zoom: 1;
+    property <float> z0: 1;
+    property <length> ox;
+    property <length> oy;
+    property <length> lx;
+    property <length> ly;
+    property <length> sx;
+    property <bool> chrome: true;
+    property <image> shown: Nova.viewer;
+    changed shown => { root.zoom = 1; root.ox = 0; root.oy = 0; }
+    Image {
+        width: parent.width * root.zoom; height: parent.height * root.zoom;
+        x: (parent.width - self.width) / 2 + root.ox; y: (parent.height - self.height) / 2 + root.oy;
+        source: Nova.viewer; image-fit: contain;
+    }
+    pinch := ScaleRotateGestureHandler {
+        started => { root.z0 = root.zoom; }
+        updated => { root.zoom = max(1, min(6, root.z0 * self.scale)); if (root.zoom == 1) { root.ox = 0; root.oy = 0; } }
+        TouchArea {
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) { root.lx = self.mouse-x; root.ly = self.mouse-y; root.sx = self.mouse-x; }
+                if (e.kind == PointerEventKind.up && root.zoom == 1 && !pinch.active) {
+                    let d = self.mouse-x - root.sx;
+                    if (d < -80px) { Nova.viewer-step(1); } else if (d > 80px) { Nova.viewer-step(-1); }
+                }
+            }
+            moved => {
+                if (pinch.active || root.zoom == 1) { return; }
+                root.ox += self.mouse-x - root.lx; root.oy += self.mouse-y - root.ly;
+                root.lx = self.mouse-x; root.ly = self.mouse-y;
+            }
+            clicked => { root.chrome = !root.chrome; }
+            double-clicked => { if (root.zoom > 1) { root.zoom = 1; root.ox = 0; root.oy = 0; } else { root.zoom = 2.5; } }
+        }
+    }
+    if root.chrome: Rectangle {
+        height: 90px; y: 0; background: @linear-gradient(180deg, #000000b0 0%, #00000000 100%);
+        IconBtn { x: 6px; y: 38px; icon: Ph.x; tint: #ffffff; clicked => { Nova.viewing = false; } }
+        if Nova.viewer-count > 1: Text { x: 60px; y: 38px; height: 44px; vertical-alignment: center; text: (Nova.viewer-index + 1) + " / " + Nova.viewer-count; color: #ffffff; font-family: Ink.body; font-size: 15px; }
+    }
+}
+
+// Novagram's own video player: play and pause, a bar to move in it, close
+component VideoPlayer inherits Rectangle {
+    background: #000000;
+    property <bool> chrome: true;
+    TouchArea { clicked => { root.chrome = !root.chrome; } }
+    Image { width: parent.width; height: parent.height; source: Nova.video-frame; image-fit: contain; }
+    if root.chrome: Rectangle {
+        height: 90px; y: 0; background: @linear-gradient(180deg, #000000b0 0%, #00000000 100%);
+        IconBtn { x: 6px; y: 38px; icon: Ph.x; tint: #ffffff; clicked => { Nova.video-close(); } }
+    }
+    if root.chrome: Rectangle {
+        y: parent.height - 120px; height: 120px; background: @linear-gradient(0deg, #000000c0 0%, #00000000 100%);
+        Rectangle {
+            x: 20px; y: 30px; width: 56px; height: 56px; border-radius: 28px; background: #ffffff30;
+            Ic { d: Nova.video-playing ? Ph.pause : Ph.play; size: 28px; tint: #ffffff; }
+            TouchArea { clicked => { Nova.video-toggle(); } }
+        }
+        Text { x: parent.width - self.width - 20px; y: 44px; text: Nova.video-time; color: #ffffff; font-family: Ink.body; font-size: 13px; }
+        bar := Rectangle {
+            x: 90px; y: 56px; width: parent.width - 200px; height: 4px; border-radius: 2px; background: #ffffff40;
+            Rectangle { x: 0; width: parent.width * Nova.video-pos; height: parent.height; border-radius: 2px; background: Ink.amber; }
+            Rectangle { x: parent.width * Nova.video-pos - 8px; y: -6px; width: 16px; height: 16px; border-radius: 8px; background: Ink.amber; }
+        }
+        TouchArea {
+            x: bar.x; width: bar.width; y: 36px; height: 44px;
+            clicked => { Nova.video-seek(max(0, min(1, self.mouse-x / bar.width))); }
+        }
+    }
+}
+
 export component NovaApp inherits Rectangle {
     background: Ink.bg;
     init => { Nova.opened(); }
@@ -848,13 +1180,52 @@ export component NovaApp inherits Rectangle {
 
     if Nova.auth == 4 && Nova.new-chat: NewChat { }
     if Nova.auth == 4 && Nova.picking > 0: ChatPicker { }
-    // a picture on the whole screen; a tap closes it
-    if Nova.viewing: Rectangle {
-        background: #000000;
-        Image { width: parent.width; height: parent.height; source: Nova.viewer; image-fit: contain; }
-        TouchArea { clicked => { Nova.viewing = false; } }
-        IconBtn { x: 6px; y: 38px; icon: Ph.x; tint: #ffffff; clicked => { Nova.viewing = false; } }
+    // who a chat is: the big photo (a tap shows it whole), the name, @name or
+    // members, the bio; on my own page the photo can be changed
+    if Nova.profile-open: Rectangle {
+        background: Ink.bg;
+        TouchArea { }
+        property <length> side: min(self.width, 480px);
+        Flickable {
+            viewport-height: pc.preferred-height + 40px;
+            pc := VerticalLayout {
+                alignment: start;
+                Rectangle {
+                    height: Nova.profile-has-pic ? parent.width * 0.86 : 220px;
+                    background: Nova.profile-has-pic ? #000000 : Ink.surface;
+                    if Nova.profile-has-pic: Image { width: parent.width; height: parent.height; source: Nova.profile-pic; image-fit: cover; }
+                    if Nova.profile-has-pic: TouchArea { clicked => { Nova.viewer = Nova.profile-pic; Nova.viewing = true; } }
+                    if !Nova.profile-has-pic: Avatar { y: 60px; size: 120px; initial: Nova.profile-initial; hue: Nova.profile-hue; kind: 0; }
+                }
+                Rectangle {
+                    height: pn.preferred-height + ps.preferred-height + 40px;
+                    pn := Text { x: 20px; y: 18px; width: parent.width - 40px; text: Nova.profile-name; color: Ink.cream; font-family: Ink.display; font-size: 26px; wrap: word-wrap; }
+                    ps := Text { x: 20px; y: pn.y + pn.preferred-height + 4px; width: parent.width - 40px; text: Nova.profile-sub; color: Ink.muted; font-family: Ink.body; font-size: 14px; wrap: word-wrap; }
+                }
+                if Nova.profile-about != "": Rectangle {
+                    height: pa.preferred-height + 52px;
+                    Rectangle {
+                        x: 16px; width: parent.width - 32px; height: parent.height - 8px; border-radius: 18px; background: Ink.surface;
+                        Text { x: 16px; y: 12px; text: @tr("Bio"); color: Ink.amber; font-family: Ink.body; font-size: 12px; font-weight: 700; }
+                        pa := Text { x: 16px; y: 32px; width: parent.width - 32px; text: Nova.profile-about; color: Ink.cream; font-family: Ink.body; font-size: 15px; wrap: word-wrap; }
+                    }
+                }
+                if Nova.profile-busy: Rectangle { height: 56px; CheipLoader { size: 40px; tint: Ink.amber; } }
+                if Nova.profile-mine: Rectangle {
+                    height: 72px;
+                    Button { x: 16px; y: 12px; width: parent.width - 32px; label: @tr("Change profile photo"); clicked => { Nova.set-photo(); } }
+                }
+            }
+        }
+        Rectangle {
+            y: 30px; x: 8px; width: 44px; height: 44px; border-radius: 22px; background: #00000070;
+            Ic { d: Ph.caret-left; tint: #ffffff; }
+            TouchArea { clicked => { Nova.profile-open = false; } }
+        }
     }
+    // a picture on the whole screen; a tap closes it
+    if Nova.viewing: PhotoViewer { }
+    if Nova.video-on: VideoPlayer { }
     // what a bot answered, waiting for OK
     if Nova.alert != "": Rectangle {
         background: #000000a0;
@@ -877,7 +1248,7 @@ export component NovaApp inherits Rectangle {
         background: #000000a0;
         TouchArea { clicked => { Nova.menu = false; } }
         Rectangle {
-            x: 12px; width: min(parent.width - 24px, 420px); y: parent.height - self.height - 16px; height: 196px; border-radius: 24px; background: Ink.surface-hi;
+            x: 12px; width: min(parent.width - 24px, 420px); y: parent.height - self.height - 16px; height: 252px; border-radius: 24px; background: Ink.surface-hi;
             TouchArea { }
             VerticalLayout {
                 padding: 10px;
@@ -885,6 +1256,11 @@ export component NovaApp inherits Rectangle {
                     height: 56px;
                     Text { x: 18px; y: 8px; text: Nova.me; color: Ink.cream; font-family: Ink.display; font-size: 18px; }
                     Text { x: 18px; y: 32px; text: @tr("Signed in on this device"); color: Ink.muted; font-family: Ink.body; font-size: 12px; }
+                }
+                Rectangle {
+                    height: 56px; border-radius: 16px; background: m0.pressed ? Ink.line : transparent;
+                    Text { x: 18px; text: @tr("My profile and photo"); color: Ink.cream; font-family: Ink.body; font-size: 16px; vertical-alignment: center; }
+                    m0 := TouchArea { clicked => { Nova.menu = false; Nova.my-profile(); } }
                 }
                 Rectangle {
                     height: 56px; border-radius: 16px; background: m1.pressed ? Ink.line : transparent;
@@ -913,11 +1289,23 @@ export component NovaWindow inherits Window {
 export component NovaCall inherits Rectangle {
     background: #101215;
     TouchArea { }
+    // whose call this is: Novagram, not the phone's own
+    HorizontalLayout {
+        x: 20px; y: 40px; height: 28px; spacing: 8px;
+        Rectangle { width: 28px; height: 28px; border-radius: 14px; background: Ink.amber; NovaMark { size: 20px; tint: Ink.on-amber; } }
+        Text { text: "Novagram"; color: #f2f2f4; font-family: Ink.body; font-size: 15px; font-weight: 600; vertical-alignment: center; }
+    }
+    // smaller: back to the phone, the call goes on in a line at the top
+    if Nova.call-state != 6: Rectangle {
+        x: root.width - 60px; y: 32px; width: 44px; height: 44px; border-radius: 22px; background: mn.pressed ? #2a2d33 : transparent;
+        Ic { d: Ph.caret-down; size: 24px; tint: #f2f2f4; }
+        mn := TouchArea { clicked => { Nova.call-small = true; Nova.call-full = false; } }
+    }
     property <bool> wide: root.width > root.height;
     VerticalLayout {
         y: root.wide ? 30px : root.height * 0.14; width: root.wide ? root.width * 0.5 : root.width;
         alignment: start; spacing: 14px;
-        HorizontalLayout { alignment: center; Avatar { size: root.wide ? 96px : 128px; initial: Nova.call-initial; hue: Nova.call-hue; kind: 0; } }
+        HorizontalLayout { alignment: center; Avatar { size: root.wide ? 96px : 128px; initial: Nova.call-initial; hue: Nova.call-hue; kind: 0; pic: Nova.call-pic; has-pic: Nova.call-has-pic; } }
         Text { text: Nova.call-who; color: #f2f2f4; font-family: Ink.display; font-size: 30px; horizontal-alignment: center; overflow: elide; }
         Text {
             horizontal-alignment: center; color: #a9adb6; font-family: Ink.body; font-size: 16px;
@@ -941,7 +1329,7 @@ export component NovaCall inherits Rectangle {
     if Nova.call-state == 0 && Nova.call-incoming: Rectangle {
         x: root.bx + root.bw * 0.73 - 36px; y: root.by; width: 72px; height: 72px; border-radius: 36px; background: a1.pressed ? #2b7a49 : #3a9d5d;
         Ic { d: Ph.phone; size: 32px; tint: #ffffff; }
-        a1 := TouchArea { clicked => { Nova.call-answer(); } }
+        a1 := TouchArea { clicked => { Nova.call-full = true; Nova.call-answer(); } }
     }
     if Nova.call-state == 0 && Nova.call-incoming: Text { x: root.bx + root.bw * 0.27 - 50px; width: 100px; y: root.by + 80px; horizontal-alignment: center; text: @tr("Decline"); color: #a9adb6; font-family: Ink.body; font-size: 13px; }
     if Nova.call-state == 0 && Nova.call-incoming: Text { x: root.bx + root.bw * 0.73 - 50px; width: 100px; y: root.by + 80px; horizontal-alignment: center; text: @tr("Answer"); color: #a9adb6; font-family: Ink.body; font-size: 13px; }
@@ -964,4 +1352,43 @@ export component NovaCall inherits Rectangle {
     }
     if !(Nova.call-state == 0 && Nova.call-incoming) && Nova.call-state != 6: Text { x: root.bx + root.bw * 0.2 - 50px; width: 100px; y: root.by + 80px; horizontal-alignment: center; text: @tr("Mute"); color: #a9adb6; font-family: Ink.body; font-size: 13px; }
     if !(Nova.call-state == 0 && Nova.call-incoming) && Nova.call-state != 6: Text { x: root.bx + root.bw * 0.8 - 50px; width: 100px; y: root.by + 80px; horizontal-alignment: center; text: @tr("Speaker"); color: #a9adb6; font-family: Ink.body; font-size: 13px; }
+}
+
+// A call while the phone is in use: a card from the top for a call coming
+// in (answer or decline without leaving what you are doing), a green line
+// for a call going on; a tap opens the whole call
+export component NovaCallBar inherits Rectangle {
+    property <bool> ringing: Nova.call-state == 0 && Nova.call-incoming;
+    if root.ringing: Rectangle {
+        x: 10px; y: 34px; width: root.width - 20px; height: 84px; border-radius: 24px; background: #1c1f24;
+        drop-shadow-blur: 18px; drop-shadow-color: #00000080;
+        TouchArea { clicked => { Nova.call-small = false; Nova.call-full = true; } }
+        Avatar { x: 14px; y: 16px; size: 52px; initial: Nova.call-initial; hue: Nova.call-hue; kind: 0; pic: Nova.call-pic; has-pic: Nova.call-has-pic; }
+        Text { x: 78px; y: 18px; width: parent.width - 210px; text: Nova.call-who; color: #f2f2f4; font-family: Ink.body; font-size: 17px; font-weight: 600; overflow: elide; }
+        HorizontalLayout {
+            x: 78px; y: 44px; height: 20px; spacing: 6px;
+            NovaMark { size: 16px; tint: Ink.amber; }
+            Text { text: @tr("Novagram call"); color: #a9adb6; font-family: Ink.body; font-size: 13px; vertical-alignment: center; }
+        }
+        Rectangle {
+            x: parent.width - 124px; y: 16px; width: 52px; height: 52px; border-radius: 26px; background: bd.pressed ? #b3261e : #e5484d;
+            Ic { d: Ph.phone; size: 24px; tint: #ffffff; }
+            bd := TouchArea { clicked => { Nova.call-hangup(); } }
+        }
+        Rectangle {
+            x: parent.width - 64px; y: 16px; width: 52px; height: 52px; border-radius: 26px; background: ba.pressed ? #2b7a49 : #3a9d5d;
+            Ic { d: Ph.phone; size: 24px; tint: #ffffff; }
+            ba := TouchArea { clicked => { Nova.call-small = false; Nova.call-full = true; Nova.call-answer(); } }
+        }
+    }
+    if !root.ringing: Rectangle {
+        x: (root.width - self.width) / 2; y: 34px; height: 36px; width: min(root.width - 40px, cl.preferred-width + 60px); border-radius: 18px; background: #3a9d5d;
+        drop-shadow-blur: 10px; drop-shadow-color: #00000060;
+        TouchArea { clicked => { Nova.call-small = false; Nova.call-full = true; } }
+        HorizontalLayout {
+            padding-left: 14px; padding-right: 14px; spacing: 8px; alignment: center;
+            Ic { d: Ph.phone; size: 16px; tint: #ffffff; }
+            cl := Text { text: Nova.call-who + "  " + (Nova.call-state == 4 ? Nova.call-time : @tr("Connecting…")); color: #ffffff; font-family: Ink.body; font-size: 14px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+        }
+    }
 }

@@ -9,7 +9,10 @@ CHARGE_START=75
 B=/sys/class/power_supply/qcom-battmgr-bat
 while :; do
 	if [ -w "$B/charge_behaviour" ] && cap=$(cat "$B/capacity" 2>/dev/null); then
-		if [ "$cap" -ge "$CHARGE_STOP" ]; then
+		if [ "$CHARGE_STOP" -ge 100 ]; then
+			# limit off: never hold the charger back
+			grep -q '\[auto\]' "$B/charge_behaviour" || echo auto > "$B/charge_behaviour"
+		elif [ "$cap" -ge "$CHARGE_STOP" ]; then
 			echo inhibit-charge > "$B/charge_behaviour"
 		elif [ "$cap" -le "$CHARGE_START" ]; then
 			echo auto > "$B/charge_behaviour"

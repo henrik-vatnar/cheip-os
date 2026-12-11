@@ -1,60 +1,212 @@
 {
-  "_": "Every device Cheip OS knows. The site lists them, the installer finds the phone on the cable by these rules. status: ready (stable build), preview (test build), next, planned",
-  "devices": [
-    {
-      "id": "lumia-735",
-      "name": "Lumia 735",
-      "maker": "Microsoft / Nokia",
-      "status": "ready",
-      "codename": "microsoft-superman-lte",
-      "arch": "armv7",
-      "soc": "Snapdragon 400",
-      "install": "lumia-sd",
-      "match": {
-        "usb": [
-          "Lumia 735",
-          "RM-1038",
-          "RM-1039",
-          "superman"
-        ],
-        "fastboot": [
-          "superman",
-          "msm8226",
-          "lk2nd"
-        ]
-      },
-      "works": {
-        "en": "Touch, home with widgets and folders, portrait and landscape with auto-rotate, Wi-Fi, Bluetooth (headphones, speakers, cars), USB file transfer, microSD, charging, GPU graphics, loudspeaker, earpiece and headphones, volume keys, ringtones and alarms, vibration, screenshots, quick settings, notifications, lock screen with PIN, Detox, Night Light, adaptive brightness, keyboard with clipboard, browser, Store with Android and Linux apps, Files, Music, Radio, Clock, Calendar, Notes, Calculator, Weather, games, updates over the air, Windows 10 Mobile kept on the phone",
-        "it": "Touch, home con widget e cartelle, verticale e orizzontale con rotazione automatica, Wi-Fi, Bluetooth (cuffie, casse, auto), trasferimento file USB, microSD, ricarica, grafica GPU, altoparlante, capsula e cuffie, tasti volume, suonerie e sveglie, vibrazione, screenshot, impostazioni rapide, notifiche, blocco con PIN, Detox, luce notturna, luminosità adattiva, tastiera con appunti, browser, Store con app Android e Linux, File, Musica, Radio, Orologio, Calendario, Note, Calcolatrice, Meteo, giochi, aggiornamenti via rete, Windows 10 Mobile resta sul telefono"
-      },
-      "missing": {
-        "en": "Almost there: calls, SMS, mobile data and GPS (the call audio is ready, the modem is next), camera, NFC, deep sleep",
-        "it": "Quasi pronto: chiamate, SMS, dati mobili e GPS (l’audio delle chiamate è pronto, manca il modem), fotocamera, NFC, sospensione profonda"
-      },
-      "folder": "microsoft-superman-lte"
-    },
-    {
-      "id": "yoga-tab-3",
-      "name": "Lenovo Yoga Tab 3",
-      "maker": "Lenovo",
-      "status": "progress",
-      "install": null,
-      "match": {
-        "usb": [
-          "YT3-850F",
-          "YT3-850L",
-          "YT3-850M",
-          "YT3-X50F",
-          "YT3-X50L"
-        ],
-        "fastboot": [
-          "p5100",
-          "lxf"
-        ]
-      },
-      "works": null,
-      "missing": null,
-      "folder": "lenovo-lxf-p5100"
-    }
-  ]
+ "_": "Every device Cheip OS knows. The site lists them, the installer finds the phone on the cable by these rules. status: ready (stable build), preview (test build), next, planned",
+ "devices": [
+  {
+   "id": "lumia-735",
+   "name": "Lumia 735",
+   "maker": "Microsoft / Nokia",
+   "status": "ready",
+   "codename": "microsoft-superman-lte",
+   "arch": "armv7",
+   "soc": "Snapdragon 400",
+   "install": "lumia-sd",
+   "match": {
+    "usb": [
+     "Lumia 735",
+     "RM-1038",
+     "RM-1039",
+     "superman"
+    ],
+    "fastboot": [
+     "superman",
+     "msm8226",
+     "lk2nd"
+    ]
+   },
+   "works": {
+    "en": "Touch, home with widgets and folders, portrait and landscape with auto-rotate, Wi-Fi, Bluetooth (headphones, speakers, cars), USB file transfer, microSD, charging, GPU graphics, loudspeaker, earpiece and headphones, volume keys, ringtones and alarms, vibration, screenshots, quick settings, notifications, lock screen with PIN, Detox, Night Light, adaptive brightness, keyboard with clipboard, browser, Store with Android and Linux apps, Files, Music, Radio, Clock, Calendar, Notes, Calculator, Weather, games, updates over the air, Windows 10 Mobile kept on the phone",
+    "it": "Touch, home con widget e cartelle, verticale e orizzontale con rotazione automatica, Wi-Fi, Bluetooth (cuffie, casse, auto), trasferimento file USB, microSD, ricarica, grafica GPU, altoparlante, capsula e cuffie, tasti volume, suonerie e sveglie, vibrazione, screenshot, impostazioni rapide, notifiche, blocco con PIN, Detox, luce notturna, luminosità adattiva, tastiera con appunti, browser, Store con app Android e Linux, File, Musica, Radio, Orologio, Calendario, Note, Calcolatrice, Meteo, giochi, aggiornamenti via rete, Windows 10 Mobile resta sul telefono"
+   },
+   "missing": {
+    "en": "Calls, SMS and mobile data come next: the modem already starts on the 735.",
+    "it": "Chiamate, SMS e dati mobili sono il prossimo passo: sul 735 il modem parte già."
+   },
+   "folder": "microsoft-superman-lte"
+  },
+  {
+   "id": "lumia-830",
+   "name": "Lumia 830",
+   "maker": "Microsoft / Nokia",
+   "status": "testing",
+   "codename": "microsoft-tesla",
+   "arch": "armv7",
+   "soc": "Snapdragon 400",
+   "install": "lumia-sd",
+   "match": {
+    "usb": [
+     "Lumia 830",
+     "RM-983",
+     "RM-984",
+     "RM-985",
+     "tesla"
+    ],
+    "fastboot": [
+     "tesla"
+    ]
+   },
+   "works": {
+    "en": "Tested on a real 830 (thanks ro2342): the system starts, touch, GPU graphics, USB, charging, power and volume keys. Windows Phone stays on the phone.",
+    "it": "Provato su un 830 vero (grazie ro2342): il sistema parte, touch, grafica GPU, USB, ricarica, tasti accensione e volume. Windows Phone resta sul telefono."
+   },
+   "missing": {
+    "en": "Not yet: Wi-Fi (the 830 has a different Wi-Fi chip), sound, auto-rotate, the screen does not switch fully off (it stays grey), calls and mobile data. Being worked on with testers.",
+    "it": "Non ancora: Wi-Fi (l’830 ha un altro chip Wi-Fi), audio, rotazione automatica, lo schermo non si spegne del tutto (resta grigio), chiamate e dati. In lavorazione con i tester."
+   },
+   "folder": "microsoft-superman-lte",
+   "model": "830",
+   "hw_own": {
+    "works": [
+     "display",
+     "touch",
+     "gpu",
+     "usb",
+     "charging"
+    ],
+    "missing": [
+     "wifi",
+     "audio",
+     "rotation",
+     "screen-off",
+     "modem",
+     "camera",
+     "suspend"
+    ]
+   }
+  },
+  {
+   "id": "lumia-640",
+   "name": "Lumia 640 LTE",
+   "maker": "Microsoft / Nokia",
+   "status": "testing",
+   "codename": "microsoft-dempsey",
+   "arch": "armv7",
+   "soc": "Snapdragon 400",
+   "install": "lumia-sd",
+   "match": {
+    "usb": [
+     "Lumia 640",
+     "RM-1072",
+     "RM-1073",
+     "RM-1077",
+     "dempsey"
+    ],
+    "fastboot": [
+     "dempsey"
+    ]
+   },
+   "works": {
+    "en": "Starts with this phone’s own device tree: touch, GPU graphics, USB, charging. Not tested on a real phone yet: reports welcome.",
+    "it": "Parte con il device tree di questo telefono: touch, grafica GPU, USB, ricarica. Non ancora provato su un telefono vero: le segnalazioni sono benvenute."
+   },
+   "missing": {
+    "en": "Probably not yet, as on the 830: Wi-Fi, sound, auto-rotate, the screen switching fully off (LCD), calls and mobile data.",
+    "it": "Probabilmente non ancora, come sull’830: Wi-Fi, audio, rotazione automatica, spegnimento completo dello schermo (LCD), chiamate e dati."
+   },
+   "folder": "microsoft-superman-lte",
+   "model": "640",
+   "hw_own": {
+    "works": [
+     "display",
+     "touch",
+     "gpu",
+     "usb",
+     "charging"
+    ],
+    "missing": [
+     "wifi",
+     "audio",
+     "rotation",
+     "screen-off",
+     "modem",
+     "camera",
+     "suspend"
+    ]
+   }
+  },
+  {
+   "id": "lumia-640xl",
+   "name": "Lumia 640 XL",
+   "maker": "Microsoft / Nokia",
+   "status": "testing",
+   "codename": "microsoft-makepeace",
+   "arch": "armv7",
+   "soc": "Snapdragon 400",
+   "install": "lumia-sd",
+   "match": {
+    "usb": [
+     "Lumia 640 XL",
+     "RM-1062",
+     "RM-1063",
+     "RM-1064",
+     "RM-1065",
+     "RM-1066",
+     "makepeace"
+    ],
+    "fastboot": [
+     "makepeace"
+    ]
+   },
+   "works": {
+    "en": "Starts with this phone’s own device tree: touch, GPU graphics, USB, charging. Not tested on a real phone yet: reports welcome.",
+    "it": "Parte con il device tree di questo telefono: touch, grafica GPU, USB, ricarica. Non ancora provato su un telefono vero: le segnalazioni sono benvenute."
+   },
+   "missing": {
+    "en": "Probably not yet, as on the 830: Wi-Fi, sound, auto-rotate, the screen switching fully off (LCD), calls and mobile data.",
+    "it": "Probabilmente non ancora, come sull’830: Wi-Fi, audio, rotazione automatica, spegnimento completo dello schermo (LCD), chiamate e dati."
+   },
+   "folder": "microsoft-superman-lte",
+   "model": "640xl",
+   "hw_own": {
+    "works": [
+     "display",
+     "touch",
+     "gpu",
+     "usb",
+     "charging"
+    ],
+    "missing": [
+     "wifi",
+     "audio",
+     "rotation",
+     "screen-off",
+     "modem",
+     "camera",
+     "suspend"
+    ]
+   }
+  },
+  {
+   "id": "yoga-tab-3",
+   "name": "Lenovo Yoga Tab 3",
+   "maker": "Lenovo",
+   "status": "progress",
+   "install": null,
+   "match": {
+    "usb": [
+     "YT3-850F",
+     "YT3-850L",
+     "YT3-850M",
+     "YT3-X50F",
+     "YT3-X50L"
+    ],
+    "fastboot": [
+     "p5100",
+     "lxf"
+    ]
+   },
+   "works": null,
+   "missing": null,
+   "folder": "lenovo-lxf-p5100"
+  }
+ ]
 }

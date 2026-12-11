@@ -1,0 +1,215 @@
+# One-click images for the ported devices that install with fastboot:
+# boot.img and the system image of each, built from this release's shell
+# and the device's own folder, put in the pre-release "ports".
+# The porters try them before the installer offers them to everyone.
+#
+# By hand (Actions, Port images, Run workflow), after a release is out.
+name: Port images
+
+on:
+  workflow_dispatch:
+    inputs:
+      devices:
+        description: "Devices, separated by spaces"
+        default: "oneplus-fajita lg-mh2lm xiaomi-nitrogen"
+
+permissions:
+  contents: write
+
+env:
+  CHEIP_APK_KEY: ${{ secrets.CHEIP_APK_KEY }}
+  # the same first password as the Lumia image: the phone asks to change it
+  PMOS_PASSWORD: "147147"
+
+jobs:
+  matrix:
+    runs-on: ubuntu-24.04
+    outputs:
+      list: ${{ steps.m.outputs.list }}
+    steps:
+      - id: m
+        env:
+          DEVS: ${{ inputs.devices }}
+        run: |
+          # only plain codenames
+          list=$(printf '%s\n' $DEVS | grep -E '^[a-z0-9-]+$' | python3 -c 'import json,sys; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
+  shell-aarch64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      CHEIP_ARCH: aarch64
+      CHEIP_FEATURES: device
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        run: |
+          VER="$(tr -d ' \n' < RELEASE)"
+          sed -i "0,/^version = .*/s//version = \"$VER\"/" shell/Cargo.toml
+      - name: Alpine edge aarch64 sysroot
+        run: sh scripts/cross-sysroot.sh "$PWD/sysroot"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # fresh caches after the Ubuntu 26.04 runs left broken ones (10/12)
+          prefix-key: v2-u2404
+          workspaces: shell
+          shared-key: aarch64-release
+      - name: Build
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: sh scripts/cross-shell.sh sysroot cheip-shell-aarch64 strip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: port-shell-aarch64
+          path: cheip-shell-aarch64
+          retention-days: 3
+
+  image:
+    needs: [matrix, shell-aarch64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ${{ fromJson(needs.matrix.outputs.list) }}
+    env:
+      DEV: ${{ matrix.device }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: port-shell-aarch64
+          path: prebuilt/
+      - name: Version and the shell in the source
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          test -f "devices/$DEV/device.json" || { echo "::error::no devices/$DEV"; exit 1; }
+          VER="$(tr -d ' \n' < RELEASE)"
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          echo "PMDEV=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pmos_device"])' "devices/$DEV/device.json")" >> "$GITHUB_ENV"
+          sed -i "0,/^version = .*/s//version = \"$VER\"/" shell/Cargo.toml
+          sed -i "s/^pkgver=.*/pkgver=$VER/" packaging/cheip-shell/APKBUILD packaging/postmarketos-ui-cheip/APKBUILD
+          (cd shell && cargo metadata --format-version 1 > /dev/null)
+          chmod 755 prebuilt/cheip-shell-aarch64 && git add -f prebuilt/cheip-shell-aarch64
+          if gh release download shell-dev -p "cheip-calls-aarch64.tar.gz" -p "cheip-calls-aarch64.tar.gz.sha256" -D prebuilt --clobber 2>/dev/null && (cd prebuilt && sha256sum -c cheip-calls-aarch64.tar.gz.sha256); then git add -f prebuilt/cheip-calls-aarch64.tar.gz; else echo "::warning::no call engine for aarch64"; fi
+          git -c user.name=ci -c user.email=ci@cheipstudio.org commit -qam "release $VER"
+      - name: pmbootstrap
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq git openssl python3 kpartx xz-utils
+          git clone --depth 1 https://gitlab.postmarketos.org/postmarketOS/pmbootstrap.git "$HOME/pmbootstrap"
+          mkdir -p "$HOME/.local/bin"
+          ln -s "$HOME/pmbootstrap/pmbootstrap.py" "$HOME/.local/bin/pmbootstrap"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          sudo modprobe loop || true
+          yes "" | pmbootstrap init || true
+          pmbootstrap config user cheip
+          pmbootstrap config hostname cheip-os
+          echo "WORK=$(pmbootstrap config work)" >> "$GITHUB_ENV"
+          echo "APORTS=$(pmbootstrap config aports)" >> "$GITHUB_ENV"
+      - name: Signing key
+        run: |
+          mkdir -p "$WORK/config_abuild" "$WORK/config_apk_keys"
+          if [ -z "$CHEIP_APK_KEY" ]; then
+            echo "::warning::CHEIP_APK_KEY missing: throwaway key"
+            openssl genrsa -out /tmp/tmp.rsa 2048
+            openssl rsa -in /tmp/tmp.rsa -pubout -out keys/cheip-os.rsa.pub
+            CHEIP_APK_KEY="$(cat /tmp/tmp.rsa)"
+          fi
+          printf '%s\n' "$CHEIP_APK_KEY" > "$WORK/config_abuild/cheip-os.rsa"
+          cp keys/cheip-os.rsa.pub "$WORK/config_abuild/cheip-os.rsa.pub"
+          cp keys/cheip-os.rsa.pub "$WORK/config_apk_keys/cheip-os.rsa.pub"
+          echo 'PACKAGER_PRIVKEY="/home/pmos/.abuild/cheip-os.rsa"' > "$WORK/config_abuild/abuild.conf"
+          chmod 600 "$WORK/config_abuild/cheip-os.rsa"
+          sudo chown -R 12345:12345 "$WORK/config_abuild"
+      - name: Cheip OS packages
+        run: |
+          mkdir -p "$APORTS/cheip"
+          cp -r packaging/cheip-shell packaging/postmarketos-ui-cheip "$APORTS/cheip/"
+          git archive --format=tar.gz --prefix="cheip-os-$VER/" -o "$APORTS/cheip/cheip-shell/cheip-os-$VER.tar.gz" HEAD
+          # the device's own package (devices/<code>/pkg), when it has one
+          EXTRA=""
+          if [ -f "devices/$DEV/pkg/APKBUILD" ]; then
+            cp -r "devices/$DEV/pkg" "$APORTS/cheip/cheip-device-$DEV"
+            EXTRA="cheip-device-$DEV"
+          fi
+          echo "EXTRA=$EXTRA" >> "$GITHUB_ENV"
+          # the update key the phone trusts goes in the UI package
+          cp keys/cheip-os.rsa.pub "$APORTS/cheip/postmarketos-ui-cheip/"
+          # a device that is not in pmaports yet: its own folder goes there first
+          if [ -d "devices/$DEV/device-$PMDEV" ]; then rm -rf "$APORTS/device/testing/device-$PMDEV"; cp -r "devices/$DEV/device-$PMDEV" "$APORTS/device/testing/"; fi
+          if [ -d "devices/$DEV/hexagonrpcd" ]; then rm -rf "$APORTS/device/testing/hexagonrpcd"; cp -r "devices/$DEV/hexagonrpcd" "$APORTS/device/testing/"; fi
+          if [ -f "devices/$DEV/build/prepare-aports.sh" ]; then sh "devices/$DEV/build/prepare-aports.sh" "$APORTS" "$PWD"; fi
+          ls "$APORTS/device/testing" | grep -E "$PMDEV|sm8150|sdm660|sdm845" || true
+          pmbootstrap config device "$PMDEV" || { tail -n 40 "$WORK/log.txt"; exit 1; }
+          pmbootstrap config ui cheip
+          for pk in cheip-shell postmarketos-ui-cheip $EXTRA; do
+            pmbootstrap checksum "$pk" || { echo "::error::checksum $pk"; tail -n 60 "$WORK/log.txt"; exit 1; }
+          done
+          # a mirror that fails once is tried again
+          pmbootstrap build --arch aarch64 cheip-shell postmarketos-ui-cheip $EXTRA || { sleep 60; pmbootstrap build --arch aarch64 cheip-shell postmarketos-ui-cheip $EXTRA; } || { tail -n 120 "$WORK/log.txt"; exit 1; }
+      - name: Device kernel and image
+        run: |
+          set -x
+          mkdir -p out
+          case "$DEV" in
+            lg-mh2lm)
+              # its build.sh builds the kernel, installs and exports
+              # the patched kernel (its device tree is in the patches) is
+              # built here: the mirror has a kernel of the same version without it
+              printf '#!/bin/sh\nif [ "$1" = "-y" ] && [ "$2" = "install" ]; then pmbootstrap -y build --force --arch aarch64 linux-postmarketos-qcom-sm8150 || exit 1; fi\nexec pmbootstrap "$@"\n' > /tmp/pmb && chmod +x /tmp/pmb
+              PMB=/tmp/pmb CHEIP_OUT="$PWD/out" sh devices/lg-mh2lm/build.sh || { tail -n 150 "$WORK/log.txt"; exit 1; }
+              ;;
+            *)
+              if [ -f "devices/$DEV/build.sh" ]; then
+                sh "devices/$DEV/build.sh" "$APORTS" "$PWD" || { tail -n 150 "$WORK/log.txt"; exit 1; }
+                pmbootstrap config ui cheip
+              fi
+              ADD=""
+              [ -n "$EXTRA" ] && ADD="--add $EXTRA"
+              pmbootstrap -y install --zap --password "$PMOS_PASSWORD" $ADD || { tail -n 150 "$WORK/log.txt"; exit 1; }
+              EXP=$(mktemp -d)
+              pmbootstrap export "$EXP"
+              cp -L "$EXP/boot.img" "out/boot.img"
+              cp -L "$EXP/$PMDEV.img" "out/$DEV.img"
+              ;;
+          esac
+          ls -la out
+      - name: Into the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd out
+          cp -L boot.img "$DEV-boot.img"
+          xz -T0 -6 -c "$(readlink -f "$DEV.img")" > "$DEV.img.xz"
+          sha256sum "$DEV-boot.img" "$DEV.img.xz" > "$DEV.sha256"
+          cat "$DEV.sha256"
+          # their own pre-release "ports", always the latest images: it does
+          # not wait for the version's release, the installer links stay the same
+          gh release view ports >/dev/null 2>&1 || gh release create ports --prerelease --target main --title "Port images (testing)" --notes "Images of the ported devices for their porters to try. Not for everyone yet: the installer offers them once tested. First password: 147147."
+          echo "$VER" > "$DEV.version"
+          # the image in pieces for the one-click installer (the browser gets
+          # them through the bot's worker, which adds what GitHub lacks: CORS)
+          python3 ../scripts/mkchunks.py "$(readlink -f "$DEV.img")" chunks "$VER"
+          python3 - "$DEV" <<'PY'
+          import json, os, sys
+          dev = sys.argv[1]
+          m = json.load(open("chunks/manifest.json"))
+          for c in m["chunks"]:
+              new = f"{dev}-{c['file'][:-3]}.gz"
+              os.rename(os.path.join("chunks", c["file"]), new)
+              c["file"] = new
+          m["boot"] = {"file": f"{dev}-boot.img", "size": os.path.getsize(f"{dev}-boot.img")}
+          json.dump(m, open(f"{dev}-manifest.json", "w"), indent=1)
+          PY
+          gh release upload ports "$DEV-boot.img" "$DEV.img.xz" "$DEV.sha256" "$DEV.version" $DEV-[0-9][0-9][0-9][0-9].gz --clobber
+          # the manifest last: an installer never sees pieces that are not there yet
+          gh release upload ports "$DEV-manifest.json" --clobber
+          echo "::notice::$DEV images ($VER) in the release ports"

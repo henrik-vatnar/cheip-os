@@ -23,6 +23,8 @@ while :; do
 	if ! pc; then sleep 60; continue; fi
 	{
 		echo "== $(grep -m1 '^cheip-shell' /lib/apk/db/installed 2>/dev/null) $(uname -r) $(date)"
+		# one line per part first (Wi-Fi, sound, modem): what works and why not
+		echo "== parts"; timeout 3 cat /var/log/cheip-parts.txt 2>/dev/null
 		for f in /var/log/cheip-*.txt; do echo; echo "== $f"; timeout 3 cat "$f"; done
 		echo; echo "== android"
 		for f in /run/user/*/cheip-waydroid-session.log /var/lib/waydroid/waydroid.log; do [ -f "$f" ] && { echo "-- $f"; timeout 3 tail -n 60 "$f"; }; done

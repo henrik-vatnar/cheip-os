@@ -1,0 +1,2 @@
+# The TV remote helper (cheip-ir) runs as the shell's user (group video): let it use the IR blaster
+SUBSYSTEM=="lirc", KERNEL=="lirc*", GROUP="video", MODE="0660"

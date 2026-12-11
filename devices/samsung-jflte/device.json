@@ -5,6 +5,7 @@
   "pmos_device": "samsung-jflte",
   "status": "port",
   "maintainer": "Pacuka",
+  "tested": "0.6.41",
   "works": [
     "display",
     "touch",
@@ -36,5 +37,5 @@
     "smooth-video"
   ],
   "install": "emmc",
-  "notes": "APQ8064 (Snapdragon 600, 4x Krait up to 1.89 GHz), 2 GB RAM, Adreno 320, 1080x1920 Super AMOLED. lk2nd-msm8960 sits in the boot partition; the Cheip OS rootfs image goes to userdata (written from TWRP). Kernel: apq8064-mainline branch s4_staging (CPU frequency scaling, WCD9310 audio, MAX77693 charger). The shell runs on plain KMS (linuxkms-skia-opengl): the Lumia MDP backends write MSM8226 registers that do not exist on this SoC. The home key needs the KEY_HOME handling sent as a separate shell pull request. Video plays but is choppy (~15 fps) though the CPU is mostly idle: the video frame path to the screen needs work. Maintenance: a base for others to build on, not actively maintained."
+  "notes": "APQ8064 (Snapdragon 600, 4x Krait up to 1.89 GHz), 2 GB RAM, Adreno 320, 1080x1920 Super AMOLED. lk2nd-msm8960 sits in the boot partition; the Cheip OS rootfs image goes to userdata (written from TWRP). Kernel: apq8064-mainline branch s4_staging (CPU frequency scaling, WCD9310 audio, MAX77693 charger). The shell runs on plain KMS (linuxkms-skia-opengl): the Lumia MDP backends write MSM8226 registers that do not exist on this SoC. Video plays but is choppy (~15 fps) though the CPU is mostly idle: the video frame path to the screen needs work. Maintenance: a base for others to build on, not actively maintained."
 }

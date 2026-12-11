@@ -2,11 +2,11 @@ From: Cheip OS <noreply@cheipos>
 Subject: [PATCH] drm/msm/a6xx: add the Adreno 613 (SM4450)
 
 The SM4450's GPU reports chip ID 0x06010300 (Adreno 613). The downstream
-driver calls it gen6_3_26_0 and, apart from the zap shader name and the
-highest bank bit (15 instead of 14), gives it exactly the A610's setup:
-no GMU (a GMU wrapper), 132 KiB of GMEM, the A612 clock gating table,
-the A630 protect list and a630_sqe.fw. Add it as an A610 variant, and
-add SM4450 to the UBWC table (UBWC 2.0, bank bit 15, as downstream).
+driver calls it gen6_3_26_0 and gives it the A610's GMEM (132 KiB),
+clock gating table (A612), protect list (A630) and SQE firmware, with no
+GMU (a GMU wrapper). Unlike the A610, it uses UBWC 2.0 (32-byte min
+access length, swizzle 6, highest bank bit 14 on LPDDR4X / 15 on LPDDR5)
+paired with a UBWC 4.0 display decoder (MDSS + 0x58 = 0x40000000).
 
 How tested: Redmi 12 5G (XIG03); see the device's STATUS.md.
 ---
@@ -52,17 +52,30 @@ diff -urN a/drivers/gpu/drm/msm/adreno/a6xx_catalog.c b/drivers/gpu/drm/msm/adre
 diff -urN a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c	2025-12-01 07:42:10.000000000 +0900
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c	2026-12-09 02:57:49.315725030 +0900
-@@ -714,6 +714,10 @@
+@@ -714,6 +714,12 @@
  		cfg->ubwc_swizzle = 0x7;
  	}
  
-+	/* downstream uses 15 on the A613, unlike the A610 */
-+	if (adreno_is_a613(gpu))
-+		cfg->highest_bank_bit = 15;
++	/* SM4450 uses swizzle 6 and HBB 14 on LPDDR4X (15 on LPDDR5), unlike A610 */
++	if (adreno_is_a613(gpu)) {
++		cfg->highest_bank_bit = 14;
++		cfg->ubwc_swizzle = 0x6;
++	}
 +
  	if (adreno_is_a618(gpu))
  		cfg->highest_bank_bit = 14;
  
+@@ -786,7 +792,9 @@
+ 	if (adreno_is_a650_family(adreno_gpu) || adreno_is_a7xx(adreno_gpu))
+ 		uavflagprd_inv = 2;
+ 
+-	if (adreno_is_a610(adreno_gpu) || adreno_is_a702(adreno_gpu))
++	/* A613 uses 32-byte min access length (stock qcom,min-access-length = 0x20) */
++	if ((adreno_is_a610(adreno_gpu) && !adreno_is_a613(adreno_gpu)) ||
++	    adreno_is_a702(adreno_gpu))
+ 		min_acc_len_64b = true;
+ 
+ 	gpu_write(gpu, REG_A6XX_RB_NC_MODE_CNTL,
 diff -urN a/drivers/gpu/drm/msm/adreno/adreno_gpu.h b/drivers/gpu/drm/msm/adreno/adreno_gpu.h
 --- a/drivers/gpu/drm/msm/adreno/adreno_gpu.h	2025-12-01 07:42:10.000000000 +0900
 +++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.h	2026-12-09 02:57:49.315428026 +0900
@@ -86,19 +99,18 @@ diff -urN a/drivers/gpu/drm/msm/adreno/adreno_gpu.h b/drivers/gpu/drm/msm/adreno
 diff -urN a/drivers/soc/qcom/ubwc_config.c b/drivers/soc/qcom/ubwc_config.c
 --- a/drivers/soc/qcom/ubwc_config.c	2025-12-01 07:42:10.000000000 +0900
 +++ b/drivers/soc/qcom/ubwc_config.c	2026-12-09 02:57:49.315997498 +0900
-@@ -122,6 +122,17 @@
+@@ -122,6 +122,16 @@
  	.highest_bank_bit = 14,
  };
  
-+/* SM4450: the downstream GPU driver uses UBWC 2.0 and highest bank bit 15 */
++/* SM4450: UBWC 2.0 enc, UBWC 4.0 MDSS dec (0x40000000), HBB 14 for LPDDR4X */
 +static const struct qcom_ubwc_cfg_data sm4450_data = {
 +	.ubwc_enc_version = UBWC_2_0,
-+	.ubwc_dec_version = UBWC_2_0,
-+	/* stock qcom,sde-ubwc-swizzle = <6>; the GPU picks its own */
++	.ubwc_dec_version = UBWC_4_0,
 +	.ubwc_swizzle = UBWC_SWIZZLE_ENABLE_LVL2 |
 +			UBWC_SWIZZLE_ENABLE_LVL3,
 +	.ubwc_bank_spread = true,
-+	.highest_bank_bit = 15,
++	.highest_bank_bit = 14,
 +};
 +
  static const struct qcom_ubwc_cfg_data sm6125_data = {

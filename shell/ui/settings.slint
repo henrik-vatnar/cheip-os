@@ -636,7 +636,7 @@ export component SettingsApp inherits Rectangle {
         Header { text: @tr("   Battery Saver"); }
         SwitchItem {
             first: true; label: @tr("Battery Saver");
-            detail: @tr("2 cores, a lower top speed, slower graphics");
+            detail: Sys.saver-words + ", " + @tr("slower graphics");
             on: Sys.eco-on; toggled => { Sys.toggle("eco"); }
         }
         GroupItem {

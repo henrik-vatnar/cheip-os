@@ -1,0 +1,22 @@
+#!/bin/sh
+# USB OTG: the ADSP runs Type-C (UCSI) but the controller is not wired to it
+# (that broke the gadget), so follow the reported data role from here and
+# switch dwc3 between device and host through its debugfs mode file.
+P=${XIAOMI_SKY_TYPEC:-/sys/class/typec/port0}
+M=${XIAOMI_SKY_DWC3_MODE:-/sys/kernel/debug/usb/a600000.usb/mode}
+G=${XIAOMI_SKY_GADGET:-/sys/kernel/config/usb_gadget}
+sleep "${1:-1}"
+[ -e "$M" ] || exit 0
+
+want=device
+[ -e "$P-partner" ] && grep -q '\[host\]' "$P/data_role" 2>/dev/null && want=host
+[ "$(cat "$M")" = "$want" ] && exit 0
+
+echo "$want" > "$M"
+if [ "$want" = device ]; then
+	# the gadget lost its UDC while in host mode: bind it again
+	sleep 1
+	g=$(ls -d "$G"/* 2>/dev/null | head -n 1)
+	[ -n "$g" ] && [ -z "$(cat "$g/UDC")" ] && echo a600000.usb > "$g/UDC"
+fi
+exit 0

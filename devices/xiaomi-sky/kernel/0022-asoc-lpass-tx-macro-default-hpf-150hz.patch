@@ -1,0 +1,30 @@
+From: Cheip OS <noreply@cheipos>
+Subject: [PATCH] ASoC: codecs: lpass-tx-macro: start decimators with a 150 Hz high-pass
+
+The decimator high-pass corner comes from CDC_TXn_TX_PATH_CFG0, whose
+reset value selects 4 Hz. The driver uses 150 Hz only while the path
+settles, then goes back to the register value, so nearly everything
+below 300 Hz (hum, handling and wind noise) reaches the capture. On the
+Redmi 12 5G main mic that low band was 20 dB above the rest of the noise
+floor and louder than speech. Set every decimator to 150 Hz at probe.
+
+How tested: Redmi 12 5G (SM4450), WCD937x ADC2 main mic: TX0 CFG0 read
+0x10 (4 Hz) during capture; noise floor -51.7 dBFS full band against
+-71.8 dBFS above 300 Hz.
+---
+diff -ruN a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro.c
+--- a/sound/soc/codecs/lpass-tx-macro.c	2026-12-11 00:16:58.004221402 +0900
++++ b/sound/soc/codecs/lpass-tx-macro.c	2026-12-11 00:16:58.068478299 +0900
+@@ -2132,6 +2132,12 @@
+ 	}
+ 	tx->component = comp;
+ 
++	/* the reset value is a 4 Hz corner, which lets hum and wind through */
++	for (i = 0; i < NUM_DECIMATORS; i++)
++		snd_soc_component_write_field(comp, CDC_TXn_TX_PATH_CFG0(i),
++					      CDC_TXn_HPF_CUT_FREQ_MASK,
++					      CF_MIN_3DB_150HZ);
++
+ 	snd_soc_component_update_bits(comp, CDC_TX0_TX_PATH_SEC7, 0x3F,
+ 				      0x0A);
+ 	/* Enable swr mic0 and mic1 clock */

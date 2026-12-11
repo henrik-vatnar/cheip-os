@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Setup, Calc, Style, Clock, Sys, Shell, Cal, Notes, Cam, HelperCam, Phone, Msg, Web, Files, Settings, ScreenId, AppEntry, NotifItem, ToggleItem, RecentItem, DayCell, EventItem, NoteItem, CallRow, ContactRow, ThreadRow, Bubble, WebBlock, TabRow, LogSection, FileRow, WifiRow, CatRow, AlarmRow, CityRow, LapRow, SRow, Swatch, StoreG, DetoxG, WebG, Audio, Radio, Weather, AppOpts, Pick, SimG, MailG } from "data.slint";
+import { Setup, Calc, Style, Clock, Sys, Shell, Cal, Notes, Cam, HelperCam, Remote, Phone, Msg, Web, Files, Settings, ScreenId, AppEntry, NotifItem, ToggleItem, RecentItem, DayCell, EventItem, NoteItem, CallRow, ContactRow, ThreadRow, Bubble, WebBlock, TabRow, LogSection, FileRow, WifiRow, CatRow, AlarmRow, CityRow, LapRow, SRow, Swatch, StoreG, DetoxG, WebG, Audio, Radio, Weather, AppOpts, Pick, SimG, MailG } from "data.slint";
 import { LockScreen, HomeScreen, ControlsPanel, SwitcherScreen } from "screens.slint";
 import { CalendarApp, NotesApp, CameraApp, HelperCameraApp, WlView } from "apps.slint";
 import { PhoneApp, CallOverlay } from "phone.slint";
@@ -13,10 +13,13 @@ import { WebBar, WebTop, WebAddress, WebTabs, WebMenu, WebHomeSheet, WebSelBar }
 import { TwentyApp, TowerApp } from "games.slint";
 import { WeatherApp } from "weather.slint";
 import { MailApp } from "mail.slint";
-import { NovaApp, NovaCall, Nova, NovaChat, NovaMsg, Ink } from "../../apps/novagram/ui/app.slint";
-export { Nova, NovaChat, NovaMsg }
-import { MapsApp, Maps, MapTile, MapLabel, MapPlace, MapStep } from "../../apps/maps/ui/app.slint";
-export { Maps, MapTile, MapLabel, MapPlace, MapStep }
+import { RemoteApp } from "remote.slint";
+import { NovaApp, NovaCall, NovaCallBar, Nova, NovaChat, NovaMsg, NovaReact, NovaLink, Ink } from "../../apps/novagram/ui/app.slint";
+export { Nova, NovaChat, NovaMsg, NovaReact, NovaLink }
+import { MapsApp, Maps, MapTile, MapLabel, MapPlace, MapStep, MapMark } from "../../apps/maps/ui/app.slint";
+import { CodeApp, CodeG, CodeSpan, CodeLine, CodeSel, CodeTab, CodeFile, CodeProblem, TermSpan, TermRow, CodeAiPart } from "../../apps/code/ui/app.slint";
+export { CodeG, CodeSpan, CodeLine, CodeSel, CodeTab, CodeFile, CodeProblem, TermSpan, TermRow, CodeAiPart }
+export { Maps, MapTile, MapLabel, MapPlace, MapStep, MapMark }
 import { MusicApp, RadioApp } from "audio.slint";
 import { SettingsApp } from "settings.slint";
 import { ClockApp, AlarmOverlay, CityPicker } from "clock.slint";
@@ -30,7 +33,7 @@ import { ShareSheet } from "share.slint";
 import { SimPinScreen } from "sim.slint";
 
 export { ShareG, SimG, Pick, PickEntry, StoreG, StoreItem, WlLayer, DetoxG, DetoxItem, WebG, WebTab, Games, TileCell, TowerBlock, Weather, WxHour, WxDay, WxPlace, Audio, Music, Radio, MediaRow, AppOpts, OptRow, MailG, MailRow, MailBox, MailAtt } from "data.slint";
-export { Setup, Calc, Kbd, Theme, Icons, Style, Clock, Sys, Shell, Cal, Notes, Cam, HelperCam, Phone, Msg, Web, Files, Settings, ScreenId, AppEntry, NotifItem, ToggleItem, RecentItem, DayCell, EventItem, NoteItem, CallRow, ContactRow, ThreadRow, Bubble, WebBlock, TabRow, FileRow, WifiRow, CatRow, AlarmRow, CityRow, LapRow, SRow, Swatch }
+export { Setup, Calc, Kbd, Theme, Icons, Style, Clock, Sys, Shell, Cal, Notes, Cam, HelperCam, Remote, Phone, Msg, Web, Files, Settings, ScreenId, AppEntry, NotifItem, ToggleItem, RecentItem, DayCell, EventItem, NoteItem, CallRow, ContactRow, ThreadRow, Bubble, WebBlock, TabRow, FileRow, WifiRow, CatRow, AlarmRow, CityRow, LapRow, SRow, Swatch }
 
 // System log: what the phone is doing (cores, clock, charger, USB, network, input)
 component LogApp inherits Rectangle {
@@ -133,13 +136,13 @@ export component AppWindow inherits Window {
         && Shell.app-open && Shell.app-id == "camera" && !Shell.controls-open
         ? (HelperCam.front ? "front" : "back") : "";
     changed camera-lens => { HelperCam.select(root.camera-lens); }
-    property <bool> system-app: Shell.app-id == "calendar" || Shell.app-id == "notes" || Shell.app-id == "camera" || Shell.app-id == "settings" || Shell.app-id == "phone" || Shell.app-id == "messages" || Shell.app-id == "browser" || Shell.app-id == "files" || Shell.app-id == "clock" || Shell.app-id == "calculator" || Shell.app-id == "store" || Shell.app-id == "detox" || Shell.app-id == "2048" || Shell.app-id == "tower" || Shell.app-id == "weather" || Shell.app-id == "music" || Shell.app-id == "radio" || Shell.app-id == "mail" || Shell.app-id == "novagram" || Shell.app-id == "maps";
+    property <bool> system-app: Shell.app-id == "calendar" || Shell.app-id == "notes" || Shell.app-id == "camera" || Shell.app-id == "settings" || Shell.app-id == "phone" || Shell.app-id == "messages" || Shell.app-id == "browser" || Shell.app-id == "files" || Shell.app-id == "clock" || Shell.app-id == "calculator" || Shell.app-id == "store" || Shell.app-id == "detox" || Shell.app-id == "2048" || Shell.app-id == "tower" || Shell.app-id == "weather" || Shell.app-id == "music" || Shell.app-id == "radio" || Shell.app-id == "mail" || Shell.app-id == "novagram" || Shell.app-id == "maps" || Shell.app-id == "code" || Shell.app-id == "remote";
 
     // Avanzamento del gesto di chiusura (0 = app intera, 1 = scheda piccola)
     property <float> drag-p: min(1, max(0, Shell.close-drag / 420px));
     property <bool> dragging: Shell.close-drag > 0px;
     // On-screen keyboard: open while a text field has focus, apps shrink above it
-    property <bool> kb-open: TextInputInterface.text-input-focused || (Shell.wl-app && Shell.wl-kb && Shell.app-open);
+    property <bool> kb-open: TextInputInterface.text-input-focused || (Shell.wl-app && Shell.wl-kb && Shell.app-open) || (Shell.app-open && Shell.app-id == "code" && CodeG.typing);
     property <length> kb-h: root.kb-open ? kb.height : 0px;
     // Landscape on a phone: the three buttons move to a rail on the right
     // (as Android does), the apps get the width minus the rail. A tablet on
@@ -337,6 +340,7 @@ export component AppWindow inherits Window {
             if Shell.app-id == "tower": TowerApp { }
             if Shell.app-id == "weather": WeatherApp { }
             if Shell.app-id == "mail": MailApp { }
+            if Shell.app-id == "remote": RemoteApp { }
             // Novagram (apps/novagram): its own colours, the system's bar on top
             if Shell.app-id == "novagram": Rectangle {
                 NovaApp { }
@@ -345,6 +349,11 @@ export component AppWindow inherits Window {
             // Maps (apps/maps): the map under the status bar, edge to edge
             if Shell.app-id == "maps": Rectangle {
                 MapsApp { }
+                StatusBar { y: 0; width: parent.width; }
+            }
+            // Code (apps/code): the editor and the terminal
+            if Shell.app-id == "code": Rectangle {
+                CodeApp { }
                 StatusBar { y: 0; width: parent.width; }
             }
             if Shell.app-id == "music": MusicApp { }
@@ -367,7 +376,8 @@ export component AppWindow inherits Window {
     AppOptsPage {
         x: AppOpts.open ? 0px : root.width;
         animate x { duration: Theme.spatial; easing: Theme.ease; }
-        width: root.width; height: root.height;
+        // clear of the 3-button bar: at the side when sideways, at the bottom upright
+        width: root.width - root.side-w; height: root.height - root.bottom-h;
         visible: self.x < root.width - 1px;
     }
 
@@ -429,18 +439,30 @@ export component AppWindow inherits Window {
                 if (Files.view != "home") { Files.open-home(); return; }
             }
             if (Shell.app-id == "browser" && WebG.can-back && !(WebG.editing || WebG.tabs-open || WebG.menu-open)) { WebG.back(); return; }
+            if (Shell.app-id == "messages" && (Msg.sel-threads > 0 || Msg.sel-msgs > 0)) { Msg.clear-selection(); return; }
             if (Shell.app-id == "messages" && Msg.open-number != "") { Msg.close-thread(); return; }
             if (Shell.app-id == "store" && StoreG.detail-open) { StoreG.detail-open = false; return; }
             if (Shell.app-id == "browser" && (WebG.editing || WebG.tabs-open || WebG.menu-open)) { WebG.editing = false; WebG.tabs-open = false; WebG.menu-open = false; return; }
             if ((Shell.app-id == "music" || Shell.app-id == "radio") && Audio.full) { Audio.full = false; return; }
             if (Shell.app-id == "radio" && Radio.pod-open) { Radio.pod-open = false; return; }
             if (Shell.app-id == "weather" && Weather.adding) { Weather.adding = false; return; }
+            if (Shell.app-id == "code" && CodeG.naming > 0) { CodeG.naming = 0; return; }
+            if (Shell.app-id == "code" && CodeG.ask-close >= 0) { CodeG.ask-close = -1; return; }
+            if (Shell.app-id == "code" && CodeG.panel > 0) { CodeG.panel = 0; return; }
             if (Shell.app-id == "maps" && Maps.gps-ask) { Maps.gps-ask = false; return; }
             if (Shell.app-id == "maps" && Maps.searching) { Maps.searching = false; return; }
             if (Shell.app-id == "maps" && Maps.steps-open) { Maps.steps-open = false; return; }
             if (Shell.app-id == "maps" && (Maps.place-open || Maps.route-shown) && !Maps.navigating) { Maps.clear(); return; }
+            if (Shell.app-id == "novagram" && Nova.video-on) { Nova.video-close(); return; }
+            if (Shell.app-id == "novagram" && Nova.viewing) { Nova.viewing = false; return; }
+            if (Shell.app-id == "novagram" && Nova.profile-open) { Nova.profile-open = false; return; }
+            if (Shell.app-id == "novagram" && Nova.chat-ask > 0) { Nova.chat-ask = 0; return; }
+            if (Shell.app-id == "novagram" && Nova.chat-menu) { Nova.chat-menu = false; return; }
+            if (Shell.app-id == "novagram" && Nova.selecting) { Nova.select-clear(); return; }
             if (Shell.app-id == "novagram" && Nova.menu) { Nova.menu = false; return; }
             if (Shell.app-id == "novagram" && Nova.chatting) { Nova.close(); return; }
+            if (Shell.app-id == "remote" && Remote.picking) { Remote.picking = false; return; }
+            if (Shell.app-id == "remote" && Remote.finding) { Remote.finding = false; return; }
             if (Shell.app-id == "mail" && MailG.composing) { MailG.composing = false; return; }
             if (Shell.app-id == "mail" && MailG.drawer) { MailG.drawer = false; return; }
             if (Shell.app-id == "mail" && MailG.reading) { MailG.close-reading(); return; }
@@ -550,7 +572,7 @@ export component AppWindow inherits Window {
     // landscape phone: recents on top, home, back at the bottom
     if root.unlocked && !root.kb-open && Sys.nav-buttons && root.side-w > 0px && !(DetoxG.active && !Shell.app-open): Rectangle {
         x: root.width - root.side-w; width: root.side-w; y: 0; height: root.height;
-        background: Shell.app-open ? Theme.surface : transparent;
+        background: Shell.app-open || AppOpts.open ? Theme.surface : transparent;
         VerticalLayout {
             padding-top: 40px; padding-bottom: 24px; alignment: space-around;
             NavKey {
@@ -584,7 +606,7 @@ export component AppWindow inherits Window {
     }
     if root.unlocked && !root.kb-open && Sys.nav-buttons && root.side-w == 0px && !(DetoxG.active && !Shell.app-open): Rectangle {
         y: root.height - root.nav-h; height: root.nav-h;
-        background: Shell.app-open ? Theme.surface : transparent;
+        background: Shell.app-open || AppOpts.open ? Theme.surface : transparent;
         // a wide screen keeps the keys together in the middle, not spread out
         HorizontalLayout {
             padding-left: 36px; padding-right: 36px;
@@ -646,7 +668,7 @@ export component AppWindow inherits Window {
             Icon { d: Shell.headsup.glyph; size: 24px; tint: Theme.on-primary-container; }
         }
         VerticalLayout {
-            x: 70px; width: parent.width - 86px; alignment: center; spacing: 2px;
+            x: 70px; width: parent.width - (Math.mod(Shell.headsup.actions, 2) == 1 ? 136px : 86px); alignment: center; spacing: 2px;
             HorizontalLayout {
                 spacing: 6px;
                 Text { text: Shell.headsup.app; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600; overflow: elide; }
@@ -662,6 +684,69 @@ export component AppWindow inherits Window {
                     if (headsup.lift > 24px) { Shell.headsup-shown = false; }
                     else if (headsup.lift < 4px) { Shell.headsup-shown = false; Shell.open-notification(Shell.headsup.id); }
                     headsup.lift = 0px;
+                }
+            }
+        }
+        if Math.mod(Shell.headsup.actions, 2) == 1: Rectangle {
+            x: parent.width - 62px; y: 18px; width: 44px; height: 44px; border-radius: 22px;
+            background: hr.pressed ? Theme.secondary-container.darker(0.12) : Theme.secondary-container;
+            Icon { d: Icons.reply; size: 20px; tint: Theme.on-secondary-container; }
+            hr := TouchArea { clicked => { Shell.quick-reply = Shell.headsup; Shell.headsup-shown = false; Shell.quick-reply-open = true; } }
+        }
+    }
+
+    // Reply from a notification: the message and a field at the top, the
+    // keyboard opens under it, nothing covers what you type
+    if Shell.quick-reply-open: Rectangle {
+        background: #000000.with-alpha(0.45);
+        TouchArea { clicked => { Shell.quick-reply-open = false; } }
+    }
+    if Shell.quick-reply-open: Rectangle {
+        property <bool> shown: false;
+        init => { self.shown = true; qi.focus(); }
+        width: min(root.width - 16px, 560px);
+        x: (root.width - self.width) / 2;
+        y: self.shown ? 8px : -40px;
+        opacity: self.shown ? 1 : 0;
+        animate y, opacity { duration: Theme.lite ? 0ms : 320ms; easing: spring(0.3); }
+        height: qcol.preferred-height + 28px;
+        border-radius: 28px; background: Theme.container-high;
+        drop-shadow-blur: (Theme.lite || Theme.flat) ? 0px : 18px; drop-shadow-offset-y: 6px; drop-shadow-color: #00000050;
+        TouchArea { }
+        qcol := VerticalLayout {
+            x: 14px; y: 14px; width: parent.width - 28px; spacing: 12px;
+            HorizontalLayout {
+                spacing: 12px; height: 40px;
+                Rectangle {
+                    width: 40px; border-radius: 20px; background: Theme.primary-container;
+                    Icon { d: Shell.quick-reply.glyph; size: 22px; tint: Theme.on-primary-container; }
+                }
+                Text { text: Shell.quick-reply.app; vertical-alignment: center; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
+                Rectangle {
+                    width: 40px; border-radius: 20px; background: qx.pressed ? Theme.container-highest : transparent;
+                    Icon { d: Icons.close; size: 22px; tint: Theme.on-surface-variant; }
+                    qx := TouchArea { clicked => { Shell.quick-reply-open = false; } }
+                }
+            }
+            Text {
+                text: Shell.quick-reply.text; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px;
+                wrap: word-wrap; overflow: elide; max-height: 84px;
+            }
+            Rectangle {
+                height: 50px; border-radius: 25px; background: Theme.container-highest;
+                border-width: qi.has-focus ? 2px : 0px; border-color: Theme.primary;
+                qi := TextInput {
+                    x: 18px; width: parent.width - 76px; height: parent.height; vertical-alignment: center; single-line: true;
+                    color: Theme.on-surface; font-family: Theme.body; font-size: 16px;
+                    accepted => { if (self.text != "") { Shell.notif-reply(Shell.quick-reply.id, self.text); Shell.quick-reply-open = false; } }
+                }
+                if qi.text == "": Text { x: 18px; height: parent.height; vertical-alignment: center; text: @tr("Write an answer"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px; }
+                Rectangle {
+                    x: parent.width - 46px; y: 4px; width: 42px; height: 42px; border-radius: 21px;
+                    background: qi.text == "" ? Theme.container-high : (qs.pressed ? Theme.primary.darker(0.15) : Theme.primary);
+                    animate background { duration: Theme.fast; }
+                    Icon { d: Icons.send-f; size: 20px; tint: qi.text == "" ? Theme.on-surface-variant : Theme.on-primary; }
+                    qs := TouchArea { clicked => { if (qi.text != "") { Shell.notif-reply(Shell.quick-reply.id, qi.text); Shell.quick-reply-open = false; } } }
                 }
             }
         }
@@ -697,7 +782,10 @@ export component AppWindow inherits Window {
     }
 
     // a Telegram call (Novagram), over everything like a phone call
-    if Nova.call-on: NovaCall { width: root.width; height: root.height; }
+    // in another app with the phone unlocked, a call coming in is a card
+    // from the top; shrunk, a call going on is a green line
+    if Nova.call-on && !(Nova.call-on && Nova.call-state != 6 && !Nova.call-full && (Nova.call-small || (Nova.call-state == 0 && Nova.call-incoming && Shell.screen != ScreenId.lock && Shell.app-id != "novagram" && !Shell.screen-off))) && !(Nova.call-state == 6 && !Nova.call-full && Nova.call-incoming): NovaCall { width: root.width; height: root.height; }
+    if Nova.call-on && Nova.call-state != 6 && !Nova.call-full && (Nova.call-small || (Nova.call-state == 0 && Nova.call-incoming && Shell.screen != ScreenId.lock && Shell.app-id != "novagram" && !Shell.screen-off)): NovaCallBar { width: root.width; height: 130px; }
 
     // Snackbar
     // a compact dark pill that fits its text (two lines at most), the same

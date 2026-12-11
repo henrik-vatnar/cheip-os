@@ -85,7 +85,8 @@
       "revert": {
         "en": "Start fastboot (Volume Up + Power) and flash a stock OxygenOS or LineageOS build.",
         "it": "Avvia fastboot (Volume Su + Accensione) e installa una build OxygenOS stock o LineageOS."
-      }
+      },
+      "active": "a"
     }
   }
 }

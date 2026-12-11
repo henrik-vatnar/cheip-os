@@ -1885,3 +1885,8 @@ fn touch_hook(kind: i32, slot: i32, x: f32, y: f32) {
         _ => {}
     }
 }
+
+/// The screen is off (standby): background work that only serves the screen waits
+pub fn standby() -> bool {
+    SCREEN_OFF.load(Ordering::Relaxed)
+}

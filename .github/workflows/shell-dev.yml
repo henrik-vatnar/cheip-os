@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Alpine edge armv7 sysroot
@@ -40,6 +40,8 @@ jobs:
           targets: armv7-unknown-linux-musleabihf
       - uses: Swatinem/rust-cache@v2
         with:
+          # fresh caches after the Ubuntu 26.04 runs left broken ones (10/12)
+          prefix-key: v2-u2404
           workspaces: shell
           key: armv7-dev
       - name: Build
@@ -78,7 +80,7 @@ jobs:
   # armv7 musl the first time (long), then comes from the cache. Published as
   # cheip-shell-skia next to the FemtoVG binary
   build-skia:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
@@ -89,6 +91,8 @@ jobs:
           targets: armv7-unknown-linux-musleabihf
       - uses: Swatinem/rust-cache@v2
         with:
+          # fresh caches after the Ubuntu 26.04 runs left broken ones (10/12)
+          prefix-key: v2-u2404
           workspaces: shell
           shared-key: armv7-skia
           cache-on-failure: true
@@ -110,7 +114,7 @@ jobs:
   # The same FemtoVG shell for 64-bit phones (LG G8X, devices/lg-mh2lm).
   # Published as cheip-shell-aarch64 next to the armv7 binaries
   build-aarch64:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       CHEIP_ARCH: aarch64
     steps:
@@ -122,6 +126,8 @@ jobs:
           targets: aarch64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
         with:
+          # fresh caches after the Ubuntu 26.04 runs left broken ones (10/12)
+          prefix-key: v2-u2404
           workspaces: shell
           key: aarch64-dev
       - name: Build

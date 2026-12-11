@@ -31,6 +31,8 @@ jobs:
           sudo apt-get install -y -qq libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libfontconfig1-dev libxkbcommon-dev libudev-dev libinput-dev libgbm-dev libdrm-dev
       - uses: Swatinem/rust-cache@v2
         with:
+          # fresh caches after the Ubuntu 26.04 runs left broken ones (10/12)
+          prefix-key: v2-u2404
           workspaces: shell
           shared-key: wltest-x86
       - name: Build the compositor harness

@@ -2,8 +2,60 @@
 
 Short notes for people, shown on the phone before an update. Technical details live in the git history.
 
+## 0.6.42
+- Notification shade like Android: the first pull shows four quick settings over the notifications, pulling again opens them all with the brightness, following the finger. Notifications open with an arrow to the whole text with Reply and Play under it, and slide away under the finger, the others closing the gap
+- Keyboard: hold a letter for its accents (é, ç, ñ, ã, ő and more), slide onto one and let go; a second page of symbols ($ [ ] { } \ | ~ ^ % < > and more) for the terminal
+- USB file transfer: files copied from a computer land in your own folders, so Music and Files see them (they went into the system user's folder on some phones)
+- Remote: new look, like a real remote, upright and sideways
+- App info pages no longer go under the 3-button navigation bar when the phone is sideways
+- Lumia web installer: the boot menu is only written on the Lumias Cheip OS supports
+- Credits: everyone helping on GitHub (ports, apps, translations, testing) at the bottom of each app's info page and in Settings > About
+- Galaxy S4, Nexus 5 and OnePlus 6T: their own fixes reach the phone with updates again (the release had left them out)
+
+## 0.6.41
+- Security: system scripts that run as root no longer write through fixed names in /tmp (a local app could plant a link there); /dev/mem only reaches hardware registers, never memory; USB repair access for the developer is off unless switched on in Settings > Developer options. Thanks to the independent researcher who reported it
+- Lumias: every part starts on its own: sound no longer waits for Wi-Fi, Wi-Fi, sound and modem can be switched off on purpose for testing, and the phone log starts with one line per part
+- Lumia 830: the motion sensor the shared device tree declares (not on this phone) is off
+- Hungarian (Magyar), complete, thanks to vigkrisztian
+- Redmi 12 5G: all the audio (speaker without hiss, earpiece, mics, headphone jack), display and touch after sleep
+- Settings > System: "Sleep with the screen off" switch on phones that support it (Mi MAX 3)
+
+## 0.6.40
+- Xiaomi Mi MAX 3: the interface starts (the 64-bit build now runs on every 64-bit processor, the Snapdragon 636/660 included), Wi-Fi, both speakers, the headphone jack and the infrared remote work
+- Remote, a new app on phones with an infrared blaster: power, volume, mute and channels for about 100 TV brands, your own TVs, a test screen to find the right codes
+- Automatic sleep on phones that support it: with the screen off and nothing going on, the phone sleeps and wakes up in time for alarms, timers and reminders; never during a call, music, Maps guidance or a Novagram call
+- Lumia web installer: the boot files are on the site again (the 640 XL setup stopped with "not on the site yet")
+
+## 0.6.39
+- Maps: guiding in 3D, the road ahead seen from behind the car with the buildings standing up, the way in blue, day and night looks; a 2D/3D button on the guidance bar
+- Notifications: Reply opens a card at the top with the message and the field, the keyboard opens under it and no longer covers what you write; Reply and Play are real buttons with an icon, also on the notification that drops in from the top
+- Lumia: the interface stays on the graphics chip after changing the display size (three changes in a row left it drawing with the processor until a restart: slow and hard on the battery)
+- Novagram: the photos of the chats load reliably (one stuck photo held up all the others), the list of chats is tried again when it does not come the first time, a clear message when a profile photo is not JPG or PNG
+- Novagram and Maps: the Cheip OS loader wherever they wait
+
+## 0.6.38
+- Wi-Fi: joining a network with a password from Settings works again (since 0.6.36 it said "Connection failed" on every phone)
+- Battery Saver with each phone's own numbers: how many cores stay on and the top speed come from its processor (half the cores on the Lumias, only the efficient cores on big.LITTLE phones), and Settings says them
+- Camera: the preview shows again on the phones that use libcamera's software processing (OnePlus 6T, LG G8X)
+- Lumia 830, Lumia 640 LTE and Lumia 640 XL: Cheip OS installs on them from the web installer, with their own device tree
+- LG G8X: the one-click install starts the phone without the computer
+- One-click install from the web installer for the OnePlus 6T, the LG G8X and the Xiaomi Mi MAX 3
+
+## 0.6.37
+- Code, a new app in the Store for people who write code: an editor with colours for 16 languages, tabs, undo, find and replace, brackets and indents done for you; errors found as you write and by the real tools (cargo, Python, Node, gcc, shell); an assistant that explains and fixes the file with your own Anthropic or OpenAI key; a Linux terminal inside the app; files shared or exported in one tap
+- Novagram: profile photos everywhere, your own photo changed from the app, the profile of a person, group or channel with its bio, a tap on a quote jumps to that message, swipe a message to the left to answer it, reactions, links that open in the Browser
+- Novagram: answer a message or play a voice message from the notification, its own photo viewer (pinch, double tap, swipe between photos), video player and music bar
+- Novagram: a call coming in while you are in another app shows as a banner at the top with the Novagram mark; mute, block, clear or leave a chat from its menu
+- Home: the pages follow the finger and settle in one smooth move, the icons no longer animate one by one when the page turns
+
+## 0.6.36
+- Maps: the kinds of places (restaurants, cafés, supermarkets, fuel, pharmacies, parking, hotels) show as red dots around you, the nearest first, from OpenStreetMap; a tap on a dot opens the place. Tap the same kind again to clear them
+- Maps: your position comes only from the GPS or from the Wi-Fi networks around you, never guessed from the internet connection (it could put you in another town)
+- Battery: Maps left open with the screen off no longer keeps the GPS and the position lookups going (it could empty the battery in a night)
+- Search results stand on the map as red dots too
+
 ## 0.6.35
-- Maps, the official map of Cheip OS: the map of OpenStreetMap drawn on the phone, places and addresses, kinds of places one tap away, the way by car, on foot or by bike, guidance turn by turn with a voice, sideways too. In the Store, to add, updated on its own
+- Maps, the official map of Cheip OS: the map of OpenStreetMap drawn on the phone, places and addresses, kinds of places one tap away, the way by car, on foot or by bike, guidance turn by turn with a voice, sideways too. In the Store, to add
 - Novagram calls: call the person of a chat, calls coming in ring over everything, end-to-end encrypted with Telegram's own call engine
 - GPS also without a SIM, and the position from the Wi-Fi around when the GPS has no fix yet (Maps, Weather)
 - Lock screen: the PIN opens at its last digit, no OK key

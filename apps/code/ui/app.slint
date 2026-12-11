@@ -1,0 +1,608 @@
+// Code for Cheip OS: a code editor made for the phone, with the colours of
+// the code, the problems marked on their line, an assistant that explains
+// and fixes (with the user's own AI key), and a Linux terminal.
+import { Theme } from "../../../shell/ui/theme.slint";
+import { Icons } from "../../../shell/ui/icons.slint";
+import "../fonts/JetBrainsMono-Regular.ttf";
+import "../fonts/JetBrainsMono-Bold.ttf";
+
+component Ic inherits Path {
+    in property <string> d;
+    in property <color> tint: Theme.on-surface;
+    in property <length> size: 24px;
+    width: self.size; height: self.size;
+    commands: self.d;
+    viewbox-x: 0; viewbox-y: -960; viewbox-width: 960; viewbox-height: 960;
+    fill: self.tint;
+}
+
+export struct CodeSpan { c: int, t: string, k: int }
+export struct CodeLine { n: int, spans: [CodeSpan], diag: int }
+// a piece of the selection on one line, in columns (c1 -1: to the end)
+export struct CodeSel { n: int, c0: int, c1: int }
+export struct CodeTab { name: string, dirty: bool, on: bool }
+export struct CodeFile { name: string, path: string, dir: bool, depth: int, open: bool }
+export struct CodeProblem { line: int, col: int, msg: string, error: bool }
+export struct TermSpan { x: int, t: string, fg: color, bg: color, bold: bool }
+export struct TermRow { spans: [TermSpan] }
+// the assistant answer, prose and code blocks apart
+export struct CodeAiPart { code: bool, t: string }
+
+export global CodeG {
+    // the open files
+    in property <[CodeTab]> tabs;
+    in property <string> title;
+    in property <string> lang;
+    in property <bool> dirty;
+    in property <bool> has-doc;
+    // the lines around the view, the cursor and the selection
+    in property <[CodeLine]> lines;
+    in property <int> total: 1;
+    in property <int> longest: 40;
+    in property <int> cur-line;
+    in property <int> cur-col;
+    in property <[CodeSel]> sel;
+    in property <bool> has-sel;
+    in-out property <int> font-size: 14;
+    // the list scrolls to put this line in view when it goes up by one
+    in property <int> reveal-gen;
+    in property <int> reveal-line;
+    // the editor is the focused field: the keyboard stays up
+    in-out property <bool> typing;
+    in property <bool> demo;
+    // panels: 0 none, 1 files, 2 terminal, 3 problems, 4 assistant, 5 search, 6 settings
+    in-out property <int> panel;
+    in property <[CodeFile]> files;
+    in property <string> root-name;
+    in property <[CodeProblem]> problems;
+    in property <int> errors;
+    in property <int> warnings;
+    in property <string> checked-by;
+    // search and replace
+    in-out property <string> find-text;
+    in-out property <string> replace-text;
+    in-out property <bool> find-case;
+    in property <string> find-count;
+    // the assistant
+    in-out property <string> ai-question;
+    in property <string> ai-answer;
+    in property <[CodeAiPart]> ai-parts;
+    in property <bool> ai-busy;
+    in property <bool> ai-ready;
+    in property <bool> ai-has-code;
+    in-out property <string> ai-endpoint;
+    in-out property <string> ai-model;
+    in-out property <string> ai-key;
+    // the terminal
+    in property <[TermRow]> term;
+    in property <int> term-cx;
+    in property <int> term-cy;
+    in property <bool> term-cursor;
+    in-out property <bool> term-ctrl;
+    // a short line at the bottom
+    in-out property <string> toast;
+    // asked before closing a file with changes
+    in-out property <int> ask-close: -1;
+    // a name to type: 1 new file, 2 new folder, 3 rename, 4 save as
+    in-out property <int> naming;
+    in-out property <string> name-text;
+
+    callback opened();
+    callback key(string, bool, bool) -> bool;
+    callback tap(int, int, bool);
+    callback hold(int, int);
+    callback view(int, int);
+    callback pick-tab(int);
+    callback close-tab(int);
+    callback open-file(string);
+    callback toggle-dir(string);
+    callback open-folder();
+    callback new-name();
+    callback save();
+    callback export();
+    callback check();
+    callback goto(int, int);
+    callback find(string);
+    callback find-next(bool);
+    callback replace(bool);
+    callback ai(int);
+    callback ai-apply();
+    callback ai-save();
+    callback edit(string);
+    callback term-key(string);
+    callback term-size(int, int);
+    callback term-paste();
+    callback font(int);
+}
+
+// colours of the code, on the theme's surface
+global Syn {
+    out property <color> kw: Theme.dark ? #ff7ab6 : #c4235a;
+    out property <color> str: Theme.dark ? #9ece6a : #2f7d32;
+    out property <color> com: Theme.dark ? #7a8294 : #7b818c;
+    out property <color> num: Theme.dark ? #ffb86c : #b25f00;
+    out property <color> ty: Theme.dark ? #7dcfff : #0b6fb8;
+    out property <color> punct: Theme.dark ? #c0caf5 : #4a4f59;
+    out property <color> mac: Theme.dark ? #e0af68 : #8a5a00;
+    out property <color> cons: Theme.dark ? #bb9af7 : #6b3fb5;
+    pure function of(k: int) -> color {
+        return k == 1 ? kw : k == 2 ? str : k == 3 ? com : k == 4 ? num : k == 5 ? ty : k == 6 ? punct : k == 7 ? mac : k == 8 ? cons : Theme.on-surface;
+    }
+}
+
+component IconBtn inherits Rectangle {
+    in property <string> icon;
+    in property <color> tint: Theme.on-surface;
+    in property <bool> on;
+    callback clicked();
+    width: 44px; height: 44px; border-radius: 22px;
+    background: root.on ? Theme.secondary-container : ta.pressed ? Theme.container-highest : transparent;
+    Ic { d: root.icon; size: 22px; tint: root.on ? Theme.on-secondary-container : root.tint; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> solid;
+    callback clicked();
+    height: 36px; width: ct.preferred-width + 28px; border-radius: 18px;
+    background: root.solid ? (ta.pressed ? Theme.primary.darker(0.1) : Theme.primary) : (ta.pressed ? Theme.container-highest : Theme.container-high);
+    ct := Text { text: root.label; color: root.solid ? Theme.on-primary : Theme.on-surface; font-family: Theme.body; font-size: 14px; font-weight: 600; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+component Field inherits Rectangle {
+    in property <string> hint;
+    in-out property <string> text;
+    in property <bool> secret;
+    in property <bool> mono;
+    callback accepted();
+    height: 48px; border-radius: 14px; background: Theme.container-high;
+    if root.text == "": Text { x: 14px; height: parent.height; vertical-alignment: center; text: root.hint; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; }
+    ti := TextInput {
+        x: 14px; width: parent.width - 28px; height: parent.height; vertical-alignment: center; single-line: true;
+        text <=> root.text; input-type: root.secret ? InputType.password : InputType.text;
+        color: Theme.on-surface; font-family: root.mono ? "JetBrains Mono" : Theme.body; font-size: 15px;
+        accepted => { root.accepted(); }
+    }
+}
+
+// The text itself: line numbers, the colours, the cursor, the selection,
+// the problems. Only the lines near the view are drawn
+component Editor inherits Rectangle {
+    background: Theme.surface;
+    property <length> lh: CodeG.font-size * 1.55px;
+    property <length> cw: probe.preferred-width / 10;
+    property <length> gw: gutter-probe.preferred-width + 18px;
+    probe := Text { visible: false; text: "0000000000"; font-family: "JetBrains Mono"; font-size: CodeG.font-size * 1px; }
+    gutter-probe := Text { visible: false; text: CodeG.total >= 10000 ? "00000" : CodeG.total >= 1000 ? "0000" : "000"; font-family: "JetBrains Mono"; font-size: CodeG.font-size * 0.85px; }
+    property <int> first: floor(-fl.viewport-y / root.lh);
+    property <int> shown: ceil(fl.height / root.lh) + 1;
+    changed first => { CodeG.view(root.first, root.shown); }
+    changed shown => { CodeG.view(root.first, root.shown); }
+    init => { CodeG.view(0, 60); }
+    // a line to show: in the middle third of the view
+    property <int> rg: CodeG.reveal-gen;
+    changed rg => {
+        let y = CodeG.reveal-line * root.lh;
+        if (y < -fl.viewport-y + root.lh || y > -fl.viewport-y + fl.height - 2 * root.lh) {
+            fl.viewport-y = max(fl.height - fl.viewport-height, min(0px, -y + fl.height / 3));
+        }
+        let x = CodeG.cur-col * root.cw;
+        if (x < -fl.viewport-x || x > -fl.viewport-x + fl.width - root.gw - 3 * root.cw) {
+            fl.viewport-x = max(min(0px, fl.width - fl.viewport-width), min(0px, -x + (fl.width - root.gw) / 2));
+        }
+    }
+    fl := Flickable {
+        viewport-height: max(self.height, CodeG.total * root.lh + root.lh * 4);
+        viewport-width: max(self.width, root.gw + CodeG.longest * root.cw + 40px);
+        // the selection
+        for s in CodeG.sel: Rectangle {
+            x: root.gw + s.c0 * root.cw; y: s.n * root.lh;
+            width: s.c1 < 0 ? max(root.cw, fl.viewport-width - self.x) : max(2px, (s.c1 - s.c0) * root.cw);
+            height: root.lh; background: Theme.primary.with-alpha(0.25);
+        }
+        // the line of the cursor
+        Rectangle { x: 0; y: CodeG.cur-line * root.lh; width: fl.viewport-width; height: root.lh; background: Theme.on-surface.with-alpha(0.05); }
+        for l in CodeG.lines: Rectangle {
+            y: l.n * root.lh; height: root.lh; x: 0; width: fl.viewport-width;
+            if l.diag > 0: Rectangle {
+                x: 2px; y: (root.lh - 6px) / 2; width: 6px; height: 6px; border-radius: 3px;
+                background: l.diag == 2 ? #e5484d : #e5a000;
+            }
+            for s in l.spans: Text {
+                x: root.gw + s.c * root.cw; height: root.lh; vertical-alignment: center;
+                text: s.t; color: Syn.of(s.k);
+                font-family: "JetBrains Mono"; font-size: CodeG.font-size * 1px; font-weight: s.k == 1 ? 600 : 400;
+            }
+        }
+        // the cursor
+        if CodeG.has-doc: Rectangle {
+            x: root.gw + CodeG.cur-col * root.cw - 1px; y: CodeG.cur-line * root.lh + 3px;
+            width: 2px; height: root.lh - 6px; background: Theme.primary;
+            opacity: blink.on || !CodeG.typing ? 1 : 0;
+        }
+        ta := TouchArea {
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) { hold.restart(); }
+                else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) { hold.running = false; }
+            }
+            moved => { hold.running = false; }
+            clicked => {
+                if (hold.fired) { hold.fired = false; return; }
+                fs.focus(); CodeG.typing = true;
+                CodeG.tap(floor(self.mouse-y / root.lh), round((self.mouse-x - root.gw) / root.cw), CodeG.has-sel && select-mode.on);
+            }
+            double-clicked => { CodeG.hold(floor(self.mouse-y / root.lh), floor((self.mouse-x - root.gw) / root.cw)); }
+        }
+        // held: the word is chosen, then taps extend the choice until a tap elsewhere
+        hold := Timer {
+            in-out property <bool> fired;
+            interval: 450ms; running: false;
+            triggered => {
+                self.running = false; self.fired = true; select-mode.on = true;
+                fs.focus(); CodeG.typing = true;
+                CodeG.hold(floor(ta.mouse-y / root.lh), floor((ta.mouse-x - root.gw) / root.cw));
+            }
+        }
+    }
+    // the numbers stay on the left while the code moves sideways
+    Rectangle {
+        x: 0; width: root.gw - 6px; background: Theme.surface;
+        clip: true;
+        Rectangle {
+            y: fl.viewport-y; height: fl.viewport-height;
+            for l in CodeG.lines: Text {
+                x: 0; width: root.gw - 14px; y: l.n * root.lh; height: root.lh;
+                horizontal-alignment: right; vertical-alignment: center;
+                text: l.n + 1; color: l.n == CodeG.cur-line ? Theme.on-surface : Theme.on-surface-variant.with-alpha(0.6);
+                font-family: "JetBrains Mono"; font-size: CodeG.font-size * 0.85px;
+            }
+        }
+        Rectangle { x: parent.width - 1px; width: 1px; background: Theme.outline-variant; }
+    }
+    select-mode := Rectangle { visible: false; in-out property <bool> on; }
+    property <bool> hs: CodeG.has-sel;
+    changed hs => { if (!self.hs) { select-mode.on = false; } }
+    blink := Timer { in-out property <bool> on: true; interval: 530ms; running: CodeG.typing; triggered => { self.on = !self.on; } }
+    fs := FocusScope {
+        width: 0; height: 0;
+        key-pressed(e) => {
+            blink.on = true;
+            if (CodeG.key(e.text, e.modifiers.control, e.modifiers.shift)) { return accept; }
+            return reject;
+        }
+        focus-changed-event => { CodeG.typing = self.has-focus; }
+    }
+    if !CodeG.has-doc: VerticalLayout {
+        alignment: center; spacing: 12px; padding: 32px;
+        Ic { d: Icons.code; size: 56px; tint: Theme.primary; }
+        Text { horizontal-alignment: center; text: @tr("Open a file from the folder, or make a new one"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px; wrap: word-wrap; }
+        HorizontalLayout { alignment: center; spacing: 10px;
+            Chip { label: @tr("Files"); solid: true; clicked => { CodeG.panel = 1; } }
+            Chip { label: @tr("New file"); clicked => { CodeG.name-text = ""; CodeG.naming = 1; } }
+            Chip { label: @tr("Terminal"); clicked => { CodeG.panel = 2; } }
+        }
+    }
+}
+
+// The keys a coder needs and a phone keyboard hides
+component CodeKeys inherits Rectangle {
+    height: 44px; background: Theme.container;
+    Flickable {
+        viewport-width: kr.preferred-width + 16px;
+        kr := HorizontalLayout {
+            x: 8px; spacing: 4px; padding-top: 4px; padding-bottom: 4px;
+            for k in ["⇥", "←", "↑", "↓", "→", "{", "}", "(", ")", "[", "]", ";", ":", "=", "\"", "'", "<", ">", "/", "\\", "|", "&", "!", "_", "-", "+", "*", "#", "$", "`", "⤺", "⤻", "//"]: Rectangle {
+                width: max(36px, kt.preferred-width + 18px); border-radius: 10px;
+                background: ka.pressed ? Theme.container-highest : Theme.container-high;
+                kt := Text { text: k; color: Theme.on-surface; font-family: "JetBrains Mono"; font-size: 16px; }
+                ka := TouchArea { clicked => { CodeG.edit(k); } }
+            }
+        }
+    }
+}
+
+// The Linux terminal: the shell's screen, cell by cell, and its own keys
+component Terminal inherits Rectangle {
+    background: #101215;
+    property <length> cw: tprobe.preferred-width / 10;
+    property <length> lh: 17px;
+    tprobe := Text { visible: false; text: "0000000000"; font-family: "JetBrains Mono"; font-size: 12px; }
+    property <int> cols: max(20, floor((root.width - 12px) / max(1px, root.cw)));
+    property <int> rows: max(6, floor((root.height - 52px) / root.lh));
+    changed cols => { CodeG.term-size(root.cols, root.rows); }
+    changed rows => { CodeG.term-size(root.cols, root.rows); }
+    init => { CodeG.term-size(root.cols, root.rows); if (!CodeG.demo) { tfs.focus(); } }
+    Rectangle {
+        x: 6px; y: 4px; width: parent.width - 12px; height: parent.height - 52px; clip: true;
+        for r[ri] in CodeG.term: Rectangle {
+            y: ri * root.lh; height: root.lh;
+            for s in r.spans: Rectangle {
+                x: s.x * root.cw; width: tt.preferred-width; height: root.lh;
+                background: s.bg;
+                tt := Text { x: 0; text: s.t; color: s.fg; font-family: "JetBrains Mono"; font-size: 12px; font-weight: s.bold ? 700 : 400; vertical-alignment: center; }
+            }
+        }
+        if CodeG.term-cursor: Rectangle {
+            x: CodeG.term-cx * root.cw; y: CodeG.term-cy * root.lh; width: root.cw; height: root.lh;
+            background: #e6e6e6a0;
+        }
+        TouchArea { clicked => { tfs.focus(); } }
+    }
+    tfs := FocusScope {
+        width: 0; height: 0;
+        key-pressed(e) => { CodeG.term-key(e.text); return accept; }
+        focus-changed-event => { CodeG.typing = self.has-focus; }
+    }
+    Rectangle {
+        y: parent.height - 48px; height: 48px; background: #1a1d22;
+        Flickable {
+            viewport-width: tk.preferred-width + 12px;
+            tk := HorizontalLayout {
+                x: 6px; spacing: 4px; padding-top: 6px; padding-bottom: 6px;
+                for k in ["Esc", "Tab", "Ctrl", "↑", "↓", "←", "→", "|", "~", "/", "-", "Paste"]: Rectangle {
+                    width: max(40px, kl.preferred-width + 18px); border-radius: 10px;
+                    background: (k == "Ctrl" && CodeG.term-ctrl) ? Theme.primary : kp.pressed ? #3a3f47 : #262a31;
+                    kl := Text { text: k; color: (k == "Ctrl" && CodeG.term-ctrl) ? Theme.on-primary : #e6e6e6; font-family: "JetBrains Mono"; font-size: 13px; }
+                    kp := TouchArea {
+                        clicked => {
+                            if (k == "Ctrl") { CodeG.term-ctrl = !CodeG.term-ctrl; }
+                            else if (k == "Paste") { CodeG.term-paste(); }
+                            else { CodeG.term-key(k == "Esc" ? "\u{1b}" : k == "Tab" ? "\u{9}" : k == "↑" ? "\u{F700}" : k == "↓" ? "\u{F701}" : k == "←" ? "\u{F702}" : k == "→" ? "\u{F703}" : k); }
+                            tfs.focus();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A sheet from the bottom (or a side panel when the screen is wide)
+component Sheet inherits Rectangle {
+    in property <string> title;
+    callback closed();
+    background: Theme.container-low;
+    border-top-left-radius: 24px; border-top-right-radius: 24px;
+    drop-shadow-blur: 20px; drop-shadow-color: #00000050;
+    TouchArea { }
+    Rectangle { y: 8px; width: 36px; height: 4px; border-radius: 2px; background: Theme.outline-variant; }
+    Text { x: 20px; y: 20px; text: root.title; color: Theme.on-surface; font-family: Theme.display; font-size: 20px; }
+    IconBtn { x: parent.width - 52px; y: 12px; icon: Icons.close; clicked => { root.closed(); } }
+    @children
+}
+
+export component CodeApp inherits Rectangle {
+    background: Theme.surface;
+    init => { CodeG.opened(); }
+    property <bool> wide: root.width >= 720px || (root.width > root.height && root.width >= 560px);
+    // the top: menu, the file, actions
+    top := Rectangle {
+        y: 30px; height: 56px;
+        IconBtn { x: 4px; y: 6px; icon: Icons.folder; on: CodeG.panel == 1; clicked => { CodeG.panel = CodeG.panel == 1 ? 0 : 1; } }
+        Text { x: 54px; y: 8px; width: parent.width - 54px - 236px; text: CodeG.has-doc ? CodeG.title + (CodeG.dirty ? " •" : "") : "Code"; overflow: elide; color: Theme.on-surface; font-family: Theme.display; font-size: 18px; }
+        Text { x: 54px; y: 32px; width: parent.width - 54px - 236px; text: CodeG.has-doc ? CodeG.lang + "  ·  " + (CodeG.cur-line + 1) + ":" + (CodeG.cur-col + 1) : CodeG.root-name; overflow: elide; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; }
+        HorizontalLayout {
+            x: parent.width - self.preferred-width - 4px; y: 6px; height: 44px; spacing: 0px;
+            if CodeG.has-doc: IconBtn { icon: Icons.search; on: CodeG.panel == 5; clicked => { CodeG.panel = CodeG.panel == 5 ? 0 : 5; } }
+            IconBtn { icon: Icons.lightbulb; on: CodeG.panel == 4; clicked => { CodeG.panel = CodeG.panel == 4 ? 0 : 4; } }
+            IconBtn { icon: Icons.code; on: CodeG.panel == 2; clicked => { CodeG.panel = CodeG.panel == 2 ? 0 : 2; } }
+            if CodeG.has-doc: IconBtn { icon: Icons.disk; tint: CodeG.dirty ? Theme.primary : Theme.on-surface; clicked => { CodeG.save(); } }
+            IconBtn { icon: Icons.more; on: CodeG.panel == 6; clicked => { CodeG.panel = CodeG.panel == 6 ? 0 : 6; } }
+        }
+    }
+    // the open files
+    tabs := Flickable {
+        y: top.y + top.height; height: CodeG.tabs.length > 0 ? 40px : 0px;
+        viewport-width: tr.preferred-width + 16px;
+        tr := HorizontalLayout {
+            x: 8px; spacing: 6px; padding-bottom: 4px;
+            for t[i] in CodeG.tabs: Rectangle {
+                height: 34px; width: tn.preferred-width + 48px; border-radius: 17px;
+                background: t.on ? Theme.secondary-container : Theme.container-high;
+                tn := Text { x: 14px; text: t.name + (t.dirty ? " •" : ""); color: t.on ? Theme.on-secondary-container : Theme.on-surface; font-family: Theme.body; font-size: 13px; font-weight: t.on ? 600 : 400; }
+                TouchArea { clicked => { CodeG.pick-tab(i); } }
+                Rectangle {
+                    x: parent.width - 30px; width: 26px; height: 26px; border-radius: 13px; background: tx.pressed ? Theme.container-highest : transparent;
+                    Ic { d: Icons.close; size: 16px; tint: Theme.on-surface-variant; }
+                    tx := TouchArea { clicked => { CodeG.close-tab(i); } }
+                }
+            }
+        }
+    }
+    property <length> keys-h: CodeG.has-doc && CodeG.panel != 2 ? 44px : 0px;
+    property <length> strip-h: CodeG.has-doc && (CodeG.errors + CodeG.warnings) > 0 && CodeG.panel != 3 && CodeG.panel != 2 ? 32px : 0px;
+    property <length> body-y: tabs.y + tabs.height;
+    property <length> side: root.wide && CodeG.panel > 0 && CodeG.panel != 2 ? min(380px, root.width * 0.42) : 0px;
+    property <length> term-h: CodeG.panel == 2 ? (root.wide ? root.height - root.body-y : (root.height - root.body-y) * 0.55) : 0px;
+    Editor {
+        x: root.side; y: root.body-y; width: root.width - root.side;
+        height: root.height - root.body-y - root.keys-h - root.strip-h - (root.wide ? 0px : root.term-h) - (!root.wide && CodeG.panel > 0 && CodeG.panel != 2 ? 0px : 0px);
+    }
+    // problems in one line; a tap lists them
+    if root.strip-h > 0: Rectangle {
+        y: root.height - root.keys-h - root.strip-h - (root.wide ? 0px : root.term-h); height: root.strip-h; x: root.side; width: root.width - root.side;
+        background: CodeG.errors > 0 ? #e5484d22 : #e5a00022;
+        Text { x: 14px; height: parent.height; vertical-alignment: center; color: Theme.on-surface; font-family: Theme.body; font-size: 13px;
+            text: (CodeG.errors > 0 ? CodeG.errors + " " + (CodeG.errors == 1 ? @tr("error") : @tr("errors")) : "") + (CodeG.errors > 0 && CodeG.warnings > 0 ? "  ·  " : "") + (CodeG.warnings > 0 ? CodeG.warnings + " " + (CodeG.warnings == 1 ? @tr("warning") : @tr("warnings")) : "") + (CodeG.checked-by != "" ? "  ·  " + CodeG.checked-by : ""); }
+        TouchArea { clicked => { CodeG.panel = 3; } }
+    }
+    if root.keys-h > 0: CodeKeys { y: root.height - root.keys-h - (root.wide ? 0px : root.term-h); height: root.keys-h; x: root.side; width: root.width - root.side; }
+    if CodeG.panel == 2: Terminal {
+        x: root.wide ? root.width * 0.5 : 0px; width: root.wide ? root.width * 0.5 : root.width;
+        y: root.height - root.term-h; height: root.term-h;
+    }
+
+    // ---- the panels ----
+    property <length> ph: root.wide ? root.height - root.body-y : min(root.height * 0.62, 560px);
+    property <length> px: 0px;
+    property <length> pw: root.wide ? root.side : root.width;
+    property <length> py: root.wide ? root.body-y : root.height - root.ph;
+    if CodeG.panel == 1: Sheet {
+        x: root.px; y: root.py; width: root.pw; height: root.ph; title: CodeG.root-name;
+        closed => { CodeG.panel = 0; }
+        HorizontalLayout {
+            x: 16px; y: 60px; height: 40px; spacing: 8px;
+            Chip { label: @tr("New file"); clicked => { CodeG.name-text = ""; CodeG.naming = 1; } }
+            Chip { label: @tr("New folder"); clicked => { CodeG.name-text = ""; CodeG.naming = 2; } }
+            Chip { label: @tr("Open folder"); clicked => { CodeG.open-folder(); } }
+        }
+        Flickable {
+            y: 108px; height: parent.height - 108px;
+            viewport-height: CodeG.files.length * 44px + 16px;
+            for f[i] in CodeG.files: Rectangle {
+                y: i * 44px; height: 44px; background: fa.pressed ? Theme.container-high : transparent;
+                Ic { x: 16px + f.depth * 18px; d: f.dir ? Icons.folder : Icons.doc; size: 20px; tint: f.dir ? Theme.primary : Theme.on-surface-variant; }
+                Text { x: 46px + f.depth * 18px; width: parent.width - self.x - 16px; height: parent.height; vertical-alignment: center; text: f.name; overflow: elide; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: f.open ? 600 : 400; }
+                fa := TouchArea { clicked => { if (f.dir) { CodeG.toggle-dir(f.path); } else { CodeG.open-file(f.path); if (!root.wide) { CodeG.panel = 0; } } } }
+            }
+        }
+    }
+    if CodeG.panel == 3: Sheet {
+        x: root.px; y: root.py; width: root.pw; height: root.ph; title: @tr("Problems");
+        closed => { CodeG.panel = 0; }
+        HorizontalLayout { x: 16px; y: 60px; height: 40px; spacing: 8px;
+            Chip { label: @tr("Check again"); clicked => { CodeG.check(); } }
+            Chip { label: @tr("Fix with the assistant"); clicked => { CodeG.panel = 4; CodeG.ai(1); } }
+        }
+        if CodeG.problems.length == 0: Text { x: 20px; y: 120px; text: @tr("No problems found"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; }
+        Flickable {
+            y: 108px; height: parent.height - 108px;
+            viewport-height: CodeG.problems.length * 64px + 16px;
+            for p[i] in CodeG.problems: Rectangle {
+                y: i * 64px; height: 64px; background: pa.pressed ? Theme.container-high : transparent;
+                Rectangle { x: 18px; y: 18px; width: 10px; height: 10px; border-radius: 5px; background: p.error ? #e5484d : #e5a000; }
+                Text { x: 40px; y: 8px; text: @tr("Line ") + (p.line + 1); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; }
+                Text { x: 40px; y: 26px; width: parent.width - 56px; text: p.msg; overflow: elide; color: Theme.on-surface; font-family: "JetBrains Mono"; font-size: 13px; }
+                pa := TouchArea { clicked => { CodeG.goto(p.line, p.col); if (!root.wide) { CodeG.panel = 0; } } }
+            }
+        }
+    }
+    if CodeG.panel == 4: Sheet {
+        x: root.px; y: root.py; width: root.pw; height: root.ph; title: @tr("Assistant");
+        closed => { CodeG.panel = 0; }
+        if !CodeG.ai-ready: VerticalLayout {
+            x: 20px; y: 64px; width: parent.width - 40px; spacing: 12px;
+            Text { text: @tr("The assistant uses your own key of an AI service (Anthropic, or one that speaks the OpenAI API). It stays on this phone and goes only to that service, only when you ask."); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; wrap: word-wrap; }
+            HorizontalLayout { alignment: start; Chip { label: @tr("Add my key"); solid: true; clicked => { CodeG.panel = 6; } } }
+        }
+        if CodeG.ai-ready: Rectangle {
+            y: 56px; height: parent.height - 56px;
+            Flickable {
+                x: 16px; y: 4px; width: parent.width - 32px; height: 40px;
+                viewport-width: qa.preferred-width;
+                qa := HorizontalLayout { spacing: 8px;
+                    Chip { label: @tr("Fix the problems"); clicked => { CodeG.ai(1); } }
+                    Chip { label: @tr("Explain"); clicked => { CodeG.ai(2); } }
+                    Chip { label: @tr("Improve"); clicked => { CodeG.ai(3); } }
+                    Chip { label: @tr("Write tests"); clicked => { CodeG.ai(4); } }
+                }
+            }
+            Field { x: 16px; y: 52px; width: parent.width - 80px; hint: @tr("Ask about this file"); text <=> CodeG.ai-question; accepted => { CodeG.ai(0); } }
+            IconBtn { x: parent.width - 58px; y: 54px; icon: Icons.send; tint: Theme.primary; clicked => { CodeG.ai(0); } }
+            Flickable {
+                x: 16px; y: 112px; width: parent.width - 32px; height: parent.height - 112px - (CodeG.ai-has-code ? 56px : 8px);
+                viewport-height: al.preferred-height + 24px;
+                al := VerticalLayout {
+                    width: parent.width; spacing: 10px; alignment: start;
+                    if CodeG.ai-busy: Text { text: @tr("Thinking…"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; }
+                    if !CodeG.ai-busy: VerticalLayout {
+                        spacing: 10px;
+                        for p in CodeG.ai-parts: Rectangle {
+                            background: p.code ? #0f1115 : transparent;
+                            border-radius: p.code ? 12px : 0px;
+                            border-width: p.code ? 1px : 0px; border-color: Theme.outline-variant;
+                            height: pt.preferred-height + (p.code ? 24px : 0px);
+                            pt := Text {
+                                x: p.code ? 12px : 0px; y: p.code ? 12px : 0px; width: parent.width - (p.code ? 24px : 0px);
+                                text: p.t; wrap: word-wrap;
+                                color: p.code ? #d8dee9 : Theme.on-surface;
+                                font-family: p.code ? "JetBrains Mono" : Theme.body; font-size: p.code ? 13px : 15px;
+                            }
+                        }
+                    }
+                }
+            }
+            if CodeG.ai-has-code && !CodeG.ai-busy: HorizontalLayout {
+                x: 16px; y: parent.height - 48px; height: 40px; spacing: 8px;
+                Chip { label: CodeG.has-sel ? @tr("Replace the selection") : @tr("Put it at the cursor"); solid: true; clicked => { CodeG.ai-apply(); } }
+                Chip { label: @tr("New file with it"); clicked => { CodeG.ai-save(); } }
+            }
+        }
+    }
+    if CodeG.panel == 5: Sheet {
+        x: root.px; y: root.wide ? root.py : root.height - 200px; width: root.pw; height: root.wide ? root.ph : 200px; title: @tr("Find and replace");
+        closed => { CodeG.panel = 0; }
+        Field { x: 16px; y: 60px; width: parent.width - 132px; hint: @tr("Find"); mono: true; text <=> CodeG.find-text; accepted => { CodeG.find-next(true); } }
+        Text { x: parent.width - 112px; y: 60px; height: 48px; vertical-alignment: center; text: CodeG.find-count; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; }
+        IconBtn { x: parent.width - 100px; y: 62px; icon: Icons.up; clicked => { CodeG.find-next(false); } }
+        IconBtn { x: parent.width - 54px; y: 62px; icon: Icons.down; clicked => { CodeG.find-next(true); } }
+        Field { x: 16px; y: 116px; width: parent.width - 232px; hint: @tr("Replace with"); mono: true; text <=> CodeG.replace-text; }
+        HorizontalLayout { x: parent.width - 208px; y: 120px; height: 40px; spacing: 6px;
+            Chip { label: @tr("Replace"); clicked => { CodeG.replace(false); } }
+            Chip { label: @tr("All"); clicked => { CodeG.replace(true); } }
+        }
+    }
+    if CodeG.panel == 6: Sheet {
+        x: root.px; y: root.py; width: root.pw; height: root.ph; title: @tr("Code");
+        closed => { CodeG.panel = 0; }
+        Flickable {
+            y: 60px; height: parent.height - 60px;
+            viewport-height: sc.preferred-height + 20px;
+            sc := VerticalLayout {
+                x: 16px; width: parent.width - 32px; spacing: 10px;
+                if CodeG.has-doc: HorizontalLayout { spacing: 8px;
+                    Chip { label: @tr("Save as"); clicked => { CodeG.name-text = CodeG.title; CodeG.naming = 4; } }
+                    Chip { label: @tr("Rename"); clicked => { CodeG.name-text = CodeG.title; CodeG.naming = 3; } }
+                    Chip { label: @tr("Share"); clicked => { CodeG.export(); } }
+                }
+                Text { text: @tr("Text size"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; }
+                HorizontalLayout { spacing: 8px; alignment: start;
+                    Chip { label: "A−"; clicked => { CodeG.font(-1); } }
+                    Text { text: CodeG.font-size; vertical-alignment: center; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; }
+                    Chip { label: "A+"; clicked => { CodeG.font(1); } }
+                }
+                Text { text: @tr("Assistant"); color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
+                Text { text: @tr("Service: write anthropic, or the address of a service with the OpenAI API (https://…/v1)."); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; wrap: word-wrap; }
+                Field { hint: "anthropic"; text <=> CodeG.ai-endpoint; mono: true; }
+                Field { hint: @tr("Model (empty: the service's default)"); text <=> CodeG.ai-model; mono: true; }
+                Field { hint: @tr("Your API key"); text <=> CodeG.ai-key; secret: true; mono: true; }
+                HorizontalLayout { alignment: start; Chip { label: @tr("Save"); solid: true; clicked => { CodeG.save(); CodeG.panel = 0; } } }
+            }
+        }
+    }
+    // a name to type
+    if CodeG.naming > 0: Rectangle {
+        background: #00000080;
+        TouchArea { clicked => { CodeG.naming = 0; } }
+        Rectangle {
+            width: min(parent.width - 40px, 420px); x: (parent.width - self.width) / 2; y: parent.height * 0.25; height: 170px; border-radius: 24px; background: Theme.container-high;
+            TouchArea { }
+            Text { x: 20px; y: 18px; text: CodeG.naming == 1 ? @tr("New file") : CodeG.naming == 2 ? @tr("New folder") : CodeG.naming == 3 ? @tr("Rename") : @tr("Save as"); color: Theme.on-surface; font-family: Theme.display; font-size: 20px; }
+            Field { x: 16px; y: 56px; width: parent.width - 32px; hint: "main.rs"; mono: true; text <=> CodeG.name-text; accepted => { CodeG.new-name(); } }
+            HorizontalLayout { x: parent.width - self.preferred-width - 16px; y: 116px; height: 40px; spacing: 8px;
+                Chip { label: @tr("Cancel"); clicked => { CodeG.naming = 0; } }
+                Chip { label: @tr("OK"); solid: true; clicked => { CodeG.new-name(); } }
+            }
+        }
+    }
+    // closing a file with changes
+    if CodeG.ask-close >= 0: Rectangle {
+        background: #00000080;
+        TouchArea { clicked => { CodeG.ask-close = -1; } }
+        Rectangle {
+            width: min(parent.width - 40px, 420px); x: (parent.width - self.width) / 2; y: parent.height * 0.3; height: 150px; border-radius: 24px; background: Theme.container-high;
+            TouchArea { }
+            Text { x: 20px; y: 20px; width: parent.width - 40px; text: @tr("This file has changes that are not saved."); color: Theme.on-surface; font-family: Theme.body; font-size: 16px; wrap: word-wrap; }
+            HorizontalLayout { x: parent.width - self.preferred-width - 16px; y: 96px; height: 40px; spacing: 8px;
+                Chip { label: @tr("Discard"); clicked => { CodeG.edit("\u{0}discard"); } }
+                Chip { label: @tr("Save"); solid: true; clicked => { CodeG.edit("\u{0}save-close"); } }
+            }
+        }
+    }
+    if CodeG.toast != "": Rectangle {
+        y: root.height - 140px; height: tt.preferred-height + 22px; x: (root.width - self.width) / 2; width: min(root.width - 40px, tt.preferred-width + 32px); border-radius: 14px; background: Theme.inverse-surface;
+        tt := Text { x: 16px; width: parent.width - 32px; text: CodeG.toast; color: Theme.inverse-on-surface; font-family: Theme.body; font-size: 14px; wrap: word-wrap; }
+    }
+}

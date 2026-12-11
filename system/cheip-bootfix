@@ -7,10 +7,31 @@
 # Wi-Fi and a black or green screen (0.4.81 OTA). The patched device tree
 # (SMP parking protocol, GPU, Wi-Fi, CPU speeds) is saved at every boot while
 # it is right, and put back here.
+# Temporary files in a private directory: fixed names in /tmp could be
+# planted as symlinks by any user and root would write through them
+# (security report, 11/12)
+TMPD=$(mktemp -d /tmp/cheip.XXXXXXXX) || exit 1
+trap 'rm -rf "$TMPD"' EXIT
 DTB=qcom-msm8926-microsoft-superman-lte.dtb
 B=/boot
-SAVE=/var/lib/cheip/superman-patched.dtb
 mkdir -p /var/lib/cheip
+# Lumia 830 and 640: the installer points extlinux.conf at their own device
+# tree; the choice is kept here, since a regenerated /boot forgets it
+L=/var/lib/cheip/lumia-dtb
+if [ -s "$L" ]; then
+	DTB=$(cat "$L")
+elif [ -f "$B/extlinux/extlinux.conf" ]; then
+	f=$(sed -n 's|^[[:space:]]*fdt /\(.*/\)\{0,1\}\(qcom-msm8[29]26-microsoft-[a-z-]*\.dtb\)[[:space:]]*$|\2|p' "$B/extlinux/extlinux.conf" | head -n 1)
+	case "$f" in
+		qcom-msm8926-microsoft-tesla.dtb|qcom-msm8226-microsoft-dempsey.dtb|qcom-msm8226-microsoft-makepeace.dtb) DTB=$f; echo "$f" > "$L" ;;
+	esac
+fi
+case "$DTB" in
+	qcom-msm8926-microsoft-superman-lte.dtb|qcom-msm8926-microsoft-tesla.dtb|qcom-msm8226-microsoft-dempsey.dtb|qcom-msm8226-microsoft-makepeace.dtb) ;;
+	*) DTB=qcom-msm8926-microsoft-superman-lte.dtb ;;
+esac
+SAVE=/var/lib/cheip/superman-patched.dtb
+[ "$DTB" = qcom-msm8926-microsoft-superman-lte.dtb ] || SAVE=/var/lib/cheip/${DTB%.dtb}-patched.dtb
 [ -d "$B/extlinux" ] || exit 0
 patched() { grep -q mppark "$1" 2>/dev/null; }
 if [ -s "$B/$DTB" ] && patched "$B/$DTB"; then
@@ -18,22 +39,22 @@ if [ -s "$B/$DTB" ] && patched "$B/$DTB"; then
 else
 	# Stock device tree (a new kernel or a regenerated /boot): patch this one,
 	# it matches the kernel now installed; the saved copy only if that fails
-	if [ -s "$B/$DTB" ] && python3 /usr/libexec/cheip/dtb-lumia.py "$B/$DTB" /tmp/cheip-dtb.new >/dev/null 2>&1 && patched /tmp/cheip-dtb.new; then
-		cp /tmp/cheip-dtb.new "$B/$DTB" && cp /tmp/cheip-dtb.new "$SAVE" && echo "cheip-bootfix: Lumia device tree put back (patched)"
+	if [ -s "$B/$DTB" ] && python3 /usr/libexec/cheip/dtb-lumia.py "$B/$DTB" "$TMPD"/cheip-dtb.new >/dev/null 2>&1 && patched "$TMPD"/cheip-dtb.new; then
+		cp "$TMPD"/cheip-dtb.new "$B/$DTB" && cp "$TMPD"/cheip-dtb.new "$SAVE" && echo "cheip-bootfix: Lumia device tree put back (patched)"
 	elif [ -s "$SAVE" ] && patched "$SAVE"; then
 		cp "$SAVE" "$B/$DTB" && echo "cheip-bootfix: Lumia device tree put back (saved copy)"
 	fi
-	rm -f /tmp/cheip-dtb.new
+	rm -f "$TMPD"/cheip-dtb.new
 fi
 # Accelerometer by the name its driver knows (0.6.22): trees patched before
 # kept "kionix,kx022-1020" first and auto-rotate never found the sensor
 if [ -s "$B/$DTB" ] && patched "$B/$DTB" && grep -q "kionix,kx022-1020" "$B/$DTB"; then
 	if dtc -q -I dtb -O dts "$B/$DTB" 2>/dev/null \
 		| sed 's/compatible = "kionix,kx022-1020", "kionix,kx023-1025";/compatible = "kionix,kx023-1025";/; s/compatible = "kionix,kx022-1020";/compatible = "kionix,kx023-1025";/' \
-		| dtc -q -I dts -O dtb -o /tmp/cheip-dtb.acc - 2>/dev/null && patched /tmp/cheip-dtb.acc; then
-		cp /tmp/cheip-dtb.acc "$B/$DTB" && cp /tmp/cheip-dtb.acc "$SAVE" && echo "cheip-bootfix: accelerometer name fixed"
+		| dtc -q -I dts -O dtb -o "$TMPD"/cheip-dtb.acc - 2>/dev/null && patched "$TMPD"/cheip-dtb.acc; then
+		cp "$TMPD"/cheip-dtb.acc "$B/$DTB" && cp "$TMPD"/cheip-dtb.acc "$SAVE" && echo "cheip-bootfix: accelerometer name fixed"
 	fi
-	rm -f /tmp/cheip-dtb.acc
+	rm -f "$TMPD"/cheip-dtb.acc
 fi
 E="$B/extlinux/extlinux.conf"
 # only with the Lumia device tree at hand: another phone's extlinux.conf

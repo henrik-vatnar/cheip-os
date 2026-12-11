@@ -20,6 +20,10 @@ control registers (C1/C2) assume 170 where the tables give 512.
 Give the SM4450 MDSS an identity IOMMU domain until the DPU takes over
 from the bootloader's scanout, as on SM6115/SM6375.
 
+Support UBWC 2.0 encoding on the UBWC 4.0 MDSS decoder (UBWC_CTRL_2 = 0,
+UBWC_PREDICTION_MODE = 0, as in stock sde_hw_reset_ubwc) and subtract 13
+from highest_bank_bit in dpu_hw_sspp_setup_format().
+
 How tested: Redmi 12 5G (XIG03); see the device's STATUS.md.
 ---
 diff -urN a/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_8_x_sm4450.h b/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_8_x_sm4450.h
@@ -246,6 +250,46 @@ diff -urN a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_dsc_1_2.c b/drivers/gpu/drm/msm
  
  	if (hw_dsc->caps->features & BIT(DPU_DSC_NATIVE_42x_EN))
  		max_addr /= 2;
+diff -urN a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_sspp.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_sspp.c
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_sspp.c	2025-12-01 07:42:10.000000000 +0900
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_sspp.c	2026-12-11 02:10:00.000000000 +0900
+@@ -271,30 +271,32 @@
+ 		((fmt->bpp - 1) << 9);
+ 
+ 	if (fmt->fetch_mode != MDP_FETCH_LINEAR) {
++		u32 hbb = ctx->ubwc->highest_bank_bit - 13;
++
+ 		if (MSM_FORMAT_IS_UBWC(fmt))
+ 			opmode |= MDSS_MDP_OP_BWC_EN;
+ 		src_format |= (fmt->fetch_mode & 3) << 30; /*FRAME_FORMAT */
+ 		DPU_REG_WRITE(c, SSPP_FETCH_CONFIG,
+ 			DPU_FETCH_CONFIG_RESET_VALUE |
+-			ctx->ubwc->highest_bank_bit << 18);
++			hbb << 18);
+ 		switch (ctx->ubwc->ubwc_enc_version) {
+ 		case UBWC_1_0:
+ 			fast_clear = fmt->alpha_enable ? BIT(31) : 0;
+ 			DPU_REG_WRITE(c, SSPP_UBWC_STATIC_CTRL,
+ 					fast_clear | (ctx->ubwc->ubwc_swizzle & 0x1) |
+ 					BIT(8) |
+-					(ctx->ubwc->highest_bank_bit << 4));
++					(hbb << 4));
+ 			break;
+ 		case UBWC_2_0:
+ 			fast_clear = fmt->alpha_enable ? BIT(31) : 0;
+ 			DPU_REG_WRITE(c, SSPP_UBWC_STATIC_CTRL,
+ 					fast_clear | (ctx->ubwc->ubwc_swizzle) |
+-					(ctx->ubwc->highest_bank_bit << 4));
++					(hbb << 4));
+ 			break;
+ 		case UBWC_3_0:
+ 			DPU_REG_WRITE(c, SSPP_UBWC_STATIC_CTRL,
+ 					BIT(30) | (ctx->ubwc->ubwc_swizzle) |
+-					(ctx->ubwc->highest_bank_bit << 4));
++					(hbb << 4));
+ 			break;
+ 		case UBWC_4_0:
+ 			DPU_REG_WRITE(c, SSPP_UBWC_STATIC_CTRL,
 diff -urN a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
 --- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c	2026-12-10 00:20:53.983164561 +0900
 +++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c	2026-12-10 00:21:05.117799497 +0900
@@ -282,7 +326,19 @@ diff -urN a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_hos
 diff -urN a/drivers/gpu/drm/msm/msm_mdss.c b/drivers/gpu/drm/msm/msm_mdss.c
 --- a/drivers/gpu/drm/msm/msm_mdss.c	2026-12-10 00:20:55.563163834 +0900
 +++ b/drivers/gpu/drm/msm/msm_mdss.c	2026-12-10 00:21:05.117932510 +0900
-@@ -563,6 +563,7 @@
+@@ -213,7 +213,10 @@
+ 
+ 	writel_relaxed(value, msm_mdss->mmio + REG_MDSS_UBWC_STATIC);
+ 
+-	if (data->ubwc_enc_version == UBWC_3_0) {
++	if (data->ubwc_enc_version == UBWC_2_0) {
++		writel_relaxed(0, msm_mdss->mmio + REG_MDSS_UBWC_CTRL_2);
++		writel_relaxed(0, msm_mdss->mmio + REG_MDSS_UBWC_PREDICTION_MODE);
++	} else if (data->ubwc_enc_version == UBWC_3_0) {
+ 		writel_relaxed(1, msm_mdss->mmio + REG_MDSS_UBWC_CTRL_2);
+ 		writel_relaxed(0, msm_mdss->mmio + REG_MDSS_UBWC_PREDICTION_MODE);
+ 	} else {
+@@ -563,6 +566,7 @@
  	{ .compatible = "qcom,sc7280-mdss", .data = &data_74k },
  	{ .compatible = "qcom,sc8180x-mdss", .data = &data_76k8 },
  	{ .compatible = "qcom,sc8280xp-mdss", .data = &data_76k8 },

@@ -26,7 +26,7 @@ env:
 jobs:
   lk1st:
     # Bootloader caricato da BootShim al posto di resetphone.efi
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # it builds in a few minutes, but on 03/12 the Ubuntu mirror served the
     # ARM toolchain at a few KB/s and the job hung: the build gets 15 minutes,
     # then the bootloader of the last release is reused
@@ -67,7 +67,7 @@ jobs:
   shell:
     # The shell for the phone, cross-compiled here with the Skia renderer
     # (minutes, cached) instead of under emulation inside pmbootstrap
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -83,6 +83,8 @@ jobs:
           targets: armv7-unknown-linux-musleabihf
       - uses: Swatinem/rust-cache@v2
         with:
+          # fresh caches after the Ubuntu 26.04 runs left broken ones (10/12)
+          prefix-key: v2-u2404
           workspaces: |
             shell
             apps/calc
@@ -110,7 +112,7 @@ jobs:
   shell-aarch64:
     # The same shell for 64-bit phones. FemtoVG renderer: the one the 64-bit
     # ports were tested with
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
       CHEIP_ARCH: aarch64
@@ -129,6 +131,8 @@ jobs:
           targets: aarch64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
         with:
+          # fresh caches after the Ubuntu 26.04 runs left broken ones (10/12)
+          prefix-key: v2-u2404
           workspaces: |
             shell
             apps/calc
@@ -157,7 +161,7 @@ jobs:
     # Only this repository's own code runs here. If this job fails the Lumia
     # release goes out anyway.
     needs: shell-aarch64
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -237,7 +241,7 @@ jobs:
     # maintainer). Their build files run HERE, in a job that has no signing
     # key, no secret and a read-only token; the release job checks and signs
     # what comes out. If this job fails the release goes out without them.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -266,10 +270,25 @@ jobs:
           mkdir -p device-packages "$APORTS/cheip"
           python3 tools/device_packages.py list > device-packages/list.txt
           cat device-packages/list.txt
+          # Device packages depend on cheip-shell (and the UI), which the
+          # release job builds, not this one. pmbootstrap builds dependencies
+          # first even with -i, so empty stand-ins with those names are built
+          # here and thrown away: the device package keeps its real depends=.
+          # (0.6.41: "dependency not found"; 0.6.42 with the real aports: the
+          # shell's own build failed in this job)
+          for p in cheip-shell postmarketos-ui-cheip; do
+            rm -rf "$APORTS/cheip/$p" && mkdir -p "$APORTS/cheip/$p"
+            printf '%s\n' "pkgname=$p" "pkgver=0.0.0" "pkgrel=0" "pkgdesc=\"stand-in for building device packages\"" \
+              "url=https://github.com/cheipstudio-cmyk/cheip-os" "arch=\"noarch\"" "license=\"GPL-3.0-or-later\"" "options=\"!check\"" \
+              'package() { install -Dm644 /dev/null "$pkgdir/usr/share/doc/$pkgname/stand-in"; }' > "$APORTS/cheip/$p/APKBUILD"
+          done
           while read -r code arch dir; do
             pkg="cheip-device-$code"
             rm -rf "$APORTS/cheip/$pkg" && cp -r "$dir" "$APORTS/cheip/$pkg"
-            if pmbootstrap checksum "$pkg" && { pmbootstrap build -i "$pkg" || pmbootstrap build "$pkg"; }; then
+            # sources kept in a files/ folder next to the APKBUILD (S4, Nexus 5):
+            # abuild looks for them beside it, so "abuild checksum" failed
+            if [ -d "$dir/files" ]; then cp -r "$dir"/files/. "$APORTS/cheip/$pkg/"; fi
+            if pmbootstrap checksum "$pkg" && pmbootstrap build -i "$pkg"; then
               f=$(find "$WORK"/packages -name "$pkg-[0-9]*.apk" | head -n 1)
               if [ -n "$f" ]; then mkdir -p "device-packages/$arch" && cp "$f" "device-packages/$arch/" && echo "::notice::$pkg built"; fi
             else
@@ -288,7 +307,7 @@ jobs:
     needs: [lk1st, shell, ota-aarch64, device-packages]
     # the 64-bit packages are a bonus: without them the release goes out the same
     if: ${{ always() && needs.lk1st.result == 'success' && needs.shell.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
@@ -569,6 +588,23 @@ jobs:
           # Chunks for the web installer (served by GitHub Pages, same origin)
           IMG="$(ls out/*.img | grep -v boot.img | head -1)"
           python3 scripts/mkchunks.py "$(readlink -f "$IMG")" web/os "$VER"
+          # where extlinux.conf names the 735's device tree: the installer
+          # writes the 830's or the 640's path there instead (same length)
+          python3 - "$(readlink -f "$IMG")" web/os/manifest.json <<'PY'
+          import json, mmap, sys
+          img, man = sys.argv[1], sys.argv[2]
+          key = b"fdt /qcom-msm8926-microsoft-superman-lte.dtb"
+          offs = []
+          with open(img, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+              i = mm.find(key)
+              while i >= 0 and len(offs) < 8:
+                  offs.append(i + 4)
+                  i = mm.find(key, i + 1)
+          m = json.load(open(man))
+          m["fdt"] = offs
+          json.dump(m, open(man, "w"), indent=1)
+          print("::notice::extlinux fdt path at", offs)
+          PY
           mkdir -p web/os/boot && cp boot/BootShim.efi boot/emmc_appsboot.mbn web/os/boot/
           tar -C web -cf dist-cheip-os-web.tar os
           ls -la dist-* || true
@@ -687,7 +723,8 @@ jobs:
             dist-*
             boot/BootShim.efi
             boot/emmc_appsboot.mbn
-            ota/armv7/*.apk
+            ota/armv7/cheip-shell-*.apk
+            ota/armv7/postmarketos-ui-cheip-*.apk
             ota/manifest.json
             kernel-log.txt
             kernel-APKBUILD.txt

@@ -1,0 +1,3 @@
+# Keep the TX SoundWire master (WCD937x interrupts) out of clock stop, as
+# stock does (qcom,is-always-on): asleep, it misses headset plug events.
+ACTION=="add", SUBSYSTEM=="platform", KERNEL=="33b0000.soundwire", ATTR{power/control}="on"

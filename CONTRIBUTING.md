@@ -46,29 +46,24 @@ If your device needs a change in the shared system (a script that assumes
 another phone, a missing 64-bit build, a key the shell ignores), open a
 **separate** pull request for it and link it from your port.
 
-## Cheip apps
+## System apps
 
-The bigger Cheip apps live in a folder of their own in `apps/`, so each can
-grow on its own and be improved by anyone who uses it:
+Every system app (Phone, Messages, Files, Maps, Novagram, Camera, Mail and
+the rest) can be improved by anyone. Where each app lives, the rules they all
+follow (Rust and Slint, Material 3 with the phone's accent colour, upright
+and sideways, fast on 1 GB of RAM, every word translatable) and how two
+people avoid working on the same thing without knowing it are in
+[docs/SYSTEM-APPS.md](docs/SYSTEM-APPS.md). Never written code? [Do it with Claude](docs/APPS-WITH-CLAUDE.md).
 
-| App | Folder | What is inside |
-|---|---|---|
-| Novagram (Telegram) | `apps/novagram/` | `src/tg.rs` talks to Telegram, `src/ui.rs` ties it to the screen, `ui/app.slint` is the interface |
-| Maps | `apps/maps/` | `src/render.rs` draws the map, `src/net.rs` places and directions, `src/ui.rs` the map on screen and the guidance, `ui/app.slint` the interface |
-| Calculator | `apps/calc/` | the calculator |
+In short:
 
-How it goes:
-
-1. Fork, change only the app's folder (and its words in `translations/`
-   if you add text). The shell holds the app through one small file,
-   `shell/src/ctl_<app>.rs`: leave it alone unless the app needs something
-   new from the system (the microphone, the position).
-2. Open a pull request with screenshots of what changed, upright and
-   sideways. `cargo check` in `shell/` must pass.
-3. The owner reviews every app pull request (CODEOWNERS): nothing goes in
-   without that approval.
-4. Once merged, the app reaches phones with the next Cheip OS update,
-   together with the rest of the system.
+1. Open an issue "Working on an app" (or comment on the open one of that
+   app) before starting.
+2. Start from the latest main, keep the pull request small, update it from
+   main before the review.
+3. Screenshots upright and sideways, a green CI run.
+4. The owner approves every change. It reaches phones with the next Cheip OS
+   update, together with the rest of the system.
 
 ## Shared system
 

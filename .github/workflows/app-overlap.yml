@@ -1,0 +1,76 @@
+name: App overlap
+# Two people changing the same system app at the same time: the bot tells
+# both, with the link to the other pull request, so they can agree before the
+# review. Issues "Working on an app" get the label of their app.
+on:
+  # pull_request, not pull_request_target: here every pull_request_target
+  # run ended in "startup failure" before any step (an email each time).
+  # On a fork the token cannot comment: the check then just stays quiet
+  pull_request:
+    types: [opened, synchronize, reopened]
+  issues:
+    types: [opened, edited]
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+jobs:
+  # plain gh in a shell: actions/github-script never started here (every
+  # pull request run ended in "startup failure")
+  overlap:
+    if: github.event_name == 'pull_request'
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      ME: ${{ github.event.pull_request.number }}
+      BASE: ${{ github.event.pull_request.base.ref }}
+      HEAD_LABEL: ${{ github.event.pull_request.head.label }}
+    steps:
+      - name: Same app in two pull requests
+        run: |
+          # which app a file belongs to (docs/SYSTEM-APPS.md)
+          apps_of() {
+            gh api --paginate "repos/$REPO/pulls/$1/files" -q '.[].filename' | while read -r f; do
+              case "$f" in
+                apps/*/*) echo "$f" | cut -d/ -f2 ;;
+                shell/src/ctl_*.rs) basename "$f" .rs | sed 's/^ctl_//' ;;
+                shell/ui/*.slint)
+                  n=$(basename "$f" .slint)
+                  case " main data theme icons components shapes screens splash keyboard " in *" $n "*) ;; *) echo "$n" ;; esac ;;
+              esac
+            done | sort -u
+          }
+          mine=$(apps_of "$ME")
+          [ -n "$mine" ] || exit 0
+          for pr in $(gh api --paginate "repos/$REPO/pulls?state=open" -q '.[].number'); do
+            [ "$pr" = "$ME" ] && continue
+            both=$(comm -12 <(echo "$mine") <(apps_of "$pr") | paste -sd, | sed 's/,/, /g')
+            [ -n "$both" ] || continue
+            a=$(( ME < pr ? ME : pr )); b=$(( ME < pr ? pr : ME ))
+            mark="<!-- overlap $a-$b -->"
+            gh api --paginate "repos/$REPO/issues/$ME/comments" -q '.[].body' | grep -qF "$mark" && continue
+            for pair in "$ME $pr" "$pr $ME"; do
+              set -- $pair
+              gh api "repos/$REPO/issues/$1/comments" -f body="$mark
+          Heads up: #$2 also changes **$both**. Please look at each other's changes and agree who goes first; the second one then updates from main before the review." >/dev/null || echo "::notice::#$1 and #$2 both change $both"
+            done
+          done
+          # behind main: say it, it is merged only once up to date
+          behind=$(gh api "repos/$REPO/compare/$BASE...$HEAD_LABEL" -q .behind_by 2>/dev/null || echo 0)
+          [ "${behind:-0}" -gt 0 ] && echo "::notice::This branch is $behind commits behind $BASE" || true
+  label:
+    if: github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'app-work')
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      NUM: ${{ github.event.issue.number }}
+    steps:
+      - name: Label of the app
+        run: |
+          app=$(gh api "repos/$REPO/issues/$NUM" -q .body | awk '/^### App/{getline; while ($0 ~ /^[[:space:]]*$/) getline; print; exit}' | tr 'A-Z' 'a-z' | xargs)
+          [ -n "$app" ] || exit 0
+          gh api "repos/$REPO/labels" -f name="app: $app" -f color=c5d900 >/dev/null 2>&1 || true
+          gh api "repos/$REPO/issues/$NUM/labels" -f "labels[]=app: $app" >/dev/null

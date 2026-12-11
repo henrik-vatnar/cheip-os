@@ -53,6 +53,8 @@ pub enum Cmd {
     Fetch(i32),
     /// write to a person of the contacts (a chat that may not exist yet)
     OpenUser(i64),
+    /// a t.me link tapped: that chat or person opens here
+    OpenName(String),
     /// a Telegram call to the person of this chat
     Call(i64),
     Answer,
@@ -60,7 +62,44 @@ pub enum Cmd {
     Mute(bool),
     /// a line from the call engine
     Engine(String),
+    /// a reaction on a message of the open chat: the emoji, or empty to take
+    /// mine away
+    React(i32, String),
+    /// who a chat is: the big photo, the bio, the members (0: me)
+    Profile(i64),
+    /// a new profile photo of mine, from the phone
+    SetPhoto(String),
+    /// an answer written in a notification: chat, text, the message answered
+    SendTo(i64, String, i32),
+    /// play a voice message from a notification: chat, message
+    Listen(i64, i32),
+    /// a video or a piece of music of the open chat, to play it here
+    Watch(i32),
+    /// a chat on and off: notifications muted, a person blocked
+    MuteChat(i64, bool),
+    Block(i64, bool),
+    /// the messages of a chat gone, for me only
+    Clear(i64),
+    /// out of a group or channel (a chat with a person: deleted)
+    Leave(i64),
+    /// a chat's photo is on disk (from the worker's own downloads)
+    AvatarDone(i64, String),
     Logout,
+}
+
+/// Who a chat is, for its page
+#[derive(Clone, Default, Debug)]
+pub struct ProfileInfo {
+    pub id: i64,
+    pub name: String,
+    /// @name, phone, "1 234 members"
+    pub sub: String,
+    pub about: String,
+    /// the big photo on disk, when there is one
+    pub photo: String,
+    pub mine: bool,
+    /// a person I blocked
+    pub blocked: bool,
 }
 
 #[derive(Clone, Default, Debug)]
@@ -112,6 +151,13 @@ pub struct MsgRow {
     pub voice: bool,
     pub secs: i32,
     pub wave: Vec<u8>,
+    /// the reactions under it: emoji, how many, one of them is mine
+    pub reacts: Vec<(String, i32, bool)>,
+    /// something Novagram plays itself: 2 a video (or GIF), 3 music; seconds
+    pub play: i32,
+    pub dur: i32,
+    /// the links in it, to open in the browser
+    pub links: Vec<String>,
 }
 
 pub enum Ev {
@@ -129,7 +175,9 @@ pub enum Ev {
     Deleted(i64, Vec<i32>),
     Photo(i64, i32, String),
     /// a message for a chat that is not on screen: who, what
-    Notify(String, String),
+    Notify(String, String, i64, i32, bool),
+    /// a voice message to play right away (from a notification)
+    Play(String),
     Sent,
     /// a short line at the bottom ("Forwarded", what a bot answered)
     Toast(String),
@@ -152,6 +200,13 @@ pub enum Ev {
     Call(CallInfo),
     /// the call is over: chat, why
     CallEnd(i64, String),
+    /// the small photo of a chat (0: me) is on disk
+    Avatar(i64, String),
+    Profile(ProfileInfo),
+    /// out of this chat: it closes
+    Left(i64),
+    /// a video or music on disk, ready to play: message, file, kind, title
+    Media(i32, String, i32, String),
 }
 
 #[derive(Clone, Default, Debug)]
@@ -364,7 +419,7 @@ fn msg_row(m: &Message, group: bool) -> MsgRow {
         date,
         reply: m.reply_to_message_id().unwrap_or(0),
         fwd: fwd_label(m),
-        file: !service && v.is_none() && matches!(m.media(), Some(Media::Document(_))),
+        file: !service && v.is_none() && matches!(m.media(), Some(Media::Document(_))) && playable(m).0 == 0,
         buttons: buttons(m),
         keys: match m.reply_markup() {
             Some(tl::enums::ReplyMarkup::ReplyInlineMarkup(_)) => 1,
@@ -375,6 +430,164 @@ fn msg_row(m: &Message, group: bool) -> MsgRow {
         voice: v.is_some(),
         secs: v.as_ref().map(|x| x.0).unwrap_or(0),
         wave: v.map(|x| x.1).unwrap_or_default(),
+        reacts: reacts_of(m),
+        play: playable(m).0,
+        dur: playable(m).1,
+        links: links_of(m),
+    }
+}
+
+/// The web addresses of a message: written in the text, behind a word
+/// (text links) and of the page it previews
+fn links_of(m: &Message) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let add = |out: &mut Vec<String>, u: String| {
+        let u = u.trim_end_matches(['.', ',', ')', ';', '!', '?']).to_string();
+        let u = if u.starts_with("http://") || u.starts_with("https://") { u } else { format!("https://{u}") };
+        if !out.contains(&u) && out.len() < 4 {
+            out.push(u);
+        }
+    };
+    if let tl::enums::Message::Message(x) = &m.raw {
+        let text: Vec<u16> = x.message.encode_utf16().collect();
+        for e in x.entities.iter().flatten() {
+            match e {
+                tl::enums::MessageEntity::TextUrl(t) => add(&mut out, t.url.clone()),
+                tl::enums::MessageEntity::Url(u) => {
+                    let (a, n) = (u.offset.max(0) as usize, u.length.max(0) as usize);
+                    if a + n <= text.len() {
+                        add(&mut out, String::from_utf16_lossy(&text[a..a + n]));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // a link Telegram did not mark
+    if out.is_empty() {
+        for w in m.text().split_whitespace() {
+            if w.starts_with("https://") || w.starts_with("http://") || w.starts_with("www.") {
+                add(&mut out, w.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// A video (2) or a piece of music (3), and how long it lasts
+fn playable(m: &Message) -> (i32, i32) {
+    let Some(Media::Document(d)) = m.media() else { return (0, 0) };
+    let mime = d.mime_type().unwrap_or("").to_string();
+    let Some(tl::enums::Document::Document(doc)) = d.raw.document.as_ref() else { return (0, 0) };
+    let mut secs = 0.0;
+    for a in &doc.attributes {
+        match a {
+            tl::enums::DocumentAttribute::Audio(a) if a.voice => return (0, 0),
+            tl::enums::DocumentAttribute::Audio(a) => secs = a.duration as f64,
+            tl::enums::DocumentAttribute::Video(v) => secs = v.duration,
+            _ => {}
+        }
+    }
+    if mime.starts_with("video/") || d.is_animated() {
+        (2, secs as i32)
+    } else if mime.starts_with("audio/") {
+        (3, secs as i32)
+    } else {
+        (0, 0)
+    }
+}
+
+/// The emoji reactions of a message (custom emoji and stars are left out:
+/// there is nothing to draw them with)
+fn reacts_of(m: &Message) -> Vec<(String, i32, bool)> {
+    let tl::enums::Message::Message(x) = &m.raw else { return Vec::new() };
+    let Some(tl::enums::MessageReactions::Reactions(r)) = &x.reactions else { return Vec::new() };
+    r.results
+        .iter()
+        .filter_map(|c| {
+            let tl::enums::ReactionCount::Count(c) = c;
+            match &c.reaction {
+                tl::enums::Reaction::Emoji(e) => Some((e.emoticon.clone(), c.count, c.chosen_order.is_some())),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Where a chat's small photo is kept: one file per photo, so a new photo
+/// is fetched again and an old one is never shown
+fn avatar_path(id: i64, photo: i64) -> PathBuf {
+    data_dir().join("avatars").join(format!("{id}_{photo}.jpg"))
+}
+
+fn photo_id(p: &Peer) -> Option<i64> {
+    match p {
+        Peer::User(u) => u.photo().map(|x| x.photo_id),
+        Peer::Group(g) => g.photo().map(|x| x.photo_id),
+        Peer::Channel(c) => c.photo().map(|x| x.photo_id),
+        _ => None,
+    }
+}
+
+/// The small photos of the chats. The ones already on disk come back at
+/// once; the others are fetched three at a time, each with a time limit:
+/// one photo stuck on another data centre held up all the ones after it,
+/// and most chats stayed with their letter (10/12)
+fn fetch_avatars(client: Client, list: Vec<(i64, Peer)>, tx: mpsc::UnboundedSender<Cmd>) {
+    let _ = std::fs::create_dir_all(data_dir().join("avatars"));
+    let mut todo = std::collections::VecDeque::new();
+    for (id, peer) in list {
+        let Some(pid) = photo_id(&peer) else { continue };
+        let path = avatar_path(id, pid);
+        if path.exists() {
+            if tx.send(Cmd::AvatarDone(id, path.to_string_lossy().to_string())).is_err() {
+                return;
+            }
+        } else {
+            todo.push_back((id, peer, path));
+        }
+    }
+    if todo.is_empty() {
+        return;
+    }
+    let todo = std::sync::Arc::new(std::sync::Mutex::new(todo));
+    for _ in 0..3 {
+        let (client, tx, todo) = (client.clone(), tx.clone(), todo.clone());
+        tokio::spawn(async move {
+            loop {
+                let Some((id, peer, path)) = todo.lock().ok().and_then(|mut q| q.pop_front()) else { return };
+                let mut ok = false;
+                for _ in 0..2 {
+                    match tokio::time::timeout(std::time::Duration::from_secs(20), one_avatar(&client, &peer, &path)).await {
+                        Ok(Ok(())) => {
+                            ok = true;
+                            break;
+                        }
+                        Ok(Err(e)) => eprintln!("novagram: photo of {id}: {e}"),
+                        Err(_) => eprintln!("novagram: photo of {id}: no answer in 20 s"),
+                    }
+                }
+                if ok && tx.send(Cmd::AvatarDone(id, path.to_string_lossy().to_string())).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+}
+
+async fn one_avatar(client: &Client, peer: &Peer, path: &std::path::Path) -> Result<(), String> {
+    let ph = match peer.photo(false).await {
+        Ok(Some(ph)) => ph,
+        Ok(None) => return Err("not reachable from this session".into()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let tmp = path.with_extension("part");
+    let r = client.download_media(&ph, &tmp).await;
+    if r.is_ok() && std::fs::metadata(&tmp).map(|m| m.len() > 0).unwrap_or(false) {
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+        Err(r.err().map(|e| e.to_string()).unwrap_or_else(|| "empty file".into()))
     }
 }
 
@@ -585,12 +798,32 @@ const PAGE: usize = 40;
 
 impl Worker {
     fn ev(&self, e: Ev) {
+        // what went wrong also goes to the log: a report says more than "it
+        // does not load"
+        if let Ev::Error(t) = &e {
+            eprintln!("novagram: {t}");
+        }
         (self.send)(e);
     }
 
     async fn chats(&mut self) {
+        // the first page can fail right after connecting (the network still
+        // coming up, a server switch): tried again three times before the
+        // error, or the list stayed empty until the app was opened again
+        for wait in [2u64, 5, 10] {
+            if self.chats_once(false).await {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        }
+        self.chats_once(true).await;
+    }
+
+    /// One read of the list; false when not even the first page came
+    async fn chats_once(&mut self, last: bool) -> bool {
         let mut it = self.client.iter_dialogs();
         let mut rows = Vec::new();
+        let mut faces = Vec::new();
         loop {
             match it.next().await {
                 Ok(Some(d)) => {
@@ -599,6 +832,9 @@ impl Worker {
                         continue;
                     }
                     let row = chat_row(&d);
+                    if photo_id(&d.peer).is_some() {
+                        faces.push((row.id, d.peer.clone()));
+                    }
                     self.peers.insert(row.id, (d.peer_ref(), row.clone()));
                     rows.push(row);
                     if rows.len() >= 200 {
@@ -607,16 +843,23 @@ impl Worker {
                 }
                 Ok(None) => break,
                 Err(e) => {
-                    self.ev(Ev::Error(explain(&e)));
                     if rows.is_empty() {
-                        return;
+                        if last {
+                            self.ev(Ev::Error(explain(&e)));
+                        } else {
+                            eprintln!("novagram: chats: {e}, trying again");
+                        }
+                        return false;
                     }
+                    self.ev(Ev::Error(explain(&e)));
                     break;
                 }
             }
         }
         self.push_chats();
         self.session.save();
+        fetch_avatars(self.client.clone(), faces, self.tx.clone());
+        true
     }
 
     /// The list as it is now: pinned first, then the newest
@@ -711,14 +954,14 @@ impl Worker {
                             // said out loud only when it is of now (not what
                             // piled up while the phone slept) and not muted
                             if !r.muted && m.action().is_none() && now() - date < 90 {
-                                note = Some((r.name.clone(), r.last.clone()));
+                                note = Some((r.name.clone(), r.last.clone(), id, m.id(), voice_of(&m).is_some()));
                             }
                         }
                         r.date = date;
                     }
                     self.push_chats();
-                    if let Some((who, what)) = note {
-                        self.ev(Ev::Notify(who, what));
+                    if let Some((who, what, chat, mid, voice)) = note {
+                        self.ev(Ev::Notify(who, what, chat, mid, voice));
                     }
                 } else {
                     // a chat that was not in the list yet
@@ -747,6 +990,20 @@ impl Worker {
                 }
             }
             Update::Raw(r) => match &r.raw {
+                tl::enums::Update::MessageReactions(x) => {
+                    let pid = match &x.peer {
+                        tl::enums::Peer::User(u) => u.user_id,
+                        tl::enums::Peer::Chat(c) => c.chat_id,
+                        tl::enums::Peer::Channel(c) => c.channel_id,
+                    };
+                    let mid = x.msg_id;
+                    let here = self.open.as_ref().filter(|o| o.peer.id.bare_id() == Some(pid)).map(|o| (o.id, o.group));
+                    if let Some((id, group)) = here {
+                        if let Some(m) = self.one(mid).await {
+                            self.ev(Ev::Message(id, msg_row(&m, group)));
+                        }
+                    }
+                }
                 tl::enums::Update::PhoneCall(c) => self.call_update(c.phone_call.clone()).await,
                 tl::enums::Update::PhoneCallSignalingData(d) => {
                     if self.call.as_ref().is_some_and(|c| c.id == d.phone_call_id) {
@@ -1003,8 +1260,8 @@ impl Worker {
                         _ => tr("Call ended"),
                     };
                     if missed {
-                        let who = self.call.as_ref().map(|c| c.who.clone()).unwrap_or_default();
-                        self.ev(Ev::Notify(who, tr("Missed Telegram call")));
+                        let (who, chat) = self.call.as_ref().map(|c| (c.who.clone(), c.chat)).unwrap_or_default();
+                        self.ev(Ev::Notify(who, tr("Missed Telegram call"), chat, 0, false));
                     }
                     self.call_end(&why);
                 }
@@ -1074,6 +1331,129 @@ impl Worker {
                 self.ev(Ev::Error(explain(&e)));
                 false
             }
+        }
+    }
+
+    /// Put my reaction on a message, or take it away, then show it as it is now
+    async fn react(&mut self, mid: i32, emoji: String) {
+        let Some(o) = self.open.as_ref() else { return };
+        let (peer, id, group) = (o.peer, o.id, o.group);
+        let r = if emoji.is_empty() { self.client.send_reactions(peer, mid, Vec::<tl::enums::Reaction>::new()).await } else { self.client.send_reactions(peer, mid, emoji.as_str()).await };
+        if let Err(e) = r {
+            self.ev(Ev::Error(explain(&e)));
+            return;
+        }
+        if let Some(m) = self.one(mid).await {
+            self.ev(Ev::Message(id, msg_row(&m, group)));
+        }
+    }
+
+    /// Who a chat is: name, @name or phone, bio or description, members, the big photo
+    async fn profile(&mut self, id: i64) {
+        let mine = id == 0;
+        let peer = if mine {
+            match self.client.get_me().await {
+                Ok(me) => Peer::User(me),
+                Err(e) => {
+                    self.ev(Ev::Error(explain(&e)));
+                    return;
+                }
+            }
+        } else {
+            let Some((pr, _)) = self.peers.get(&id).or_else(|| self.people.get(&id)).cloned() else { return };
+            match self.client.resolve_peer(pr).await {
+                Ok(p) => p,
+                Err(e) => {
+                    self.ev(Ev::Error(explain(&e)));
+                    return;
+                }
+            }
+        };
+        let mut info = ProfileInfo { id, mine, name: peer.name().unwrap_or("").to_string(), ..Default::default() };
+        let user_name = peer.usernames().first().map(|u| format!("@{u}"));
+        let pr = peer.to_ref().await.ok().flatten();
+        match (&peer, pr) {
+            (Peer::User(u), Some(pr)) => {
+                let phone = u.phone().map(|p| format!("+{p}"));
+                info.sub = [user_name.clone(), phone].into_iter().flatten().collect::<Vec<_>>().join("  ·  ");
+                if let Ok(tl::enums::users::UserFull::Full(f)) = self.client.invoke(&tl::functions::users::GetFullUser { id: pr.into() }).await {
+                    let tl::enums::UserFull::Full(full) = f.full_user;
+                    info.about = full.about.unwrap_or_default();
+                    info.blocked = full.blocked;
+                }
+            }
+            (Peer::Channel(_), Some(pr)) | (Peer::Group(_), Some(pr)) if pr.id.kind() == grammers_client::session::types::PeerKind::Channel => {
+                if let Ok(tl::enums::messages::ChatFull::Full(f)) = self.client.invoke(&tl::functions::channels::GetFullChannel { channel: pr.into() }).await {
+                    if let tl::enums::ChatFull::ChannelFull(c) = f.full_chat {
+                        info.about = c.about;
+                        let n = c.participants_count.unwrap_or(0);
+                        let members = if matches!(peer, Peer::Channel(_)) { trf("%1 subscribers", &[&n.to_string()]) } else { trf("%1 members", &[&n.to_string()]) };
+                        info.sub = [user_name.clone(), (n > 0).then_some(members)].into_iter().flatten().collect::<Vec<_>>().join("  ·  ");
+                    }
+                }
+            }
+            (Peer::Group(_), Some(pr)) => {
+                if let Ok(tl::enums::messages::ChatFull::Full(f)) = self.client.invoke(&tl::functions::messages::GetFullChat { chat_id: pr.id.bare_id().unwrap_or(0) }).await {
+                    if let tl::enums::ChatFull::Full(c) = f.full_chat {
+                        info.about = c.about;
+                        if let tl::enums::ChatParticipants::Participants(p) = c.participants {
+                            info.sub = trf("%1 members", &[&p.participants.len().to_string()]);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.ev(Ev::Profile(info.clone()));
+        // then the big photo, when there is one
+        if let Some(pid) = photo_id(&peer) {
+            let dir = data_dir().join("avatars");
+            let _ = std::fs::create_dir_all(&dir);
+            let path = dir.join(format!("{}_{pid}_big.jpg", if mine { 0 } else { id }));
+            if !path.exists() {
+                if let Ok(Some(ph)) = peer.photo(true).await {
+                    let tmp = path.with_extension("part");
+                    if self.client.download_media(&ph, &tmp).await.is_ok() {
+                        let _ = std::fs::rename(&tmp, &path);
+                    }
+                }
+            }
+            if path.exists() {
+                info.photo = path.to_string_lossy().to_string();
+                self.ev(Ev::Profile(info));
+            }
+        }
+    }
+
+    /// My small photo, for the chats screen
+    async fn my_avatar(&mut self) {
+        let Ok(me) = self.client.get_me().await else { return };
+        fetch_avatars(self.client.clone(), vec![(0, Peer::User(me))], self.tx.clone());
+    }
+
+    /// A picture of the phone becomes my profile photo
+    async fn set_photo(&mut self, path: String) {
+        self.ev(Ev::Status(tr("Changing the profile photo")));
+        let up = match self.client.upload_file(&path).await {
+            Ok(u) => u,
+            Err(e) => {
+                self.ev(Ev::Status(String::new()));
+                self.ev(Ev::Error(trf("Could not read %1: %2", &[&file_name(&path), &e.to_string()])));
+                return;
+            }
+        };
+        let r = self
+            .client
+            .invoke(&tl::functions::photos::UploadProfilePhoto { fallback: false, bot: None, file: Some(up.raw), video: None, video_start_ts: None, video_emoji_markup: None })
+            .await;
+        self.ev(Ev::Status(String::new()));
+        match r {
+            Ok(_) => {
+                self.ev(Ev::Toast(tr("Profile photo changed")));
+                self.my_avatar().await;
+                self.profile(0).await;
+            }
+            Err(e) => self.ev(Ev::Error(explain(&e))),
         }
     }
 
@@ -1289,6 +1669,7 @@ impl Worker {
         }
         self.ev(Ev::Auth(4, String::new()));
         self.chats().await;
+        self.my_avatar().await;
     }
 
     /// true: the account was signed out, the worker starts again
@@ -1440,6 +1821,155 @@ impl Worker {
                 self.call_ev();
             }
             Cmd::Engine(l) => self.engine_line(l).await,
+            Cmd::React(mid, e) => self.react(mid, e).await,
+            Cmd::Watch(mid) => {
+                let Some(chat) = self.open.as_ref().map(|o| o.id) else { return false };
+                let Some(m) = self.one(mid).await else { return false };
+                let (kind, _) = playable(&m);
+                let (ext, title) = match m.media() {
+                    Some(Media::Document(d)) => {
+                        let name = d.name().unwrap_or("").to_string();
+                        let ext = std::path::Path::new(&name).extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_else(|| if kind == 3 { "mp3".into() } else { "mp4".into() });
+                        let title = match (d.performer(), d.audio_title()) {
+                            (Some(p), Some(t)) => format!("{p} · {t}"),
+                            (_, Some(t)) => t.to_string(),
+                            _ => name,
+                        };
+                        (ext, title)
+                    }
+                    _ => return false,
+                };
+                let dir = data_dir().join("media");
+                let _ = std::fs::create_dir_all(&dir);
+                let path = dir.join(format!("{chat}-{mid}.{ext}"));
+                if !path.exists() {
+                    self.ev(Ev::Status(if kind == 3 { tr("Loading the music") } else { tr("Loading the video") }));
+                    let part = dir.join(format!("{chat}-{mid}.part"));
+                    let ok = m.download_media(&part).await.unwrap_or(false);
+                    self.ev(Ev::Status(String::new()));
+                    if !ok {
+                        let _ = std::fs::remove_file(&part);
+                        self.ev(Ev::Toast(tr("Could not load it")));
+                        return false;
+                    }
+                    let _ = std::fs::rename(&part, &path);
+                }
+                self.ev(Ev::Media(mid, path.to_string_lossy().to_string(), kind, title));
+            }
+            Cmd::MuteChat(chat, on) => {
+                let Some((peer, _)) = self.peers.get(&chat).cloned() else { return false };
+                let r = self
+                    .client
+                    .invoke(&tl::functions::account::UpdateNotifySettings {
+                        peer: tl::types::InputNotifyPeer { peer: peer.into() }.into(),
+                        settings: tl::types::InputPeerNotifySettings { show_previews: None, silent: None, mute_until: Some(if on { i32::MAX } else { 0 }), sound: None, stories_muted: None, stories_hide_sender: None, stories_sound: None }.into(),
+                    })
+                    .await;
+                match r {
+                    Ok(_) => {
+                        if let Some((_, row)) = self.peers.get_mut(&chat) {
+                            row.muted = on;
+                        }
+                        self.push_chats();
+                        self.ev(Ev::Toast(if on { tr("Notifications off for this chat") } else { tr("Notifications on for this chat") }));
+                    }
+                    Err(e) => self.ev(Ev::Error(explain(&e))),
+                }
+            }
+            Cmd::Block(chat, on) => {
+                let Some((peer, _)) = self.peers.get(&chat).or_else(|| self.people.get(&chat)).cloned() else { return false };
+                let r = if on {
+                    self.client.invoke(&tl::functions::contacts::Block { my_stories_from: false, id: peer.into() }).await
+                } else {
+                    self.client.invoke(&tl::functions::contacts::Unblock { my_stories_from: false, id: peer.into() }).await
+                };
+                match r {
+                    Ok(_) => {
+                        self.ev(Ev::Toast(if on { tr("Blocked") } else { tr("Unblocked") }));
+                        self.profile(chat).await;
+                    }
+                    Err(e) => self.ev(Ev::Error(explain(&e))),
+                }
+            }
+            Cmd::Clear(chat) => {
+                let Some((peer, _)) = self.peers.get(&chat).cloned() else { return false };
+                let r = self.client.invoke(&tl::functions::messages::DeleteHistory { just_clear: true, revoke: false, peer: peer.into(), max_id: 0, min_date: None, max_date: None }).await;
+                match r {
+                    Ok(_) => {
+                        if self.open.as_ref().is_some_and(|o| o.id == chat) {
+                            self.history(false).await;
+                        }
+                        self.ev(Ev::Toast(tr("Chat cleared")));
+                    }
+                    Err(e) => self.ev(Ev::Error(explain(&e))),
+                }
+            }
+            Cmd::Leave(chat) => {
+                let Some((peer, _)) = self.peers.get(&chat).cloned() else { return false };
+                match self.client.delete_dialog(peer).await {
+                    Ok(_) => {
+                        self.peers.remove(&chat);
+                        if self.open.as_ref().is_some_and(|o| o.id == chat) {
+                            self.open = None;
+                        }
+                        self.push_chats();
+                        self.ev(Ev::Left(chat));
+                    }
+                    Err(e) => self.ev(Ev::Error(explain(&e))),
+                }
+            }
+            Cmd::SendTo(chat, text, reply) => {
+                let Some((peer, _)) = self.peers.get(&chat).cloned() else { return false };
+                let msg = InputMessage::new().text(text.trim()).reply_to((reply > 0).then_some(reply));
+                match self.client.send_message(peer, msg).await {
+                    Ok(_) => {
+                        let _ = self.client.mark_as_read(peer).await;
+                        if let Some((_, r)) = self.peers.get_mut(&chat) {
+                            r.unread = 0;
+                        }
+                        self.push_chats();
+                        self.ev(Ev::Toast(tr("Sent")));
+                    }
+                    Err(e) => self.ev(Ev::Error(explain(&e))),
+                }
+            }
+            Cmd::Listen(chat, mid) => {
+                let Some((peer, _)) = self.peers.get(&chat).cloned() else { return false };
+                let dir = data_dir().join("voice");
+                let _ = std::fs::create_dir_all(&dir);
+                let path = dir.join(format!("{chat}-{mid}.ogg"));
+                if !path.exists() {
+                    let part = dir.join(format!("{chat}-{mid}.part"));
+                    let m = self.client.get_messages_by_id(peer, &[mid]).await.ok().and_then(|mut v| v.pop().flatten());
+                    let ok = match m {
+                        Some(m) => m.download_media(&part).await.unwrap_or(false),
+                        None => false,
+                    };
+                    if !ok {
+                        let _ = std::fs::remove_file(&part);
+                        self.ev(Ev::Toast(tr("Could not load the voice message")));
+                        return false;
+                    }
+                    let _ = std::fs::rename(&part, &path);
+                }
+                self.ev(Ev::Play(path.to_string_lossy().to_string()));
+            }
+            Cmd::Profile(id) => self.profile(id).await,
+            Cmd::SetPhoto(p) => self.set_photo(p).await,
+            Cmd::AvatarDone(id, path) => self.ev(Ev::Avatar(id, path)),
+            Cmd::OpenName(name) => {
+                self.find(&name).await;
+                // the one just found is the newest of the people
+                let n = name.trim_start_matches('@').to_lowercase();
+                let hit = self.people.iter().find(|(_, (_, r))| r.last.to_lowercase() == format!("@{n}")).map(|(id, p)| (*id, p.clone()));
+                if let Some((id, p)) = hit {
+                    if !self.peers.contains_key(&id) {
+                        self.peers.insert(id, p);
+                        self.push_chats();
+                    }
+                    self.ev(Ev::Opened(id));
+                }
+            }
             Cmd::OpenUser(uid) => {
                 if !self.peers.contains_key(&uid) {
                     let Some(p) = self.people.get(&uid).cloned() else { return false };

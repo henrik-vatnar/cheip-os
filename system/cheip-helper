@@ -1,6 +1,11 @@
 #!/bin/sh
 # Azioni privilegiate richieste dalla shell, via doas.
 # Accetta solo i comandi elencati qui sotto, con argomenti fissi.
+# Temporary files in a private directory: fixed names in /tmp could be
+# planted as symlinks by any user and root would write through them
+# (security report, 11/12)
+TMPD=$(mktemp -d /tmp/cheip.XXXXXXXX) || exit 1
+trap 'rm -rf "$TMPD"' EXIT
 
 set -eu
 
@@ -15,10 +20,16 @@ acmd() {
 # The graphics overclock lives in the device tree: patch the one in /boot
 # again (adds or removes the extra GPU step), used from the next start
 oc_dtb() {
-	D=/boot/qcom-msm8926-microsoft-superman-lte.dtb
+	N=$(cat /var/lib/cheip/lumia-dtb 2>/dev/null)
+	S=/var/lib/cheip/${N%.dtb}-patched.dtb
+	case "$N" in
+		qcom-msm8926-microsoft-tesla.dtb|qcom-msm8226-microsoft-dempsey.dtb|qcom-msm8226-microsoft-makepeace.dtb) ;;
+		*) N=qcom-msm8926-microsoft-superman-lte.dtb; S=/var/lib/cheip/superman-patched.dtb ;;
+	esac
+	D=/boot/$N
 	[ -s "$D" ] || return 0
-	python3 /usr/libexec/cheip/dtb-lumia.py "$D" /tmp/cheip-oc.dtb >/dev/null 2>&1 && grep -q mppark /tmp/cheip-oc.dtb && cp /tmp/cheip-oc.dtb "$D" && cp /tmp/cheip-oc.dtb /var/lib/cheip/superman-patched.dtb
-	rm -f /tmp/cheip-oc.dtb
+	python3 /usr/libexec/cheip/dtb-lumia.py "$D" "$TMPD"/cheip-oc.dtb >/dev/null 2>&1 && grep -q mppark "$TMPD"/cheip-oc.dtb && cp "$TMPD"/cheip-oc.dtb "$D" && cp "$TMPD"/cheip-oc.dtb "$S"
+	rm -f "$TMPD"/cheip-oc.dtb
 }
 
 case "${1:-}" in
@@ -170,6 +181,36 @@ case "${1:-}" in
 			fi
 			grep zram /proc/swaps || echo "no compressed swap"
 		} >> /var/log/cheip-zram.txt 2>&1 || true
+		;;
+	wifi-connect)
+		# A Wi-Fi network with a password, for the shell that runs as the
+		# phone's user: SSID, UUID, SSID bytes and password on stdin (never on
+		# a command line), the keyfile written as root, readable only by root
+		IFS= read -r SSID || exit 2
+		IFS= read -r UUID || exit 2
+		IFS= read -r BYTES || exit 2
+		IFS= read -r PSK || exit 2
+		[ -n "$SSID" ] && [ -n "$BYTES" ] || exit 2
+		case "$UUID" in *[!0-9a-f-]*|"") exit 2 ;; esac
+		case "$BYTES" in *[!0-9\;]*) exit 2 ;; esac
+		nmcli connection delete id "$SSID" >/dev/null 2>&1 || true
+		FILE="/etc/NetworkManager/system-connections/cheip-${UUID}.nmconnection"
+		umask 0177
+		{
+			printf '[connection]\nid=%s\nuuid=%s\ntype=wifi\nautoconnect=true\n\n' "$(printf '%s' "$SSID" | tr '\r\n' '  ')" "$UUID"
+			printf '[wifi]\nmode=infrastructure\nssid=%s\n\n' "$BYTES"
+			printf '[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n' "$PSK"
+			printf '[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n'
+		} > "$FILE"
+		chmod 600 "$FILE"
+		nmcli connection load "$FILE" >/dev/null 2>&1 || true
+		if ERR=$(nmcli --wait 40 connection up uuid "$UUID" 2>&1); then
+			exit 0
+		fi
+		nmcli connection delete uuid "$UUID" >/dev/null 2>&1 || true
+		rm -f "$FILE"
+		printf '%s\n' "$ERR" >&2
+		exit 1
 		;;
 	wifi-restart)
 		# Settings > Network: the Wi-Fi core is not answering. The audio DSP
@@ -700,7 +741,7 @@ case "${1:-}" in
 		# Marker files the shell keeps in /var/lib/cheip (it is a normal user,
 		# the folder is root's). Only these names
 		case "${3:-}" in
-			android-warm|oc-crashed|oc-gpu-crashed) ;;
+			android-warm|oc-crashed|oc-gpu-crashed|remote-on) ;;
 			pkg-tried-*) case "${3#pkg-tried-}" in ''|*[!a-z0-9_-]*) echo "flag: name not allowed" >&2; exit 2 ;; esac ;;
 			*) echo "flag: name not allowed" >&2; exit 2 ;;
 		esac
@@ -887,37 +928,79 @@ PY
 		for f in /sys/devices/system/cpu/cpufreq/policy*/boost; do
 			[ -w "$f" ] && echo $bv > "$f" 2>/dev/null
 		done
+		# Every phone its own numbers: each CPU cluster (cpufreq policy) is
+		# capped at a share of its own top speed, so the 735's 787 MHz and
+		# 1.09 GHz steps come out the same and a big.LITTLE phone gets
+		# the right ones for each cluster
+		S=${CHEIP_SYS:-/sys}
+		C=$S/devices/system/cpu
+		pol_top() { # top speed of a cluster now (turbo steps count with boost on)
+			t=$(cat "$1/cpuinfo_max_freq" 2>/dev/null); case "$t" in ''|*[!0-9]*) t=0 ;; esac
+			if [ $bv = 1 ]; then
+				bt=$(tr ' ' '\n' < "$1/scaling_boost_frequencies" 2>/dev/null | grep -E '^[0-9]+$' | sort -n | tail -n 1)
+				[ -n "$bt" ] && [ "$bt" -gt "$t" ] && t=$bt
+			fi
+			echo $t
+		}
+		pol_share() { # highest listed step at or below a share (percent) of the normal top
+			fr=$(tr ' ' '\n' < "$1/scaling_available_frequencies" 2>/dev/null | grep -E '^[0-9]+$' | sort -n)
+			[ -n "$fr" ] || { echo 0; return; }
+			mx=$(echo "$fr" | tail -n 1); lim=$((mx * $2 / 100)); best=$(echo "$fr" | head -n 1)
+			for f in $fr; do [ "$f" -le $lim ] && best=$f; done
+			echo $best
+		}
+		pols=$(ls -d $C/cpufreq/policy* 2>/dev/null)
+		[ -n "$pols" ] || pols=$C/cpu0/cpufreq
+		top=$(pol_top $C/cpu0/cpufreq)
+		share=
 		case "$p" in
-			low) max=787200 ;;
-			medium) max=1094400 ;;
-			''|*[!0-9]*) max=1190400 ;;
-			*) max=$p ;;
+			low) share=67 ;;
+			medium) share=92 ;;
+			''|*[!0-9]*) share= ;;
+			*) [ "$top" -gt 0 ] && share=$((p * 100 / top)) ;;
 		esac
-		# never above what the hardware lists right now (read after boost)
-		top=$(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2>/dev/null)
-		case "$top" in ''|*[!0-9]*) top=0 ;; esac
-		if [ $bv = 1 ]; then
-			# some kernels keep the old cpuinfo_max_freq (1190400): the top
-			# turbo step counts then
-			bt=$(tr ' ' '\n' < /sys/devices/system/cpu/cpu0/cpufreq/scaling_boost_frequencies 2>/dev/null | grep -E '^[0-9]+$' | sort -n | tail -n 1)
-			[ -n "$bt" ] && [ "$bt" -gt "$top" ] && top=$bt
-		fi
-		[ "$top" -gt 0 ] && [ "$max" -gt "$top" ] && max=$top
 		cores=on
-		if [ -e /var/lib/cheip/saver ]; then max=787200; cores=off; fi
-		# screen off: two cores are enough for calls, messages and alarms.
-		# And a low clock: with no deep idle the cores sit in WFI at the
-		# speed they last had, and measured on the 735 (05/12) they spent
-		# half of the screen-off time between 1.0 and 1.4 GHz, idle
-		[ -e /run/cheip-screen-off ] && { cores=off; max=600000; }
-		for n in 2 3; do
-			f=/sys/devices/system/cpu/cpu$n/online
-			[ -w "$f" ] || continue
-			if [ $cores = off ]; then echo 0 > "$f" 2>/dev/null; else echo 1 > "$f" 2>/dev/null; fi
+		[ -e /var/lib/cheip/saver ] && { cores=off; share=67; }
+		# screen off: half the cores are enough for calls, messages and
+		# alarms, at about half speed (measured on the 735 (05/12): with no
+		# deep idle the cores sat between 1.0 and 1.4 GHz, idle)
+		[ -e /run/cheip-screen-off ] && { cores=off; share=51; }
+		# which cores go off: on one cluster the upper half (2 and 3 of 4),
+		# on big.LITTLE every cluster but the slowest one
+		slow=; slowtop=0; npol=0
+		for P in $pols; do
+			npol=$((npol + 1)); t=$(cat "$P/cpuinfo_max_freq" 2>/dev/null); case "$t" in ''|*[!0-9]*) t=0 ;; esac
+			if [ -z "$slow" ] || [ "$t" -lt "$slowtop" ]; then slow=$P; slowtop=$t; fi
 		done
-		for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_max_freq; do
-			[ -w "$f" ] && echo "$max" > "$f" 2>/dev/null
+		ncpu=$(ls -d $C/cpu[0-9]* 2>/dev/null | wc -l)
+		keep=" 0 "
+		if [ $npol -gt 1 ]; then
+			for c in $(cat "$slow/related_cpus" 2>/dev/null); do keep="$keep$c "; done
+		else
+			i=0; while [ $i -lt $(( (ncpu + 1) / 2 )) ]; do keep="$keep$i "; i=$((i + 1)); done
+		fi
+		on=0
+		for d in $C/cpu[0-9]*; do
+			n=${d##*cpu}; f=$d/online
+			case "$keep" in *" $n "*) on=$((on + 1)); [ -w "$f" ] && echo 1 > "$f" 2>/dev/null; continue ;; esac
+			if [ $cores = off ]; then
+				[ -w "$f" ] && echo 0 > "$f" 2>/dev/null
+			else
+				[ -w "$f" ] && echo 1 > "$f" 2>/dev/null; on=$((on + 1))
+			fi
 		done
+		max=0
+		for P in $pols; do
+			ptop=$(pol_top "$P")
+			if [ -n "$share" ]; then m=$(pol_share "$P" $share); [ "$m" -gt 0 ] || m=$ptop; else m=$ptop; fi
+			[ "$ptop" -gt 0 ] && [ "$m" -gt "$ptop" ] && m=$ptop
+			[ "$m" -gt 0 ] || continue
+			[ "$P" = "$slow" ] && max=$m
+			[ -w "$P/scaling_max_freq" ] && echo "$m" > "$P/scaling_max_freq" 2>/dev/null
+		done
+		[ $max -gt 0 ] || max=$top
+		# what Settings shows: cores on, of how many, the slowest cluster's cap
+		echo "$on $ncpu $max" > /run/cheip-cpu-now 2>/dev/null
 		for d in /sys/class/devfreq/*; do
 			[ -d "$d" ] || continue
 			case "$(cat "$d/name" 2>/dev/null)$d" in *gpu*|*kgsl*|*adreno*) ;; *) continue ;; esac
@@ -986,6 +1069,12 @@ PY
 		for f in /sys/devices/system/cpu/cpufreq/policy*/schedutil/rate_limit_us; do
 			[ -w "$f" ] && echo 1000 > "$f" 2>/dev/null
 		done
+		;;
+	sleep)
+		# Automatic sleep (ctl_sleep.rs): only devices that ship the helper
+		case "${2:-}" in ""|*[!0-9]*) echo "uso: sleep <seconds>" >&2; exit 2 ;; esac
+		[ -x /usr/libexec/cheip/cheip-sleep ] || exit 1
+		exec /usr/libexec/cheip/cheip-sleep "$2"
 		;;
 	boost)
 		mkdir -p /etc/cheip

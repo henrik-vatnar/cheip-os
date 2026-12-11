@@ -83,6 +83,10 @@ pub struct State {
     pub voice_on: bool,
     pub missed: i32,
     pub open_thread: String,
+    /// Messages multi-select: ticked conversations (numbers) and ticked
+    /// messages of the open one
+    pub msg_sel: Vec<String>,
+    pub msg_pick: Vec<crate::store::Message>,
     pub notifs: Vec<NotifItem>,
     pub next_notif: i32,
     /// work in progress -> its notification id (see work_notif)
@@ -130,7 +134,7 @@ pub fn when(ts: i64, now: NaiveDateTime) -> String {
 }
 
 /// App di sistema: (id, nome, nel dock)
-pub const SYSTEM_APPS: [(&str, &str, bool); 20] = [
+pub const SYSTEM_APPS: [(&str, &str, bool); 22] = [
     ("phone", "Phone", true),
     ("messages", "Messages", true),
     ("browser", "Browser", true),
@@ -151,10 +155,25 @@ pub const SYSTEM_APPS: [(&str, &str, bool); 20] = [
     ("mail", "Mail", false),
     ("novagram", "Novagram", false),
     ("maps", "Maps", false),
+    ("code", "Code", false),
+    ("remote", "Remote", false),
 ];
 
+/// Apps for hardware not every device has: they exist only where the device
+/// ships their helper
+pub fn supported(id: &str) -> bool {
+    match id {
+        #[cfg(not(target_arch = "wasm32"))]
+        // the screenshots show it on any machine (no infrared there)
+        "remote" => crate::ctl_remote::available() || std::env::var("CHEIP_ONLY").is_ok_and(|v| v == "remote"),
+        #[cfg(target_arch = "wasm32")]
+        "remote" => false,
+        _ => true,
+    }
+}
+
 /// Cheip apps that start out of the home: installed from the Store
-pub const OPTIONAL_APPS: [&str; 7] = ["music", "radio", "weather", "2048", "tower", "novagram", "maps"];
+pub const OPTIONAL_APPS: [&str; 8] = ["music", "radio", "weather", "2048", "tower", "novagram", "maps", "code"];
 
 /// System apps that stay (no "Uninstall"): calls, texts, the clock and
 /// alarms, plus Settings and the Store (without them nothing could be put back)
@@ -173,6 +192,8 @@ pub fn wipe_app_data(d: &mut crate::store::Data, id: &str) {
         "novagram" => crate::ctl_novagram::forget(),
         #[cfg(feature = "native")]
         "maps" => crate::ctl_maps::forget(),
+        #[cfg(feature = "native")]
+        "code" => crate::ctl_code::forget(),
         _ => {}
     }
     let pre = format!("{id}_");
@@ -192,6 +213,9 @@ pub static REMOVED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::n
 pub static OPTIONAL_ON: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 pub fn removed(id: &str) -> bool {
+    if !supported(id) {
+        return true;
+    }
     if OPTIONAL_APPS.contains(&id) {
         return !OPTIONAL_ON.lock().map(|r| r.iter().any(|x| x == id)).unwrap_or(false);
     }
@@ -232,8 +256,10 @@ pub fn glyph(ui: &AppWindow, id: &str) -> SharedString {
         "music" => i.get_app_music(),
         "radio" => i.get_app_radio(),
         "mail" => i.get_app_mail(),
+        "remote" => i.get_app_remote(),
         "novagram" => i.get_app_novagram(),
         "maps" => i.get_app_maps(),
+        "code" => i.get_app_code(),
         "linux.amberol" => i.get_music_f(),
         "linux.foliate" => i.get_doc_f(),
         "linux.tuba" => i.get_message_f(),
@@ -304,6 +330,8 @@ impl State {
             voice_on: false,
             missed: 0,
             open_thread: String::new(),
+            msg_sel: Vec::new(),
+            msg_pick: Vec::new(),
             notifs: Vec::new(),
             next_notif: 1,
             work: Default::default(),
@@ -336,6 +364,7 @@ impl State {
             text: text.into(),
             android: !SYSTEM_APPS.iter().any(|(id, _, _)| *id == app_id) && app_id != "system",
             progress: -1.0,
+            actions: 0,
         };
         self.next_notif += 1;
         self.notifs.retain(|n| !(n.app_id == item.app_id && n.app == item.app));
@@ -379,6 +408,7 @@ pub fn work_notif(key: &str, app_id: &str, title: &str, text: &str, p: Option<f3
             text: text.into(),
             android: false,
             progress: p.unwrap_or(-1.0),
+            actions: 0,
         });
         s.notifs.truncate(8);
         push_notifs(&ui, &s);
@@ -410,11 +440,13 @@ pub fn notif_off(st: &State, app_id: &str) -> bool {
     st.store.data.prefs.get("notif_off").map(|v| v.split(',').any(|x| x == app_id)).unwrap_or(false)
 }
 
-pub fn post(ui: &AppWindow, st: &mut State, app_id: &str, title: &str, text: &str, sound: crate::feedback::Sound) {
+/// The notification's id, or -1 when this app's notifications are off
+pub fn post(ui: &AppWindow, st: &mut State, app_id: &str, title: &str, text: &str, sound: crate::feedback::Sound) -> i32 {
     if notif_off(st, app_id) {
-        return;
+        return -1;
     }
     let item = st.notify(app_id, title, text);
+    let id = item.id;
     push_notifs(ui, st);
     push_apps(ui, st);
     let shell = ui.global::<Shell>();
@@ -422,11 +454,11 @@ pub fn post(ui: &AppWindow, st: &mut State, app_id: &str, title: &str, text: &st
     // Detox: only calls, messages and the system speak up; the rest waits
     // quietly in the shade
     if crate::ctl_detox::quiet(ui, app_id) {
-        return;
+        return id;
     }
     // Do Not Disturb: into the shade without a sound, a buzz or a banner
     if st.toggle_on("dnd") {
-        return;
+        return id;
     }
     if !in_app {
         shell.set_headsup(item);
@@ -440,6 +472,7 @@ pub fn post(ui: &AppWindow, st: &mut State, app_id: &str, title: &str, text: &st
         st.headsup_timer = Some(t);
     }
     alert(ui, sound, 220);
+    id
 }
 
 /// Suono o vibrazione secondo squillo / vibrazione / silenzioso
@@ -1601,12 +1634,10 @@ pub fn set_saver(ui: &AppWindow, on: bool) {
     drop(s);
     let g = ui.global::<Sys>();
     g.set_eco_on(on);
-    // the System page says it at once: two cores, 787 MHz
-    let total = std::fs::read_to_string("/sys/devices/system/cpu/present").ok()
-        .and_then(|p| p.trim().rsplit('-').next().and_then(|n| n.parse::<usize>().ok()).map(|n| n + 1))
-        .unwrap_or(4);
+    // the System page says it at once, with this phone's numbers
     if on {
-        g.set_cores(format!("2 of {total} on, Battery Saver").into());
+        let (n, total, _) = crate::system::saver_plan();
+        g.set_cores(format!("{n} of {total} on, Battery Saver").into());
     }
     crate::ctl_settings::refresh(ui);
 }
@@ -1828,6 +1859,28 @@ fn push_hw(ui: &AppWindow) {
             });
         }
     }
+    // On the CPU renderer after quick restarts: with the screen off and
+    // nothing playing, one try per boot to come back on the GPU (the user
+    // sees nothing, the next unlock is at 60 fps again)
+    #[cfg(feature = "native")]
+    if ui.global::<Shell>().get_screen_off()
+        && std::env::var_os("CHEIP_FORCE_SW").is_some()
+        && !ui.global::<Audio>().get_active()
+        && !ui.global::<Phone>().get_in_call()
+    {
+        let run = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+        let tried = run.join("gpu-ui-retried");
+        if !tried.exists() {
+            let _ = std::fs::write(&tried, "1");
+            eprintln!("renderer: back to the GPU while the screen is off");
+            if let Some(st) = shared() {
+                if let Ok(st) = st.try_borrow() {
+                    st.store.save();
+                }
+            }
+            planned_restart();
+        }
+    }
     s.set_mem_android(hw.mem_android);
     {
         // swap counted with the RAM on the recent apps bar and the widgets
@@ -1910,6 +1963,7 @@ pub fn push_toggles(ui: &AppWindow, st: &State) {
     s.set_bt_on(st.toggle_on("bt"));
     s.set_dnd_on(st.toggle_on("dnd"));
     s.set_eco_on(st.toggle_on("eco"));
+    s.set_saver_words(crate::system::saver_words().into());
     s.set_torch_on(st.toggle_on("torcia"));
 }
 
@@ -2333,6 +2387,22 @@ fn time_minutes(t: &str) -> i64 {
     h.parse::<i64>().unwrap_or(0) * 60 + m.parse::<i64>().unwrap_or(0)
 }
 
+/// The next calendar reminder still to be shown (Unix seconds)
+pub fn next_reminder(events: &[crate::store::Event]) -> Option<i64> {
+    let now = Local::now().naive_local();
+    events
+        .iter()
+        .filter(|e| e.remind > 0 && !e.reminded)
+        .filter_map(|e| {
+            let day = NaiveDate::parse_from_str(&e.date, "%Y-%m-%d").ok()?;
+            let start = day.and_hms_opt(0, 0, 0)? + chrono::Duration::minutes(time_minutes(&e.time));
+            // started already: calendar_reminders drops it without ringing
+            (now < start + chrono::Duration::minutes(1)).then(|| start - chrono::Duration::minutes(e.remind as i64))
+        })
+        .filter_map(crate::ctl_clock::unix_secs)
+        .min()
+}
+
 /// Every minute: events whose reminder time came (and not started yet more
 /// than a minute ago) ring once, like Google Calendar
 fn calendar_reminders(ui: &AppWindow) {
@@ -2543,7 +2613,7 @@ fn check_update(ui: &AppWindow, live: bool) {
                             let ups: Vec<(String, String)> = SYSTEM_APPS.iter().filter(|a| !removed(a.0)).filter_map(|a| crate::appinfo::update(a.0).map(|i| (a.1.to_string(), i.version))).collect();
                             match ups.len() {
                                 0 => {}
-                                1 => post(&ui, &mut st, "store", &format!("{} {}", ups[0].0, ups[0].1), "Update ready. Open the Store to install it", crate::feedback::Sound::Notification),
+                                1 => { post(&ui, &mut st, "store", &format!("{} {}", ups[0].0, ups[0].1), "Update ready. Open the Store to install it", crate::feedback::Sound::Notification); }
                                 n => {
                                     let names: Vec<&str> = ups.iter().map(|u| u.0.as_str()).take(4).collect();
                                     post(&ui, &mut st, "store", &format!("{n} app updates"), &names.join(", "), crate::feedback::Sound::Notification);
@@ -2659,7 +2729,7 @@ fn install_update(ui: &AppWindow, live: bool) {
                             st.store.save();
                         }
                     }
-                    std::process::exit(0);
+                    planned_restart();
                 });
             } else if ok {
                 s.set_update_available(false);
@@ -2788,9 +2858,19 @@ pub fn display_size_picked(ui: &AppWindow, i: i32) {
                     st.store.save();
                 }
             }
-            std::process::exit(0);
+            planned_restart();
         });
     }
+}
+
+/// The interface starts again on purpose (display size, apps update). The
+/// session counts quick starts as crashes and after two drops to the CPU
+/// renderer until a reboot: three size changes left the Lumia at 15 fps
+/// (10/12). This mark tells it the start is not a crash
+pub fn planned_restart() -> ! {
+    let run = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+    let _ = std::fs::write(run.join("gpu-ui-planned"), "1");
+    std::process::exit(0);
 }
 
 const TIMEOUTS: [u64; 6] = [15, 30, 60, 120, 300, 0];
@@ -3445,6 +3525,10 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         if !n.app_id.is_empty() && n.app_id != "system" && n.app_id != "usb" {
             let w = ui.window().size().to_logical(ui.window().scale_factor());
             g.invoke_open_app(n.app_id.clone(), w.width / 2.0 - 28.0, 60.0, 56.0);
+            #[cfg(feature = "native")]
+            if n.app_id == "novagram" {
+                crate::ctl_novagram::open_note(&ui, n.id);
+            }
             if n.app_id == "store" && n.app == "App updates" {
                 ui.global::<crate::StoreG>().set_tab(0);
                 ui.global::<crate::StoreG>().set_updates_open(true);
@@ -3458,6 +3542,27 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
             g.invoke_open_app("settings".into(), w.width / 2.0 - 28.0, 60.0, 56.0);
             crate::ctl_settings::go(&ui, "update");
         }
+    }));
+    // answered or played from the shade: the app does it, the card goes
+    shell.on_notif_reply(with!(ui, st, |ui, s, id, text| {
+        let Some(n) = s.notifs.iter().find(|n| n.id == id).cloned() else { return };
+        s.notifs.retain(|x| x.id != id);
+        push_notifs(&ui, &s);
+        drop(s);
+        #[cfg(feature = "native")]
+        if n.app_id == "novagram" {
+            crate::ctl_novagram::reply(id, &text);
+        }
+        let _ = (n, text, &ui);
+    }));
+    shell.on_notif_play(with!(ui, st, |ui, s, id| {
+        let Some(n) = s.notifs.iter().find(|n| n.id == id).cloned() else { return };
+        drop(s);
+        #[cfg(feature = "native")]
+        if n.app_id == "novagram" {
+            crate::ctl_novagram::play(id);
+        }
+        let _ = (n, &ui);
     }));
     shell.on_dismiss_notification(with!(ui, st, |ui, s, id| {
         s.notifs.retain(|x| x.id != id);
@@ -4049,12 +4154,18 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
     crate::ctl_games::wire(ui, &st);
     crate::ctl_appopts::wire(ui, &st);
     crate::ctl_weather::wire(ui, &st);
+    #[cfg(not(target_arch = "wasm32"))]
+    if live {
+        crate::ctl_remote::wire(ui, &st);
+    }
     #[cfg(feature = "native")]
     crate::ctl_mail::wire(ui, &st);
     #[cfg(feature = "native")]
     crate::ctl_novagram::wire(ui);
     #[cfg(feature = "native")]
     crate::ctl_maps::wire(ui);
+    #[cfg(feature = "native")]
+    crate::ctl_code::wire(ui);
     crate::ctl_audio::wire(ui, &st);
     #[cfg(feature = "native")]
     crate::ctl_browser::wire(ui);
@@ -4335,12 +4446,19 @@ pub fn start_timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
     let mut v = vec![clock, hw, plug, ota];
     v.extend(crate::ctl_comm::timers(ui, st));
     v.push(crate::ctl_files::timer(ui, st));
+    #[cfg(feature = "native")]
+    v.push(crate::ctl_sleep::timer(ui, st));
     v
 }
 
 
 thread_local! {
     static CLIPS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The newest text of the keyboard's clipboard
+pub fn clip_latest() -> Option<String> {
+    CLIPS.with(|c| c.borrow().first().cloned())
 }
 
 /// A text copied (Copy or Cut in a field): first in the keyboard's

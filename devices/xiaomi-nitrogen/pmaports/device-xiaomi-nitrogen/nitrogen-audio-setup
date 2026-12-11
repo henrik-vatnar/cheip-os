@@ -63,6 +63,11 @@ else:
     sys.exit("nitrogen-audio-setup: no sound card")
 time.sleep(1)
 ok = all([amixer(*r) for r in ROUTES])
+# The loudspeaker at the bottom is the second amplifier (TAS2560), the top
+# speaker the first (TAS2559, the earpiece): both play, as on the stock phone.
+# A kernel without the second amplifier has no such control: not an error
+amixer("TAS2560 Switch", "on")
+amixer("Configuration", "4")
 if not os.path.exists(FIRST_BOOT):       # volumes are the user's afterwards
     amixer("Speaker Playback Volume", "10")
     amixer("ADC1 Volume", "6")

@@ -7,7 +7,7 @@ export struct BatApp { name: string, glyph: string, share: float, detail: string
 // a small app icon inside a folder tile
 export struct MiniIcon { glyph: string, picture: image, has-picture: bool, tone: color, tone-on: color }
 export struct AppEntry { id: string, name: string, initial: string, android: bool, glyph: string, picture: image, has-picture: bool, badge: int, tone: color, tone-on: color, removable: bool, running: bool, folder: bool, kids: [MiniIcon] }
-export struct NotifItem { id: int, app: string, app-id: string, glyph: string, time: string, text: string, android: bool, progress: float }
+export struct NotifItem { id: int, app: string, app-id: string, glyph: string, time: string, text: string, android: bool, progress: float, actions: int }
 export struct ToggleItem { id: string, label: string, glyph: string, on: bool }
 export struct RecentItem { id: string, name: string, glyph: string, mem: int, state: string, android: bool, shot: image, has-shot: bool }
 export struct DayCell { n: int, col: int, row: int, in-month: bool, today: bool, selected: bool, has-events: bool }
@@ -20,10 +20,11 @@ export struct NoteItem { id: int, title: string, body: string, pinned: bool, col
 export struct CallRow { name: string, number: string, when: string, dir: string, initial: string, day: string, detail: string, first: bool, last: bool, known: bool }
 // section: the header when this row starts a group (Favorites, A, B...)
 export struct ContactRow { name: string, number: string, initial: string, favorite: bool, section: string, first: bool, last: bool }
-export struct ThreadRow { number: string, name: string, last: string, when: string, unread: int, initial: string }
+// selected: ticked in multi-select
+export struct ThreadRow { number: string, name: string, last: string, when: string, unread: int, initial: string, selected: bool }
 // day: a day separator above this bubble ("" none); state: delivery line under
 // a sent bubble; tail: last of a group (the corner and the time show); idx: place in the thread
-export struct Bubble { text: string, when: string, out: bool, day: string, state: string, failed: bool, tail: bool, idx: int }
+export struct Bubble { text: string, when: string, out: bool, day: string, state: string, failed: bool, tail: bool, idx: int, selected: bool }
 export struct WebBlock { kind: int, text: string, href: string }
 export struct LogSection { title: string, body: string }
 export struct TabRow { title: string, url: string, initial: string }
@@ -174,6 +175,8 @@ export global Sys {
     // Android images downloaded (Settings shows "Set up" until then)
     in property <bool> android-ready: true;
     in property <bool> eco-on: false;
+    // what Battery Saver does on this phone (cores, top speed), from the shell
+    in property <string> saver-words: "2 of 4 cores, up to 787 MHz";
     in property <bool> wifi-on: true;
     // Associated to a network (the status bar icon shows only then)
     in property <bool> wifi-connected: false;
@@ -343,6 +346,13 @@ export global Shell {
     in property <string> toast: "";
     in-out property <bool> toast-shown: false;
     callback open-notification(int);
+    // what a notification lets you do in place (actions: 1 answer, 2 play)
+    callback notif-reply(int, string);
+    // Reply on a notification: a card at the top with the message and a
+    // field, the keyboard opens under it
+    in-out property <NotifItem> quick-reply;
+    in-out property <bool> quick-reply-open: false;
+    callback notif-play(int);
     callback dismiss-notification(int);
     callback clear-notifications();
     callback volume-step(int);
@@ -497,6 +507,36 @@ export global Cam {
     callback close-review();
 }
 
+// TV remote, filled by ctl_remote.rs on devices that ship an infrared helper
+export global Remote {
+    in property <[string]> brands;
+    in-out property <int> brand: 0;
+    // why the last press was not sent
+    in property <string> status: "";
+    callback pick(int);
+    callback send(string);
+    in-out property <bool> picking: false;
+    in property <string> brand-name;
+    // a TV you saved (it can be deleted)
+    in property <bool> custom: false;
+    callback delete-custom();
+    // find the code of a TV: ask which brand, then try the codes one by one
+    in-out property <bool> finding: false;
+    // 0 brand, 1 asking about a key, 2 name it, 3 nothing worked
+    in property <int> find-phase: 0;
+    in property <int> find-step: 0;
+    in property <int> find-index: 0;
+    in property <int> find-total: 0;
+    in property <string> find-worked;
+    callback find-open();
+    callback find-start(string);
+    callback find-send();
+    callback find-yes();
+    callback find-no();
+    callback find-restart();
+    callback find-save(string);
+}
+
 export global Phone {
     in property <bool> modem-ok: false;
     in property <string> modem-label: "Modem not available";
@@ -574,6 +614,21 @@ export global Msg {
     in property <string> query: "";
     callback search(string);
     callback delete-thread(string);
+    // multi-select: conversations in the list, messages in the open one.
+    // A long press starts it; a tap then ticks or unticks
+    in property <int> sel-threads: 0;
+    in property <int> sel-msgs: 0;
+    // the one conversation ticked ("" when not exactly one)
+    in property <string> sel-name: "";
+    callback select-thread(string);
+    callback select-msg(int);
+    callback select-all();
+    callback clear-selection();
+    // ticked conversations: read (true) or unread (false)
+    callback mark-selected(bool);
+    callback delete-selected();
+    // ticked messages: into the keyboard's clipboard
+    callback copy-selected();
     // send a failed message again (its idx)
     callback retry(int);
     callback open-thread(string);
@@ -1194,6 +1249,8 @@ export global AppOpts {
     in property <string> whatsnew: "";
     in property <string> about: "";
     in property <string> facts: "";
+    // GitHub names of the people who worked on this app ("" none)
+    in property <string> credits: "";
     in property <[OptRow]> options;
     in property <bool> removable: false;
     in property <bool> installed: true;

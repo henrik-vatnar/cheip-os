@@ -3,12 +3,12 @@
 pkgname=device-xiaomi-sky
 pkgdesc="Xiaomi Redmi 12 5G"
 pkgver=1
-pkgrel=22
+pkgrel=29
 url="https://cheipstudio.org"
 license="MIT"
 arch="aarch64"
 options="!check !archcheck"
-depends="postmarketos-base linux-postmarketos-qcom-sm4450 mkbootimg soc-qcom-qbootctl python3 evtest bluez bootmac"
+depends="postmarketos-base linux-postmarketos-qcom-sm4450 mkbootimg soc-qcom-qbootctl python3 evtest bluez bootmac alsa-ucm-conf"
 makedepends="devicepkg-dev"
 source="deviceinfo
 	90-xiaomi-sky-wpss.rules
@@ -17,6 +17,9 @@ source="deviceinfo
 	xiaomi-sky-usb-fix
 	xiaomi-sky-usb-fix.service
 	91-xiaomi-sky-usb-fix.rules
+	xiaomi-sky-usb-role
+	xiaomi-sky-usb-role.service
+	92-xiaomi-sky-usb-role.rules
 	xiaomi-sky-charge-limit
 	xiaomi-sky-charge-limit.service
 	charge-limit.conf
@@ -28,6 +31,10 @@ source="deviceinfo
 	xiaomi-sky-rtc
 	xiaomi-sky-rtc.service
 	xiaomi-sky-sleep
+	xiaomi-sky-audio.conf
+	ucm-xiaomi-sky.conf
+	ucm-xiaomi-sky-hifi.conf
+	93-xiaomi-sky-soundwire.rules
 	"
 
 build() {
@@ -48,6 +55,12 @@ package() {
 		"$pkgdir"/usr/lib/systemd/system/xiaomi-sky-usb-fix.service
 	install -Dm644 "$srcdir"/91-xiaomi-sky-usb-fix.rules \
 		"$pkgdir"/usr/lib/udev/rules.d/91-xiaomi-sky-usb-fix.rules
+	install -Dm755 "$srcdir"/xiaomi-sky-usb-role \
+		"$pkgdir"/usr/libexec/xiaomi-sky-usb-role
+	install -Dm644 "$srcdir"/xiaomi-sky-usb-role.service \
+		"$pkgdir"/usr/lib/systemd/system/xiaomi-sky-usb-role.service
+	install -Dm644 "$srcdir"/92-xiaomi-sky-usb-role.rules \
+		"$pkgdir"/usr/lib/udev/rules.d/92-xiaomi-sky-usb-role.rules
 	install -Dm755 "$srcdir"/xiaomi-sky-charge-limit \
 		"$pkgdir"/usr/libexec/xiaomi-sky-charge-limit
 	install -Dm644 "$srcdir"/xiaomi-sky-charge-limit.service \
@@ -70,6 +83,18 @@ package() {
 		"$pkgdir"/usr/lib/systemd/system/xiaomi-sky-rtc.service
 	install -Dm755 "$srcdir"/xiaomi-sky-sleep \
 		"$pkgdir"/usr/lib/systemd/system-sleep/xiaomi-sky-sleep
+	install -Dm644 "$srcdir"/xiaomi-sky-audio.conf \
+		"$pkgdir"/usr/lib/modules-load.d/xiaomi-sky-audio.conf
+	install -Dm644 "$srcdir"/93-xiaomi-sky-soundwire.rules \
+		"$pkgdir"/usr/lib/udev/rules.d/93-xiaomi-sky-soundwire.rules
+	install -Dm644 "$srcdir"/ucm-xiaomi-sky.conf \
+		"$pkgdir"/usr/share/alsa/ucm2/conf.d/qcm6490/Xiaomi-Sky.conf
+	install -Dm644 "$srcdir"/ucm-xiaomi-sky-hifi.conf \
+		"$pkgdir"/usr/share/alsa/ucm2/Xiaomi/sky/HiFi.conf
+	# the kernel asks for qcom/<driver>/<card name>-tplg.bin
+	mkdir -p "$pkgdir"/lib/firmware/qcom/qcm6490
+	ln -s QCM6490-IDP-tplg.bin \
+		"$pkgdir"/lib/firmware/qcom/qcm6490/Xiaomi-Sky-tplg.bin
 	mkdir -p "$pkgdir"/usr/lib/systemd/system/multi-user.target.wants
 	ln -s ../xiaomi-sky-rtc.service \
 		"$pkgdir"/usr/lib/systemd/system/multi-user.target.wants/xiaomi-sky-rtc.service

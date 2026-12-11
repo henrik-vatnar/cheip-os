@@ -94,6 +94,16 @@ export component AppOptsPage inherits Rectangle {
             }
             if AppOpts.options.length > 0: Head { text: @tr("Options"); }
             for o[i] in AppOpts.options: OptLine { o: o; first: i == 0; last: i == AppOpts.options.length - 1; }
+            // who made it: at the bottom, like the credits of a film
+            if AppOpts.credits != "": Head { text: @tr("Credits"); }
+            if AppOpts.credits != "": Rectangle {
+                height: cr.preferred-height + 32px; border-radius: 28px; background: Theme.container-high;
+                cr := Text {
+                    x: 20px; width: parent.width - 40px; y: 16px;
+                    text: @tr("Made with the help of {} on GitHub. Thank you!", AppOpts.credits);
+                    color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; wrap: word-wrap;
+                }
+            }
         }
     }
 }

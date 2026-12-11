@@ -3,7 +3,7 @@ import { Msg, Phone, Shell, ThreadRow } from "data.slint";
 import { Icon, Icons, StatusBar, RoundButton, Title, Avatar, Field, Fab, EmptyState, AppGear, PillButton } from "components.slint";
 
 // One conversation in the list: avatar, name (bold when unread), last text, count.
-// A long press asks to delete it
+// A long press starts multi-select; ticked, a check takes the avatar's place
 component ThreadItem inherits Rectangle {
     in property <ThreadRow> t;
     in property <int> hue;
@@ -18,9 +18,13 @@ component ThreadItem inherits Rectangle {
     border-top-right-radius: root.first ? 28px : 6px;
     border-bottom-left-radius: root.last ? 28px : 6px;
     border-bottom-right-radius: root.last ? 28px : 6px;
-    background: ta.pressed ? Theme.container-highest : root.unread ? Theme.primary-container.mix(Theme.container-high, 0.25) : Theme.container-high;
+    background: root.t.selected ? Theme.secondary-container : ta.pressed ? Theme.container-highest : root.unread ? Theme.primary-container.mix(Theme.container-high, 0.25) : Theme.container-high;
     animate background { duration: 120ms; }
-    Avatar { x: 16px; y: 14px; initial: root.t.initial; size: 48px; hue: root.hue; }
+    if !root.t.selected: Avatar { x: 16px; y: 14px; initial: root.t.initial; size: 48px; hue: root.hue; }
+    if root.t.selected: Rectangle {
+        x: 16px; y: 14px; width: 48px; height: 48px; border-radius: 24px; background: Theme.primary;
+        Icon { d: Icons.check; tint: Theme.on-primary; size: 24px; }
+    }
     wt := Text {
         x: root.width - self.width - 16px; y: 16px;
         text: root.t.when; color: root.unread ? Theme.primary : Theme.on-surface-variant;
@@ -67,6 +71,11 @@ export component MessagesApp inherits Rectangle {
     // the conversation waiting for "Delete?" ("" none)
     property <string> confirm-number;
     property <string> confirm-name;
+    // multi-select: conversations in the list, or messages in the open one
+    property <bool> picking: Msg.sel-threads > 0;
+    property <bool> picking-msgs: Msg.sel-msgs > 0;
+    // "Delete?" for what is ticked
+    property <bool> confirm-sel: false;
 
     StatusBar { y: 0; width: parent.width; }
     // landscape and tablets: conversations on the left, the open one beside
@@ -87,16 +96,31 @@ export component MessagesApp inherits Rectangle {
         opacity: root.in-thread && !root.wide ? 0 : 1;
         animate x { duration: 380ms; easing: Theme.ease; }
         animate opacity { duration: 240ms; }
-        if !root.searching: Text {
+        if !root.searching && !root.picking: Text {
             x: 24px; y: 40px; width: list.width - 24px - 112px; overflow: elide;
             text: @tr("Messages");
             color: Theme.on-surface; font-family: Theme.display; font-size: list.width < 300px ? 26px : 30px; font-weight: 500;
         }
-        if !root.searching: RoundButton {
+        if !root.searching && !root.picking: RoundButton {
             x: list.width - 108px; y: 38px; icon: Icons.search;
             clicked => { root.searching = true; }
         }
-        if !root.searching: AppGear { x: list.width - 60px; y: 38px; app: "messages"; }
+        if !root.searching && !root.picking: AppGear { x: list.width - 60px; y: 38px; app: "messages"; }
+        // multi-select: how many, select all, done (as in Files)
+        if root.picking: Rectangle {
+            y: 0; height: 92px; background: Theme.surface;
+            RoundButton { x: 8px; y: 38px; icon: Icons.close; tint: Theme.on-surface; clicked => { Msg.clear-selection(); } }
+            Text {
+                x: 56px; y: 38px; height: 44px; width: parent.width - 56px - lall.width - 24px;
+                text: Msg.sel-threads + @tr(" selected"); overflow: elide;
+                color: Theme.on-surface; font-family: Theme.display; font-weight: 500; font-size: 22px; vertical-alignment: center;
+            }
+            lall := PillButton {
+                x: parent.width - self.width - 16px; y: 40px;
+                label: @tr("Select all"); active: true; pad: 16px;
+                clicked => { Msg.select-all(); }
+            }
+        }
         // search: names, numbers and texts
         if root.searching: Rectangle {
             x: 16px; y: 36px; width: list.width - 32px; height: 52px; border-radius: 26px;
@@ -122,11 +146,14 @@ export component MessagesApp inherits Rectangle {
             for t[i] in Msg.threads: ThreadItem {
                 y: i * 78px; width: tf.width;
                 t: t; hue: i; first: i == 0; last: i == Msg.threads.length - 1;
-                open => { Msg.open-thread(t.number); if (root.searching) { root.searching = false; Msg.search(""); } }
-                long-pressed => { root.confirm-number = t.number; root.confirm-name = t.name; }
+                open => {
+                    if (root.picking) { Msg.select-thread(t.number); }
+                    else { Msg.open-thread(t.number); if (root.searching) { root.searching = false; Msg.search(""); } }
+                }
+                long-pressed => { Msg.select-thread(t.number); }
             }
         }
-        if !root.searching && !root.wide: Fab {
+        if !root.searching && !root.wide && !root.picking: Fab {
             x: list.width - self.width - 20px; y: list.height - self.height - 24px;
             icon: Icons.message; label: @tr("Start chat");
             clicked => { root.to-number = ""; Msg.pick-search(""); root.composing = true; }
@@ -135,6 +162,36 @@ export component MessagesApp inherits Rectangle {
             y: 96px; height: list.height - 96px - 96px;
             icon: Icons.message; title: @tr("No conversations yet"); hint: Msg.status != "" ? Msg.status : @tr("Tap Start chat to write a message");
         }
+        // Selection actions at the bottom: read, unread, delete
+        if root.picking: Rectangle {
+            x: 12px; y: list.height - 84px; width: list.width - 24px; height: 68px;
+            border-radius: 24px; background: Theme.container-high;
+            drop-shadow-blur: Theme.lite || Theme.flat ? 0px : 8px; drop-shadow-color: #00000040;
+            TouchArea { }
+            HorizontalLayout {
+                padding-left: 6px; padding-right: 6px;
+                for a[i] in [
+                    { label: @tr("Read"), icon: Icons.mail, danger: false },
+                    { label: @tr("Unread"), icon: Icons.unread, danger: false },
+                    { label: @tr("Delete"), icon: Icons.trash, danger: true },
+                ]: Rectangle {
+                    border-radius: 20px;
+                    background: ata.pressed ? Theme.state-pressed : transparent;
+                    Icon { y: 10px; d: a.icon; size: 22px; tint: a.danger ? Theme.error : Theme.on-surface; }
+                    Text {
+                        y: 38px; width: parent.width - 4px; horizontal-alignment: center; overflow: elide;
+                        text: a.label; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; font-weight: 600;
+                    }
+                    ata := TouchArea {
+                        clicked => {
+                            if (i == 0) { Msg.mark-selected(true); }
+                            if (i == 1) { Msg.mark-selected(false); }
+                            if (i == 2) { root.confirm-sel = true; }
+                        }
+                    }
+                }
+            }
+        }
         if Msg.threads.length == 0 && root.searching: EmptyState {
             y: 96px; height: list.height - 96px - 96px;
             icon: Icons.search; title: Msg.query == "" ? @tr("Search your messages") : @tr("No results"); hint: Msg.query == "" ? @tr("Names, numbers and words in texts") : @tr("Nothing matches ") + Msg.query;
@@ -142,7 +199,7 @@ export component MessagesApp inherits Rectangle {
     }
 
     // landscape: bottom right, in the empty side, never over the list
-    if root.wide && !root.in-thread && !root.searching: Fab {
+    if root.wide && !root.in-thread && !root.searching && !root.picking: Fab {
         x: root.width - self.width - 28px; y: root.height - self.height - 32px;
         icon: Icons.message; label: @tr("Start chat");
         clicked => { root.to-number = ""; Msg.pick-search(""); root.composing = true; }
@@ -157,12 +214,26 @@ export component MessagesApp inherits Rectangle {
         // the composer grows with the text, up to five lines or so
         property <length> comp-h: max(52px, min(132px, ci.preferred-height + 28px));
         property <length> bar-h: self.comp-h + 24px;
-        RoundButton {
+        if !root.picking-msgs: RoundButton {
             x: 8px; y: 30px; icon: Icons.back; outlined: false;
             clicked => { root.composing = false; Msg.close-thread(); }
         }
-        if !root.composing: Avatar { x: 56px; y: 32px; size: 40px; initial: Msg.open-initial; }
-        if !root.composing: VerticalLayout {
+        if root.picking-msgs: Rectangle {
+            y: 0; height: 84px; background: Theme.surface;
+            RoundButton { x: 8px; y: 30px; icon: Icons.close; tint: Theme.on-surface; clicked => { Msg.clear-selection(); } }
+            Text {
+                x: 56px; y: 30px; height: 44px; width: parent.width - 56px - mall.width - 24px;
+                text: Msg.sel-msgs + @tr(" selected"); overflow: elide;
+                color: Theme.on-surface; font-family: Theme.display; font-weight: 500; font-size: 22px; vertical-alignment: center;
+            }
+            mall := PillButton {
+                x: parent.width - self.width - 16px; y: 32px;
+                label: @tr("Select all"); active: true; pad: 16px;
+                clicked => { Msg.select-all(); }
+            }
+        }
+        if !root.composing && !root.picking-msgs: Avatar { x: 56px; y: 32px; size: 40px; initial: Msg.open-initial; }
+        if !root.composing && !root.picking-msgs: VerticalLayout {
             x: 106px; y: 28px; height: 48px; width: th.width - 106px - 104px; alignment: center; spacing: 0px;
             Text {
                 text: Msg.open-name; overflow: elide;
@@ -173,8 +244,8 @@ export component MessagesApp inherits Rectangle {
                 color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px;
             }
         }
-        if !root.composing: RoundButton { x: th.width - 100px; y: 30px; icon: Icons.phone; clicked => { Phone.call(Msg.open-number); } }
-        if !root.composing: RoundButton {
+        if !root.composing && !root.picking-msgs: RoundButton { x: th.width - 100px; y: 30px; icon: Icons.phone; clicked => { Phone.call(Msg.open-number); } }
+        if !root.composing && !root.picking-msgs: RoundButton {
             x: th.width - 54px; y: 30px; icon: Icons.trash;
             clicked => { root.confirm-number = Msg.open-number; root.confirm-name = Msg.open-name; }
         }
@@ -200,23 +271,50 @@ export component MessagesApp inherits Rectangle {
                         height: 40px; vertical-alignment: center; horizontal-alignment: center;
                         text: m.day; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; font-weight: 600;
                     }
-                    HorizontalLayout {
-                        alignment: m.out ? end : start;
-                        Rectangle {
-                            max-width: flick.width * 0.8;
-                            border-radius: 20px;
-                            border-bottom-right-radius: m.out && m.tail ? 6px : 20px;
-                            border-bottom-left-radius: !m.out && m.tail ? 6px : 20px;
-                            background: m.failed ? Theme.error-container : m.out ? Theme.primary : Theme.container-high;
-                            VerticalLayout {
-                                padding-left: 14px; padding-right: 14px; padding-top: 9px; padding-bottom: 9px;
-                                Text {
-                                    text: m.text; wrap: word-wrap;
-                                    color: m.failed ? Theme.on-error-container : m.out ? Theme.on-primary : Theme.on-surface;
-                                    font-family: Theme.body; font-size: 15px;
+                    // the whole row is the target: ticked, it takes a tint
+                    // across the width and a check on the side, as in Files
+                    brow := Rectangle {
+                        property <bool> long: false;
+                        border-radius: 16px;
+                        background: m.selected ? Theme.secondary-container : transparent;
+                        animate background { duration: Theme.fast; }
+                        HorizontalLayout {
+                            alignment: m.out ? end : start;
+                            padding-left: root.picking-msgs ? 36px : 0px;
+                            Rectangle {
+                                max-width: flick.width * 0.8;
+                                border-radius: 20px;
+                                border-bottom-right-radius: m.out && m.tail ? 6px : 20px;
+                                border-bottom-left-radius: !m.out && m.tail ? 6px : 20px;
+                                background: m.failed ? Theme.error-container : m.out ? Theme.primary : Theme.container-high;
+                                VerticalLayout {
+                                    padding-left: 14px; padding-right: 14px; padding-top: 9px; padding-bottom: 9px;
+                                    Text {
+                                        text: m.text; wrap: word-wrap;
+                                        color: m.failed ? Theme.on-error-container : m.out ? Theme.on-primary : Theme.on-surface;
+                                        font-family: Theme.body; font-size: 15px;
+                                    }
                                 }
                             }
-                            if m.failed: TouchArea { clicked => { Msg.retry(m.idx); } }
+                        }
+                        if root.picking-msgs: Rectangle {
+                            x: 4px; y: (parent.height - 24px) / 2; width: 24px; height: 24px; border-radius: 12px;
+                            background: m.selected ? Theme.primary : transparent;
+                            border-width: m.selected ? 0px : 2px; border-color: Theme.outline;
+                            if m.selected: Icon { d: Icons.check; size: 18px; tint: Theme.on-primary; }
+                        }
+                        bta := TouchArea {
+                            pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { brow.long = false; } }
+                            clicked => {
+                                if (!brow.long) {
+                                    if (root.picking-msgs) { Msg.select-msg(m.idx); }
+                                    else if (m.failed) { Msg.retry(m.idx); }
+                                }
+                            }
+                        }
+                        Timer {
+                            interval: 500ms; running: bta.pressed && !brow.long && !root.composing;
+                            triggered => { brow.long = true; Shell.haptic(); Msg.select-msg(m.idx); }
                         }
                     }
                     // time and delivery under the last bubble of a group
@@ -230,7 +328,7 @@ export component MessagesApp inherits Rectangle {
                             font-family: Theme.body; font-size: 11px; font-weight: m.failed ? 600 : 400;
                             wrap: word-wrap; horizontal-alignment: m.out ? right : left;
                         }
-                        if m.failed: TouchArea { clicked => { Msg.retry(m.idx); } }
+                        if m.failed && !root.picking-msgs: TouchArea { clicked => { Msg.retry(m.idx); } }
                     }
                 }
             }
@@ -292,6 +390,8 @@ export component MessagesApp inherits Rectangle {
         }
         // Composer: grows line by line as the text wraps
         comp := Rectangle {
+            // while messages are ticked the action bar takes its place
+            visible: !root.picking-msgs;
             x: 12px; y: th.height - th.bar-h + 12px; width: th.width - 84px; height: th.comp-h;
             border-radius: min(26px, self.height / 2); background: Theme.container-highest;
             border-width: ci.has-focus ? 2px : 0px; border-color: Theme.primary;
@@ -310,6 +410,7 @@ export component MessagesApp inherits Rectangle {
             }
         }
         RoundButton {
+            visible: !root.picking-msgs;
             x: th.width - 64px; y: th.height - 64px; size: 52px;
             icon: Icons.send-f; fill: ci.text != "" ? Theme.primary : Theme.container-high; tint: ci.text != "" ? Theme.on-primary : Theme.on-surface-variant; outlined: false;
             clicked => {
@@ -324,6 +425,34 @@ export component MessagesApp inherits Rectangle {
                     } else {
                         Msg.send(Msg.open-number, ci.text);
                         ci.text = "";
+                    }
+                }
+            }
+        }
+        // Selection actions over the composer: copy, delete
+        if root.picking-msgs: Rectangle {
+            x: 12px; y: th.height - 84px; width: th.width - 24px; height: 68px;
+            border-radius: 24px; background: Theme.container-high;
+            drop-shadow-blur: Theme.lite || Theme.flat ? 0px : 8px; drop-shadow-color: #00000040;
+            TouchArea { }
+            HorizontalLayout {
+                padding-left: 6px; padding-right: 6px;
+                for a[i] in [
+                    { label: @tr("Copy"), icon: Icons.copy, danger: false },
+                    { label: @tr("Delete"), icon: Icons.trash, danger: true },
+                ]: Rectangle {
+                    border-radius: 20px;
+                    background: mta.pressed ? Theme.state-pressed : transparent;
+                    Icon { y: 10px; d: a.icon; size: 22px; tint: a.danger ? Theme.error : Theme.on-surface; }
+                    Text {
+                        y: 38px; width: parent.width - 4px; horizontal-alignment: center; overflow: elide;
+                        text: a.label; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; font-weight: 600;
+                    }
+                    mta := TouchArea {
+                        clicked => {
+                            if (i == 0) { Msg.copy-selected(); }
+                            if (i == 1) { root.confirm-sel = true; }
+                        }
                     }
                 }
             }
@@ -354,6 +483,37 @@ export component MessagesApp inherits Rectangle {
                 PillButton {
                     label: @tr("Delete"); danger: true;
                     clicked => { Msg.delete-thread(root.confirm-number); root.confirm-number = ""; }
+                }
+            }
+        }
+    }
+    // Delete what is ticked: confirm first
+    if root.confirm-sel: Rectangle {
+        background: Theme.scrim.with-alpha(0.5);
+        TouchArea { clicked => { root.confirm-sel = false; } }
+        sdlg := Rectangle {
+            x: 24px; width: root.width - 48px; height: 56px + sdt.preferred-height + 6px + sds.preferred-height + 20px + 40px + 20px; y: (root.height - self.height) / 2;
+            border-radius: 28px; background: Theme.container-high;
+            TouchArea { }
+            Icon { x: (sdlg.width - 24px) / 2; y: 20px; d: Icons.trash; size: 24px; tint: Theme.error; }
+            sdt := Text {
+                x: 24px; y: 56px; width: sdlg.width - 48px; height: self.preferred-height; horizontal-alignment: center; wrap: word-wrap;
+                text: root.picking-msgs
+                    ? (Msg.sel-msgs == 1 ? @tr("Delete this message?") : @tr("Delete ") + Msg.sel-msgs + @tr(" messages?"))
+                    : (Msg.sel-threads == 1 ? @tr("Delete the conversation with ") + Msg.sel-name + "?" : @tr("Delete ") + Msg.sel-threads + @tr(" conversations?"));
+                color: Theme.on-surface; font-family: Theme.display; font-size: 20px; font-weight: 500;
+            }
+            sds := Text {
+                x: 24px; y: sdt.y + sdt.height + 6px; width: sdlg.width - 48px; height: self.preferred-height; horizontal-alignment: center; wrap: word-wrap;
+                text: root.picking-msgs ? @tr("This can't be undone") : @tr("All their messages go. This can't be undone");
+                color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px;
+            }
+            HorizontalLayout {
+                x: 20px; y: sdlg.height - 60px; width: sdlg.width - 40px; height: 40px; spacing: 8px; alignment: end;
+                PillButton { label: @tr("Cancel"); clicked => { root.confirm-sel = false; } }
+                PillButton {
+                    label: @tr("Delete"); danger: true;
+                    clicked => { Msg.delete-selected(); root.confirm-sel = false; }
                 }
             }
         }

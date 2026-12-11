@@ -3,6 +3,7 @@
 // you turn by turn. Colours and fonts are the system's.
 import { Theme } from "../../../shell/ui/theme.slint";
 import { MapIcons } from "icons.slint";
+import { CheipLoader } from "../../../shell/ui/components.slint";
 
 component Ic inherits Path {
     in property <string> d;
@@ -17,6 +18,8 @@ component Ic inherits Path {
 export struct MapTile { ax: float, ay: float, size: float, img: image }
 export struct MapLabel { ax: float, ay: float, text: string, kind: int }
 export struct MapPlace { name: string, sub: string, dist: string }
+// a place of the list on the map, in the anchor's pixels like the pin
+export struct MapMark { x: float, y: float }
 export struct MapStep { text: string, dist: string, kind: int }
 
 export global Maps {
@@ -49,6 +52,9 @@ export global Maps {
     in-out property <bool> searching;
     in-out property <string> query;
     in property <[MapPlace]> results;
+    in property <[MapMark]> marks;
+    // the kind of place shown around you (-1: none)
+    in-out property <int> near-kind: -1;
     in property <bool> busy;
     in property <bool> no-results;
     // a place
@@ -73,6 +79,10 @@ export global Maps {
     in property <string> nav-then;
     in property <string> nav-left;
     in property <string> nav-eta;
+    // guiding in 3D: the picture of the road ahead, made by nav3d.rs
+    in-out property <bool> view-3d: true;
+    in property <image> nav-frame;
+    in property <bool> nav-3d-ready;
     in-out property <bool> voice: true;
     in-out property <string> toast;
     // the look of the system, light or dark, when the app opens
@@ -90,6 +100,10 @@ export global Maps {
     callback gps-allow();
     callback search(string);
     callback pick(int);
+    // a kind of place around you: restaurants, cafés... (index of the chip)
+    callback near(int);
+    // a tap on the map, from its centre, in pixels
+    callback tap(float, float);
     callback hold(float, float);
     callback directions();
     callback set-mode(int);
@@ -198,6 +212,16 @@ component MapView inherits Rectangle {
         font-size: l.kind == 0 ? 17px : l.kind == 1 ? 15px : l.kind == 2 ? 13px : l.kind == 3 ? 12px : 11px;
         font-weight: l.kind <= 1 ? 700 : l.kind == 3 ? 500 : 600;
     }
+    for mk[i] in Maps.marks: Rectangle {
+        x: root.cx + (mk.x - Maps.pan-x) * root.s * 1px - 15px;
+        y: root.cy + (mk.y - Maps.pan-y) * root.s * 1px - 15px;
+        width: 30px; height: 30px;
+        Rectangle {
+            width: 20px; height: 20px; border-radius: 10px;
+            background: #e5484d; border-width: 2px; border-color: #ffffff;
+            drop-shadow-blur: 4px; drop-shadow-color: #00000055;
+        }
+    }
     if Maps.has-pin: Ic {
         x: root.cx + (Maps.pin-x - Maps.pan-x) * root.s * 1px - 20px;
         y: root.cy + (Maps.pin-y - Maps.pan-y) * root.s * 1px - 38px;
@@ -253,6 +277,8 @@ component MapView inherits Rectangle {
                 root.last-x = self.mouse-x; root.last-y = self.mouse-y;
                 Maps.moved();
             }
+            // a tap near a red dot opens that place
+            clicked => { if (!root.dragged && Maps.marks.length > 0) { Maps.tap((self.mouse-x - root.cx) / 1px, (self.mouse-y - root.cy) / 1px); } }
             double-clicked => { Maps.zoom-by(2, (self.mouse-x - root.cx) / 1px, (self.mouse-y - root.cy) / 1px); }
         }
     }
@@ -282,7 +308,7 @@ component Kinds inherits Flickable {
     viewport-width: row.preferred-width + 24px;
     row := HorizontalLayout {
         x: 12px; spacing: 8px; height: 36px;
-        for k in [
+        for k[ki] in [
             { icon: MapIcons.restaurant, label: @tr("Restaurants") },
             { icon: MapIcons.local-cafe, label: @tr("Cafés") },
             { icon: MapIcons.shopping-cart, label: @tr("Supermarkets") },
@@ -292,11 +318,11 @@ component Kinds inherits Flickable {
             { icon: MapIcons.hotel, label: @tr("Hotels") },
         ]: Rectangle {
             width: kt.preferred-width + 50px; height: 36px; border-radius: 18px;
-            background: kta.pressed ? Theme.container-highest : Theme.container-high;
+            background: Maps.near-kind == ki ? Theme.secondary-container : kta.pressed ? Theme.container-highest : Theme.container-high;
             drop-shadow-blur: root.raised ? 6px : 0px; drop-shadow-offset-y: 1px; drop-shadow-color: #00000035;
             Ic { x: 12px; d: k.icon; size: 18px; tint: Theme.on-surface-variant; }
             kt := Text { x: 36px; text: k.label; color: Theme.on-surface; font-family: Theme.body; font-size: 14px; font-weight: 500; vertical-alignment: center; }
-            kta := TouchArea { clicked => { Maps.query = k.label; Maps.searching = true; Maps.search(k.label); } }
+            kta := TouchArea { clicked => { Maps.query = k.label; Maps.searching = false; Maps.near(ki); } }
         }
     }
 }
@@ -320,6 +346,12 @@ export component MapsApp inherits Rectangle {
     property <length> px: root.wide ? 12px : 0px;
     init => { Maps.system-dark = Theme.dark; Maps.dark = Theme.dark; Maps.opened(); }
     MapView { }
+    // guiding in 3D: the road ahead in perspective over the flat map (which
+    // stays under it, ready for the 2D button)
+    if Maps.navigating && Maps.view-3d && Maps.nav-3d-ready: Rectangle {
+        Image { width: parent.width; height: parent.height; source: Maps.nav-frame; image-fit: fill; }
+        TouchArea { }
+    }
 
     // the search bar on top (not while guiding)
     if !Maps.navigating && !Maps.searching: Rectangle {
@@ -398,9 +430,10 @@ export component MapsApp inherits Rectangle {
             ModeChip { k: 2; icon: MapIcons.directions-bike; }
         }
         Text {
-            x: 24px; y: 78px; text: Maps.routing ? @tr("Finding the way…") : Maps.route-time;
+            x: Maps.routing ? 64px : 24px; y: 78px; text: Maps.routing ? @tr("Finding the way…") : Maps.route-time;
             color: Maps.routing ? Theme.on-surface-variant : #2f9e5b; font-family: Theme.display; font-size: 26px;
         }
+        if Maps.routing: CheipLoader { x: 24px; y: 80px; size: 30px; }
         Text {
             x: 24px; y: 114px; width: parent.width - 48px; overflow: elide;
             text: Maps.routing ? "" : Maps.route-dist + "  ·  " + @tr("arrival ") + Maps.route-eta;
@@ -438,7 +471,13 @@ export component MapsApp inherits Rectangle {
         x: root.px; width: root.pw; y: parent.height - self.height - (root.wide ? 12px : 0px); height: 96px;
         border-bottom-left-radius: root.wide ? 28px : 0px; border-bottom-right-radius: root.wide ? 28px : 0px;
         Text { x: 24px; y: 24px; text: Maps.nav-eta; color: #2f9e5b; font-family: Theme.display; font-size: 24px; }
-        Text { x: 24px; y: 58px; text: Maps.nav-left; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; }
+        Text { x: 24px; y: 58px; width: parent.width - 210px; overflow: elide; text: Maps.nav-left; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; }
+        Rectangle {
+            x: parent.width - 180px; y: 28px; width: 48px; height: 48px; border-radius: 24px;
+            background: v3.pressed ? Theme.container-highest : Theme.container-high;
+            Text { text: Maps.view-3d ? "2D" : "3D"; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 700; }
+            v3 := TouchArea { clicked => { Maps.view-3d = !Maps.view-3d; } }
+        }
         Round { x: parent.width - 124px; y: 28px; icon: Maps.voice ? MapIcons.volume-up : MapIcons.volume-off; clicked => { Maps.voice = !Maps.voice; } }
         Rectangle {
             x: parent.width - 68px; y: 28px; width: 48px; height: 48px; border-radius: 24px; background: sp.pressed ? #b3261e : #d93a3a;
@@ -476,7 +515,7 @@ export component MapsApp inherits Rectangle {
             }
         }
         if Maps.query == "" && !Maps.busy: Kinds { y: 104px; width: parent.width; raised: false; }
-        if Maps.busy: Text { y: 110px; width: parent.width; horizontal-alignment: center; text: @tr("Searching…"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; }
+        if Maps.busy: CheipLoader { x: (parent.width - self.width) / 2; y: 112px; size: 48px; }
         if !Maps.busy && Maps.no-results: Text { y: 110px; width: parent.width; horizontal-alignment: center; text: @tr("Nothing found. Try with the town too"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; }
         rl := Flickable {
             visible: Maps.query != "" || Maps.busy;

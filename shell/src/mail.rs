@@ -1450,7 +1450,7 @@ mod tests {
             mk(
                 12,
                 "",
-                "From: =?UTF-8?B?R2hvZnJhbiDDqA==?= <g@example.com>\nTo: me@example.it, altro@example.org\nCc: terzo@example.net\nSubject: =?UTF-8?Q?Perch=C3=A9_no?=\nDate: Wed, 2 Dec 2026 18:00:00 +0100\nMessage-ID: <b2@example.com>\nReferences: <a0@example.com>\nMIME-Version: 1.0\nContent-Type: multipart/alternative; boundary=\"B1\"\n\n--B1\nContent-Type: text/plain; charset=utf-8\nContent-Transfer-Encoding: quoted-printable\n\nCi vediamo gioved=C3=AC\n--B1\nContent-Type: text/html; charset=utf-8\n\n<p>Ci vediamo <b>gioved&igrave;</b></p>\n--B1--\n",
+                "From: =?UTF-8?B?VG9tIMOo?= <g@example.com>\nTo: me@example.it, altro@example.org\nCc: terzo@example.net\nSubject: =?UTF-8?Q?Perch=C3=A9_no?=\nDate: Wed, 2 Dec 2026 18:00:00 +0100\nMessage-ID: <b2@example.com>\nReferences: <a0@example.com>\nMIME-Version: 1.0\nContent-Type: multipart/alternative; boundary=\"B1\"\n\n--B1\nContent-Type: text/plain; charset=utf-8\nContent-Transfer-Encoding: quoted-printable\n\nCi vediamo gioved=C3=AC\n--B1\nContent-Type: text/html; charset=utf-8\n\n<p>Ci vediamo <b>gioved&igrave;</b></p>\n--B1--\n",
             ),
             mk(
                 13,
@@ -1521,7 +1521,7 @@ mod tests {
         assert!(r11.snippet.starts_with("Prima riga. .punto a inizio riga fine {5}"), "{}", r11.snippet);
         assert_eq!(r11.date, 1796113800);
         let r12 = &rows[2];
-        assert_eq!((r12.from.as_str(), r12.subject.as_str(), r12.snippet.as_str()), ("Ghofran è", "Perché no", "Ci vediamo giovedì"));
+        assert_eq!((r12.from.as_str(), r12.subject.as_str(), r12.snippet.as_str()), ("Tom è", "Perché no", "Ci vediamo giovedì"));
         assert!(!r12.seen);
         let r13 = &rows[1];
         assert!(r13.attach && r13.flag);

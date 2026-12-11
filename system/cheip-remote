@@ -2,8 +2,15 @@
 # SSH on the USB network (172.16.42.1:22) for remote repairs.
 # Key login only (dropbear -s: no passwords), for the "dev" user,
 # which may run root commands through doas.
-# Turn it off for good: touch /var/lib/cheip/remote-off
-[ -e /var/lib/cheip/remote-off ] && exit 0
+# Only when switched on (Settings > Developer options > USB repair access,
+# /var/lib/cheip/remote-on): before 0.6.41 every phone accepted the
+# developer key (security review, 11/12). Off: what older versions set up
+# for the "dev" user is taken away
+if [ ! -e /var/lib/cheip/remote-on ] || [ -e /var/lib/cheip/remote-off ]; then
+	rm -f /etc/doas.d/cheip-remote.conf /home/dev/.ssh/authorized_keys 2>/dev/null
+	id dev >/dev/null 2>&1 && passwd -l dev >/dev/null 2>&1
+	exit 0
+fi
 KEY=/usr/share/cheip/claude-dev.pub
 [ -s "$KEY" ] || exit 0
 if ! id dev >/dev/null 2>&1; then

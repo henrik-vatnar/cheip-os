@@ -489,6 +489,29 @@ impl Store {
         self.data.messages.retain(|m| !same_number(&m.number, number));
     }
 
+    /// Marks a conversation read, or unread: unread puts back only its
+    /// newest received message, so the badge says 1, not the whole history
+    pub fn set_thread_read(&mut self, number: &str, read: bool) {
+        if read {
+            for m in self.data.messages.iter_mut().filter(|m| same_number(&m.number, number)) {
+                m.read = true;
+            }
+        } else if let Some(m) = self
+            .data
+            .messages
+            .iter_mut()
+            .filter(|m| same_number(&m.number, number) && !m.outgoing)
+            .max_by_key(|m| m.ts)
+        {
+            m.read = false;
+        }
+    }
+
+    /// Deletes these messages (multi-select in a conversation)
+    pub fn remove_messages(&mut self, gone: &[Message]) {
+        self.data.messages.retain(|m| !gone.contains(m));
+    }
+
     pub fn log_call(&mut self, number: &str, ts: i64, dir: &str, secs: i64) {
         self.data.calls.insert(0, CallLog { number: number.into(), ts, dir: dir.into(), secs });
         self.data.calls.truncate(200);
@@ -546,6 +569,39 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sms(number: &str, text: &str, ts: i64, outgoing: bool) -> Message {
+        Message { number: number.into(), text: text.into(), ts, outgoing, read: outgoing, ..Default::default() }
+    }
+
+    #[test]
+    fn thread_read_unread() {
+        let mut s = Store::memory(Data::default());
+        s.add_message(sms("+391", "a", 1, false));
+        s.add_message(sms("+391", "b", 2, false));
+        s.add_message(sms("+391", "me", 3, true));
+        s.add_message(sms("+392", "x", 4, false));
+        s.set_thread_read("+391", true);
+        assert_eq!(s.threads().iter().find(|t| t.0 == "+391").unwrap().2, 0);
+        // unread: only the newest received one comes back
+        s.set_thread_read("+391", false);
+        assert_eq!(s.threads().iter().find(|t| t.0 == "+391").unwrap().2, 1);
+        assert!(!s.data.messages.iter().find(|m| m.text == "b").unwrap().read);
+        // the other conversation is not touched
+        assert_eq!(s.threads().iter().find(|t| t.0 == "+392").unwrap().2, 1);
+    }
+
+    #[test]
+    fn remove_some_messages() {
+        let mut s = Store::memory(Data::default());
+        s.add_message(sms("+391", "a", 1, false));
+        s.add_message(sms("+391", "b", 2, true));
+        s.add_message(sms("+391", "c", 3, false));
+        let gone: Vec<Message> = s.data.messages.iter().filter(|m| m.text != "b").cloned().collect();
+        s.remove_messages(&gone);
+        assert_eq!(s.data.messages.len(), 1);
+        assert_eq!(s.data.messages[0].text, "b");
+    }
 
     #[test]
     fn checklist_notes() {

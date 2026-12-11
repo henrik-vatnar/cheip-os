@@ -4,7 +4,7 @@ maintainer="XerlB <XerlB@users.noreply.github.com>"
 pkgname=device-xiaomi-nitrogen
 pkgdesc="Xiaomi Mi MAX 3"
 pkgver=1
-pkgrel=13
+pkgrel=18
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
@@ -18,6 +18,9 @@ depends="
 	firmware-qcom-adreno-a530
 	mesa-dri-gallium
 	msm-firmware-loader
+	linux-firmware-ath10k
+	iw
+	wireless-regdb
 	soc-qcom-sdm660
 	soc-qcom-sdm660-rproc
 	alsa-utils
@@ -36,8 +39,10 @@ source="
 	shell.env
 	60-nitrogen-gpu.rules
 	61-nitrogen-flash.rules
+	62-nitrogen-ir.rules
 	cheip-camera
 	cheip-ir
+	ir-codes.json
 	nitrogen_focus.py
 	nitrogen-camera-setup
 	nitrogen-camera.initd
@@ -54,6 +59,8 @@ source="
 	78-nitrogen-modem.rules
 	nitrogen-modem-watch
 	nitrogen-modem.initd
+	nitrogen-wifi.initd
+	nitrogen-wifi-setup
 	cheip-airplane
 	nitrogen-ota-guard
 	nitrogen-ota.initd
@@ -75,9 +82,11 @@ package() {
 	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
 	install -Dm644 "$srcdir"/60-nitrogen-gpu.rules "$pkgdir"/usr/lib/udev/rules.d/60-nitrogen-gpu.rules
 	install -Dm644 "$srcdir"/61-nitrogen-flash.rules "$pkgdir"/usr/lib/udev/rules.d/61-nitrogen-flash.rules
+	install -Dm644 "$srcdir"/62-nitrogen-ir.rules "$pkgdir"/usr/lib/udev/rules.d/62-nitrogen-ir.rules
 	install -Dm755 "$srcdir"/cheip-camera "$pkgdir"/usr/libexec/cheip/cheip-camera
 	install -Dm755 "$builddir"/libnitrogenisp.so "$pkgdir"/usr/libexec/cheip/libnitrogenisp.so
 	install -Dm755 "$srcdir"/cheip-ir "$pkgdir"/usr/libexec/cheip/cheip-ir
+	install -Dm644 "$srcdir"/ir-codes.json "$pkgdir"/usr/share/cheip/ir-codes.json
 	install -Dm755 "$srcdir"/nitrogen_focus.py "$pkgdir"/usr/libexec/cheip/nitrogen_focus.py
 	install -Dm755 "$srcdir"/nitrogen-camera-setup "$pkgdir"/usr/libexec/cheip/nitrogen-camera-setup
 	install -Dm755 "$srcdir"/nitrogen-camera.initd "$pkgdir"/etc/init.d/nitrogen-camera
@@ -98,6 +107,9 @@ package() {
 	install -Dm755 "$srcdir"/cheip-airplane "$pkgdir"/usr/libexec/cheip/cheip-airplane
 	mkdir -p "$pkgdir"/etc/runlevels/default
 	ln -s /etc/init.d/nitrogen-modem "$pkgdir"/etc/runlevels/default/nitrogen-modem
+	install -Dm755 "$srcdir"/nitrogen-wifi.initd "$pkgdir"/etc/init.d/nitrogen-wifi
+	install -Dm755 "$srcdir"/nitrogen-wifi-setup "$pkgdir"/usr/libexec/cheip/nitrogen-wifi-setup
+	ln -s /etc/init.d/nitrogen-wifi "$pkgdir"/etc/runlevels/default/nitrogen-wifi
 	# picks the SIM slot at start; installed with the modem packages but
 	# not switched on by them
 	ln -s /etc/init.d/msm-modem-uim-selection "$pkgdir"/etc/runlevels/default/msm-modem-uim-selection

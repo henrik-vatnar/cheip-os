@@ -9,7 +9,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::tg::{self, ChatRow, Cmd, Ev, MsgRow};
 use super::Win;
-use crate::{Nova, NovaChat, NovaMsg, NovaRow};
+use crate::{Nova, NovaChat, NovaLink, NovaMsg, NovaReact, NovaRow};
 
 thread_local! {
     static VIEW: Rc<RefCell<View>> = Rc::new(RefCell::new(View::default()));
@@ -19,6 +19,45 @@ thread_local! {
     static TOAST: slint::Timer = slint::Timer::default();
     static CALL_TICK: slint::Timer = slint::Timer::default();
     static CALL_CHAT: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+    /// the small photos of the chats (0: mine), loaded once
+    static FACES: RefCell<std::collections::HashMap<i64, slint::Image>> = RefCell::new(std::collections::HashMap::new());
+    /// a quote tapped whose message is not loaded yet: its id, pages left to try
+    static JUMP: std::cell::Cell<(i32, u8)> = const { std::cell::Cell::new((0, 0)) };
+    static FLASH: slint::Timer = slint::Timer::default();
+    static VIDEO_TICK: slint::Timer = slint::Timer::default();
+    static AUDIO_TICK: slint::Timer = slint::Timer::default();
+    /// the photo the viewer shows (its message)
+    static VIEWER_AT: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    /// the chat, message and kind of the notification being posted
+    static LAST_NOTE: std::cell::Cell<(i64, i32, bool)> = const { std::cell::Cell::new((0, 0, false)) };
+}
+
+/// What the notification just posted is about: chat, message, a voice message
+pub fn last_note() -> (i64, i32, bool) {
+    LAST_NOTE.with(|n| n.get())
+}
+
+/// An answer written in a notification
+pub fn reply_from_note(chat: i64, mid: i32, text: &str) {
+    if !text.trim().is_empty() {
+        send(Cmd::SendTo(chat, text.to_string(), mid));
+    }
+}
+
+/// A voice message played from its notification
+pub fn play_from_note(chat: i64, mid: i32) {
+    send(Cmd::Listen(chat, mid));
+}
+
+/// The notification of a chat tapped: that chat opens
+pub fn open_from_note(ui: &Win, chat: i64) {
+    if chat != 0 && view().borrow().chats.iter().any(|c| c.id == chat) {
+        open_chat(ui, chat);
+    }
+}
+
+fn face(id: i64) -> Option<slint::Image> {
+    FACES.with(|f| f.borrow().get(&id).cloned())
 }
 
 fn view() -> Rc<RefCell<View>> {
@@ -78,6 +117,8 @@ fn chat_item(c: &ChatRow) -> NovaChat {
         out: c.out,
         initial: initial(&c.name).into(),
         hue: hue(c.id),
+        has_pic: face(c.id).is_some(),
+        pic: face(c.id).unwrap_or_default(),
     }
 }
 
@@ -121,6 +162,11 @@ fn msg_items(v: &View) -> Vec<NovaMsg> {
         out.push(NovaMsg {
             reply_who: reply_who.into(),
             reply_text: reply_text.into(),
+            reply_id: m.reply,
+            links: ModelRc::new(VecModel::from(m.links.iter().map(|u| NovaLink { site: site_of(u).into(), url: u.clone().into() }).collect::<Vec<_>>())),
+            play: m.play,
+            dur: if m.dur > 0 { format!("{}:{:02}", m.dur / 60, m.dur % 60).into() } else { "".into() },
+            reacts: ModelRc::new(VecModel::from(m.reacts.iter().map(|(e, n, mine)| NovaReact { e: e.clone().into(), n: *n, mine: *mine }).collect::<Vec<_>>())),
             fwd: m.fwd.clone().into(),
             file: m.file,
             rows: ModelRc::new(VecModel::from(rows)),
@@ -291,6 +337,124 @@ fn set_playing(ui: &Win, v: &View) {
     }
 }
 
+/// The list goes to a message and lights it up for a moment; one not
+/// loaded yet brings earlier pages first (a few at most)
+fn jump(ui: &Win, v: &View, id: i32) -> bool {
+    if !v.msgs.iter().any(|m| m.id == id) {
+        return false;
+    }
+    let app = ui.global::<Nova>();
+    app.set_jump_id(id);
+    app.set_jump_gen(app.get_jump_gen() + 1);
+    app.set_flash_id(id);
+    let w = ui.as_weak();
+    FLASH.with(|t| {
+        t.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(1400), move || {
+            if let Some(ui) = w.upgrade() {
+                ui.global::<Nova>().set_flash_id(0);
+            }
+        })
+    });
+    true
+}
+
+/// "github.com/cheipstudio-cmyk" out of an address
+fn site_of(u: &str) -> String {
+    let t = u.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("www.");
+    let t = t.trim_end_matches('/');
+    if t.chars().count() > 48 { format!("{}…", t.chars().take(47).collect::<String>()) } else { t.to_string() }
+}
+
+fn mmss(s: f64) -> String {
+    let s = s.max(0.0) as i64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// A video in the player, music in the bar over the chat
+fn play_media(ui: &Win, path: &str, kind: i32, title: &str) {
+    let Some(h) = HOST.get() else {
+        toast(ui, &tg::tr("Playing is not available here"));
+        return;
+    };
+    let app = ui.global::<Nova>();
+    // one sound at a time
+    {
+        let vw = view();
+        let mut v = vw.borrow_mut();
+        if v.playing.take().is_some() {
+            (h.stop)();
+            set_playing(ui, &v);
+        }
+    }
+    if kind == 2 {
+        if app.get_audio_on() {
+            (h.stop)();
+            app.set_audio_on(false);
+        }
+        if !(h.video_open)(ui, path) {
+            toast(ui, &tg::tr("This video cannot be played"));
+            return;
+        }
+        app.set_video_on(true);
+        let w = ui.as_weak();
+        VIDEO_TICK.with(|t| {
+            t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(250), move || {
+                let Some(ui) = w.upgrade() else { return };
+                let app = ui.global::<Nova>();
+                if !app.get_video_on() {
+                    VIDEO_TICK.with(|t| t.stop());
+                    return;
+                }
+                let (pos, len, playing) = (h.video_state)();
+                app.set_video_playing(playing);
+                app.set_video_pos(if len > 0.0 { (pos / len).clamp(0.0, 1.0) as f32 } else { 0.0 });
+                app.set_video_time(format!("{} / {}", mmss(pos), mmss(len)).into());
+            })
+        });
+        return;
+    }
+    if !(h.play)(path) {
+        toast(ui, &tg::tr("This file cannot be played"));
+        return;
+    }
+    app.set_audio_title(title.into());
+    app.set_audio_on(true);
+    app.set_audio_playing(true);
+    let w = ui.as_weak();
+    AUDIO_TICK.with(|t| {
+        t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(250), move || {
+            let Some(ui) = w.upgrade() else { return };
+            let app = ui.global::<Nova>();
+            if !app.get_audio_on() {
+                AUDIO_TICK.with(|t| t.stop());
+                return;
+            }
+            let (pos, len, going) = (h.play_pos)();
+            if !going && app.get_audio_playing() && pos >= len - 0.5 {
+                app.set_audio_playing(false);
+                app.set_audio_pos(0.0);
+                return;
+            }
+            app.set_audio_pos(if len > 0.0 { (pos / len).clamp(0.0, 1.0) as f32 } else { 0.0 });
+            app.set_audio_time(format!("{} / {}", mmss(pos), mmss(len)).into());
+        })
+    });
+}
+
+/// The viewer on the photo of message `mid`, with its place among the
+/// photos of the chat that are on screen
+fn show_photo(ui: &Win, v: &View, mid: i32) {
+    let ids: Vec<i32> = v.msgs.iter().filter(|m| v.photos.contains_key(&m.id)).map(|m| m.id).collect();
+    let Some(i) = ids.iter().position(|x| *x == mid) else { return };
+    let app = ui.global::<Nova>();
+    if let Some(img) = v.photos.get(&mid) {
+        app.set_viewer(img.clone());
+    }
+    app.set_viewer_count(ids.len() as i32);
+    app.set_viewer_index(i as i32);
+    VIEWER_AT.with(|c| c.set(mid));
+}
+
 /// A chat on screen (from the list, from a contact, from sharing)
 fn open_chat(ui: &Win, id: i64) {
     let app = ui.global::<Nova>();
@@ -317,6 +481,13 @@ fn open_chat(ui: &Win, id: i64) {
     app.set_chat_initial(initial(&c.name).into());
     app.set_chat_hue(hue(id));
     app.set_chat_kind(c.kind);
+    app.set_chat_has_pic(face(id).is_some());
+    app.set_chat_muted(c.muted);
+    app.set_chat_blocked(false);
+    app.set_chat_menu(false);
+    app.set_chat_ask(0);
+    app.set_chat_pic(face(id).unwrap_or_default());
+    app.set_profile_open(false);
     app.set_more(false);
     app.set_loading(true);
     // a channel is for reading
@@ -381,6 +552,9 @@ fn on_event(ui: &Win, view: &Rc<RefCell<View>>, e: Ev, notify: fn(&Win, &str, &s
         }
         Ev::Chats(rows) => {
             v.chats = rows;
+            if let Some(c) = v.chats.iter().find(|c| c.id == v.open) {
+                app.set_chat_muted(c.muted);
+            }
             app.set_chats_loaded(true);
             push_chats(ui, &v);
             if app.get_picking() > 0 {
@@ -399,6 +573,17 @@ fn on_event(ui: &Win, view: &Rc<RefCell<View>>, e: Ev, notify: fn(&Win, &str, &s
                 all.append(&mut v.msgs);
                 v.msgs = all;
                 push_msgs(ui, &v, false);
+                let (want, left) = JUMP.with(|j| j.get());
+                if want > 0 {
+                    if jump(ui, &v, want) {
+                        JUMP.with(|j| j.set((0, 0)));
+                    } else if left > 0 && more {
+                        JUMP.with(|j| j.set((want, left - 1)));
+                        send(Cmd::Older);
+                    } else {
+                        JUMP.with(|j| j.set((0, 0)));
+                    }
+                }
             } else {
                 app.set_chat_name(name.into());
                 app.set_chat_sub(sub.into());
@@ -449,7 +634,75 @@ fn on_event(ui: &Win, view: &Rc<RefCell<View>>, e: Ev, notify: fn(&Win, &str, &s
                 }
             }
         }
-        Ev::Notify(title, text) => notify(ui, &title, &text),
+        Ev::Media(_mid, path, kind, title) => {
+            drop(v);
+            play_media(ui, &path, kind, &title);
+        }
+        Ev::Left(id) => {
+            v.chats.retain(|c| c.id != id);
+            if v.open == id {
+                v.open = 0;
+                app.set_chatting(false);
+            }
+            push_chats(ui, &v);
+        }
+        Ev::Notify(title, text, chat, mid, voice) => {
+            LAST_NOTE.with(|n| n.set((chat, mid, voice)));
+            notify(ui, &title, &text);
+        }
+        Ev::Play(path) => {
+            if let Some(h) = HOST.get() {
+                (h.play)(&path);
+            }
+        }
+        Ev::Avatar(id, path) => {
+            let Ok(img) = slint::Image::load_from_path(std::path::Path::new(&path)) else { return };
+            FACES.with(|f| f.borrow_mut().insert(id, img.clone()));
+            if id == 0 {
+                app.set_me_pic(img);
+                app.set_me_has_pic(true);
+                return;
+            }
+            if v.open == id {
+                app.set_chat_pic(img.clone());
+                app.set_chat_has_pic(true);
+            }
+            // only that row of the list changes
+            let model = app.get_chats();
+            let sid: slint::SharedString = id.to_string().into();
+            if let Some(i) = (0..model.row_count()).find(|i| model.row_data(*i).is_some_and(|r| r.id == sid)) {
+                if let Some(mut r) = model.row_data(i) {
+                    r.pic = img;
+                    r.has_pic = true;
+                    model.set_row_data(i, r);
+                }
+            }
+        }
+        Ev::Profile(p) => {
+            if p.id == v.open && p.id != 0 {
+                app.set_chat_blocked(p.blocked);
+            }
+            if !app.get_profile_open() {
+                return;
+            }
+            app.set_profile_name(p.name.clone().into());
+            app.set_profile_sub(p.sub.clone().into());
+            app.set_profile_about(p.about.clone().into());
+            app.set_profile_mine(p.mine);
+            app.set_profile_initial(initial(&p.name).into());
+            app.set_profile_hue(hue(p.id));
+            if p.photo.is_empty() {
+                // the small photo while the big one comes
+                if let Some(img) = face(p.id) {
+                    app.set_profile_pic(img);
+                    app.set_profile_has_pic(true);
+                }
+            } else if let Ok(img) = slint::Image::load_from_path(std::path::Path::new(&p.photo)) {
+                app.set_profile_pic(img);
+                app.set_profile_has_pic(true);
+            }
+            app.set_profile_busy(false);
+        }
         Ev::Sent => {
             v.reply = 0;
             app.set_reply_id(0);
@@ -500,6 +753,13 @@ fn on_event(ui: &Win, view: &Rc<RefCell<View>>, e: Ev, notify: fn(&Win, &str, &s
             app.set_call_incoming(c.incoming);
             app.set_call_state(c.state);
             app.set_call_muted(c.muted);
+            app.set_call_has_pic(face(c.chat).is_some());
+            app.set_call_pic(face(c.chat).unwrap_or_default());
+            if first {
+                app.set_call_small(false);
+                // a call I make opens whole; one coming in may start as a card
+                app.set_call_full(!c.incoming);
+            }
             app.set_call_on(true);
             if let Some(h) = HOST.get() {
                 // ringing here: the phone rings until answered or declined
@@ -531,6 +791,7 @@ fn on_event(ui: &Win, view: &Rc<RefCell<View>>, e: Ev, notify: fn(&Win, &str, &s
             }
             app.set_call_state(6);
             app.set_call_end(why.into());
+            app.set_call_small(false);
             app.set_call_speaker(false);
             let w = ui.as_weak();
             slint::Timer::single_shot(std::time::Duration::from_millis(1800), move || {
@@ -600,7 +861,7 @@ pub fn demo(ui: &Win) {
     let chats = vec![
         c(1, "Saved Messages", "Photo, cover idea for the 735", 300, 0, 4, true, true),
         c(2, "Cheip OS", "Marco: aarch64 build is green on my Poco", 420, 12, 1, true, false),
-        c(3, "Ghofran", "Porto io il pane, tu pensa al dolce", 3600, 2, 0, false, false),
+        c(3, "Tom", "Porto io il pane, tu pensa al dolce", 3600, 2, 0, false, false),
         c(4, "Fred", "The pins look right now, thanks", 3 * 3600, 0, 0, false, true),
         c(5, "postmarketOS", "v25.12 is out with new device ports", 26 * 3600, 48, 2, false, false),
         c(6, "Second Dream", "Voice message", 2 * 86400, 0, 1, false, false),
@@ -631,9 +892,9 @@ pub fn demo(ui: &Win) {
     ];
     // a voice message, an answer, a file to save, a bot's buttons
     msgs.push(MsgRow { voice: true, secs: 14, wave: tg::unpack_wave(&tg::pack_wave(&[3, 8, 14, 20, 26, 31, 22, 12, 18, 27, 30, 24, 15, 9, 16, 23, 28, 19, 11, 6, 13, 21, 25, 17, 10, 7, 12, 9, 5, 3])), media: "Voice message".into(), ..m(7, false, "", 300, "Lena", "") });
-    msgs.push(MsgRow { reply: 7, ..m(8, true, "Sounds good, the modem patch goes in 0.6.35", 240, "", "") });
-    msgs.push(MsgRow { file: true, ..m(9, false, "", 200, "Marco", "File: lumia-735-modem.log") });
-    msgs.push(MsgRow { keys: 1, buttons: vec![vec!["Changelog".into(), "Download".into()], vec!["Open the site".into()]], ..m(10, false, "Cheip OS 0.6.35 is ready for testing.", 120, "Cheip Bot", "") });
+    msgs.push(MsgRow { reply: 7, reacts: vec![("🔥".into(), 4, true), ("👍".into(), 2, false)], ..m(8, true, "Sounds good, the modem patch goes in 0.6.37", 240, "", "") });
+    msgs.push(MsgRow { file: true, reacts: vec![("❤️".into(), 3, false)], ..m(9, false, "", 200, "Marco", "File: lumia-735-modem.log") });
+    msgs.push(MsgRow { links: vec!["https://cheipstudio.org/cheip-os".into()], keys: 1, buttons: vec![vec!["Changelog".into(), "Download".into()], vec!["Open the site".into()]], ..m(10, false, "Cheip OS 0.6.37 is ready for testing: cheipstudio.org/cheip-os", 120, "Cheip Bot", "") });
     msgs.insert(3, MsgRow { id: 30, service: true, text: "Lena pinned a message".into(), day: tg::day_label(now - 87000), date: now - 87000, ..Default::default() });
     let app = ui.global::<Nova>();
     app.set_auth(if std::env::var("NOVA_DEMO").as_deref() == Ok("login") { 1 } else { 4 });
@@ -906,6 +1167,182 @@ pub fn wire(ui: &Win, notify: fn(&Win, &str, &str)) {
             set_reply(&ui, id);
         }
     });
+    // ---- reactions, answering with a pull, quotes, who a chat is ----
+    app.on_react(|id, e| send(Cmd::React(id, e.to_string())));
+    let w = ui.as_weak();
+    app.on_react_selected(move |e| {
+        let Some(ui) = w.upgrade() else { return };
+        let id = view().borrow().sel.iter().next().copied();
+        clear_sel(&ui);
+        if let Some(id) = id {
+            // the same reaction again takes it away
+            let mine = view().borrow().msgs.iter().find(|m| m.id == id).is_some_and(|m| m.reacts.iter().any(|(x, _, me)| *me && x.as_str() == e.as_str()));
+            send(Cmd::React(id, if mine { String::new() } else { e.to_string() }));
+        }
+    });
+    let w = ui.as_weak();
+    app.on_reply_to(move |id| {
+        if let Some(ui) = w.upgrade() {
+            set_reply(&ui, id);
+        }
+    });
+    let w = ui.as_weak();
+    app.on_jump(move |id| {
+        let Some(ui) = w.upgrade() else { return };
+        if id <= 0 {
+            return;
+        }
+        let found = jump(&ui, &view().borrow(), id);
+        if !found {
+            let app = ui.global::<Nova>();
+            if app.get_more() {
+                JUMP.with(|j| j.set((id, 6)));
+                toast(&ui, &tg::tr("Looking for the message"));
+                send(Cmd::Older);
+            } else {
+                toast(&ui, &tg::tr("That message is no longer here"));
+            }
+        }
+    });
+    let w = ui.as_weak();
+    app.on_profile_show(move || {
+        let Some(ui) = w.upgrade() else { return };
+        let app = ui.global::<Nova>();
+        let id = view().borrow().open;
+        app.set_profile_name(app.get_chat_name());
+        app.set_profile_sub("".into());
+        app.set_profile_about("".into());
+        app.set_profile_mine(false);
+        app.set_profile_initial(app.get_chat_initial());
+        app.set_profile_hue(app.get_chat_hue());
+        app.set_profile_has_pic(face(id).is_some());
+        app.set_profile_pic(face(id).unwrap_or_default());
+        app.set_profile_busy(true);
+        app.set_profile_open(true);
+        send(Cmd::Profile(id));
+    });
+    let w = ui.as_weak();
+    app.on_my_profile(move || {
+        let Some(ui) = w.upgrade() else { return };
+        let app = ui.global::<Nova>();
+        app.set_profile_name(app.get_me());
+        app.set_profile_sub("".into());
+        app.set_profile_about("".into());
+        app.set_profile_mine(true);
+        app.set_profile_initial(app.get_me_initial());
+        app.set_profile_hue(0);
+        app.set_profile_has_pic(face(0).is_some());
+        app.set_profile_pic(face(0).unwrap_or_default());
+        app.set_profile_busy(true);
+        app.set_profile_open(true);
+        send(Cmd::Profile(0));
+    });
+    let w = ui.as_weak();
+    app.on_set_photo(move || {
+        let Some(ui) = w.upgrade() else { return };
+        let Some(h) = HOST.get() else {
+            toast(&ui, &tg::tr("Choosing a photo is not available here"));
+            return;
+        };
+        let w2 = ui.as_weak();
+        (h.pick)(&ui, Box::new(move |paths| {
+            if paths.is_empty() {
+                return;
+            }
+            if let Some(p) = paths.into_iter().find(|p| {
+                let l = p.to_lowercase();
+                l.ends_with(".jpg") || l.ends_with(".jpeg") || l.ends_with(".png")
+            }) {
+                send(Cmd::SetPhoto(p));
+            } else if let Some(ui) = w2.upgrade() {
+                // a picture Telegram does not take as a profile photo: said,
+                // not silently ignored
+                toast(&ui, &tg::tr("Pick a JPG or PNG picture"));
+            }
+        }));
+    });
+    // ---- photos, videos and music, played here ----
+    let w = ui.as_weak();
+    app.on_viewer_at(move |mid| {
+        if let Some(ui) = w.upgrade() {
+            show_photo(&ui, &view().borrow(), mid);
+        }
+    });
+    let w = ui.as_weak();
+    app.on_viewer_step(move |d| {
+        let Some(ui) = w.upgrade() else { return };
+        let vw = view();
+        let v = vw.borrow();
+        let ids: Vec<i32> = v.msgs.iter().filter(|m| v.photos.contains_key(&m.id)).map(|m| m.id).collect();
+        let at = VIEWER_AT.with(|c| c.get());
+        let Some(i) = ids.iter().position(|x| *x == at) else { return };
+        let j = i as i32 + d.signum();
+        if j >= 0 && (j as usize) < ids.len() {
+            show_photo(&ui, &v, ids[j as usize]);
+        }
+    });
+    app.on_watch(|mid| send(Cmd::Watch(mid)));
+    let w = ui.as_weak();
+    app.on_open_link(move |u| {
+        let Some(ui) = w.upgrade() else { return };
+        // a t.me link of a chat or a person opens it here
+        if let Some(name) = u.strip_prefix("https://t.me/").map(|n| n.split(['/', '?']).next().unwrap_or("").to_string()).filter(|n| !n.is_empty() && !n.starts_with('+') && n != "joinchat") {
+            send(Cmd::OpenName(name));
+            return;
+        }
+        match HOST.get() {
+            Some(h) => (h.open_url)(&ui, &u),
+            None => copy_text(&u),
+        }
+    });
+    app.on_video_toggle(|| {
+        if let Some(h) = HOST.get() {
+            (h.video_toggle)();
+        }
+    });
+    app.on_video_seek(|f| {
+        if let Some(h) = HOST.get() {
+            (h.video_seek)(f);
+        }
+    });
+    let w = ui.as_weak();
+    app.on_video_close(move || {
+        if let Some(h) = HOST.get() {
+            (h.video_close)();
+        }
+        if let Some(ui) = w.upgrade() {
+            ui.global::<Nova>().set_video_on(false);
+        }
+    });
+    let w = ui.as_weak();
+    app.on_audio_toggle(move || {
+        let (Some(ui), Some(h)) = (w.upgrade(), HOST.get()) else { return };
+        let app = ui.global::<Nova>();
+        let now = !app.get_audio_playing();
+        (h.pause)(!now);
+        app.set_audio_playing(now);
+    });
+    let w = ui.as_weak();
+    app.on_audio_close(move || {
+        let (Some(ui), Some(h)) = (w.upgrade(), HOST.get()) else { return };
+        (h.stop)();
+        ui.global::<Nova>().set_audio_on(false);
+    });
+    // ---- the chat's own menu ----
+    let w = ui.as_weak();
+    app.on_chat_menu_open(move || {
+        let Some(ui) = w.upgrade() else { return };
+        ui.global::<Nova>().set_chat_menu(true);
+        // whether the person is blocked comes with their profile
+        let id = view().borrow().open;
+        if ui.global::<Nova>().get_chat_kind() == 0 || ui.global::<Nova>().get_chat_kind() == 3 {
+            send(Cmd::Profile(id));
+        }
+    });
+    app.on_chat_mute(|on| send(Cmd::MuteChat(view().borrow().open, on)));
+    app.on_chat_block(|on| send(Cmd::Block(view().borrow().open, on)));
+    app.on_chat_clear(|| send(Cmd::Clear(view().borrow().open)));
+    app.on_chat_leave(|| send(Cmd::Leave(view().borrow().open)));
     // ---- a chat chosen: to share into, or to forward to ----
     let w = ui.as_weak();
     app.on_pick(move |id| {
@@ -1142,6 +1579,14 @@ pub struct Host {
     pub stop: fn(),
     /// the ring of a call coming in, on and off
     pub ring: fn(bool),
+    /// a video in Novagram's player: open (false when it cannot play),
+    /// play or pause, go to a point (0 to 1), close, and where it is
+    /// (seconds, length, playing)
+    pub video_open: fn(&Win, &str) -> bool,
+    pub video_toggle: fn(),
+    pub video_seek: fn(f32),
+    pub video_close: fn(),
+    pub video_state: fn() -> (f64, f64, bool),
     /// a call comes in: the screen lights up
     pub wake: fn(&Win),
     /// the call's sound through the loudspeaker (or the earpiece)

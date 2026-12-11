@@ -77,3 +77,6 @@ CONFIG_NFT_NAT=m
 CONFIG_NFT_MASQ=m
 CONFIG_NFT_COMPAT=m
 CONFIG_QCOM_QFPROM=y
+# audio: WCD937x codec on SoundWire (the rest of the Qualcomm audio stack is =m in defconfig)
+CONFIG_SND_SOC_WCD937X_SDW=m
+CONFIG_SND_SOC_AW87390=m

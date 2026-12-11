@@ -281,7 +281,9 @@ fn idle_states() -> Vec<String> {
 
 /// Graphics overclock offered: the device tree the helper patches is there
 fn gpu_oc_available() -> bool {
-    std::path::Path::new("/boot/qcom-msm8926-microsoft-superman-lte.dtb").exists()
+    ["qcom-msm8926-microsoft-superman-lte.dtb", "qcom-msm8926-microsoft-tesla.dtb", "qcom-msm8226-microsoft-dempsey.dtb", "qcom-msm8226-microsoft-makepeace.dtb"]
+        .iter()
+        .any(|d| std::path::Path::new("/boot").join(d).exists())
 }
 
 /// Graphics overclock armed: the helper's flag (live), the pref (demo)
@@ -363,6 +365,19 @@ fn danger(k: &str, t: &str, sub: &str) -> SRow {
 /// A feature this device can't do yet: shown, switched off, the reason under it
 fn off(t: &str, reason: &str) -> SRow {
     row(9, "", t, reason, "".into(), false, 0.0)
+}
+/// Settings > About, at the bottom: everyone helping on GitHub (ports,
+/// apps, translations, testing). Names are not translated
+fn credit_rows() -> Vec<SRow> {
+    let people = crate::credits::people();
+    if people.is_empty() {
+        return vec![];
+    }
+    let mut v = vec![h("Credits"), note("Cheip OS is made with people who port it to their phones, build apps, translate and test. Thank you!")];
+    for p in people {
+        v.push(SRow { kind: 3, key: "".into(), title: p.who.into(), subtitle: p.did.into(), glyph: "".into(), on: false, value: 0.0 });
+    }
+    v
 }
 fn note(t: &str) -> SRow {
     row(8, "", t, "", "".into(), false, 0.0)
@@ -782,7 +797,7 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
             v.extend([
                 h("Performance"),
                 if sysg.get_eco_on() {
-                    val("", "Battery Saver on", "2 cores, a lower top speed and slower graphics, until you turn it off")
+                    val("", "Battery Saver on", &format!("{}, {}", crate::system::saver_words(), crate::i18n::tr("slower graphics, until you turn it off")))
                 } else {
                     {
                         let steps = cpu_steps(st);
@@ -818,6 +833,11 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
             } else {
                 val("", "Deep sleep", &format!("On: the processor rests between tasks ({})", deep.join(", ")))
             });
+            // sleep with the screen off: only phones whose device ships it
+            #[cfg(feature = "native")]
+            if crate::ctl_sleep::available() {
+                v.push(sw("x:autosleep", "Sleep with the screen off", "Much longer battery. Messages and notifications arrive when the phone wakes up", pb(st, "autosleep", true)));
+            }
             v.extend([
                 h("More"),
                 nav("nav:reset", "Reset options", "", i.get_restart()),
@@ -860,6 +880,7 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
         "developer" => ("Developer options".into(), vec![
             sw("p:fps", "Show frame rate", "Frames per second and renderer, in a corner", pb(st, "fps", false)),
             sw("ch:test", "Test updates", "New builds first, may have bugs", if st.live { crate::update::channel() == "test" } else { pb(st, "ch_test", false) }),
+            sw("x:remote", "USB repair access", "Lets the Cheip OS developer connect over the USB cable with his key, to fix this phone. From the next start", std::path::Path::new("/var/lib/cheip/remote-on").exists()),
         ]),
         "about" => {
             let sysg = ui.global::<Sys>();
@@ -881,7 +902,7 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
                 val("", "System", arch),
                 val("", "Kernel", &sysg.get_kernel()),
                 val("act:build", "Build number", &format!("cheip-{}-mainline", crate::controller::VERSION)),
-            ])
+            ].into_iter().chain(credit_rows()).collect())
         }
         _ => (page.to_string(), vec![]),
     }
@@ -1638,6 +1659,12 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
                 }
                 toast(&ui, if on { "Deep sleep on from the next restart" } else { "Deep sleep off from the next restart" });
             }
+        } else if key == "x:autosleep" {
+            if let Some(st) = shared() {
+                let mut s = st.borrow_mut();
+                s.store.data.prefs.insert("autosleep".into(), if on { "1" } else { "0" }.into());
+                s.store.save();
+            }
         } else if key == "x:gpuoc" {
             // Graphics overclock: in the device tree, used from the next
             // start, with the same crash guard as before (oc-gpu-testing)
@@ -1653,6 +1680,8 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
                 }
                 toast(&ui, if on { "Graphics overclock on from the next restart" } else { "Graphics overclock off from the next restart" });
             }
+        } else if key == "x:remote" {
+            crate::system::flag("remote-on", on);
         } else if key == "x:overclock" {
             if let Some(st) = shared() {
                 let mut s = st.borrow_mut();

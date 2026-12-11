@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -115,7 +115,13 @@ jobs:
           test -f /tmp/stable/dist-cheip-os-ota.tar
           tar -C site/ota/stable -xf /tmp/stable/dist-cheip-os-ota.tar
           mkdir -p site/ota/stable/noarch && cp site/ota/stable/armv7/postmarketos-ui-cheip-*.apk site/ota/stable/noarch/ 2>/dev/null || true
-          rm -rf site/os && tar -C site -xf /tmp/stable/dist-cheip-os-web.tar --exclude=os/boot
+          # the image of the stable release, keeping site/os/boot: the Lumia
+          # boot files live in the repository there (a plain rm -rf took
+          # them away whenever stable and test differed: "emmc_appsboot.mbn
+          # is not on the site yet (404)", 10/12)
+          find site/os -mindepth 1 -maxdepth 1 ! -name boot -exec rm -rf {} +
+          tar -C site -xf /tmp/stable/dist-cheip-os-web.tar --exclude=os/boot
+          test -s site/os/boot/emmc_appsboot.mbn && test -s site/os/boot/BootShim.efi
           echo "stable: $STABLE, test: $(grep -o '"version": *"[^"]*"' site/ota/test/manifest.json 2>/dev/null)"
       - uses: actions/configure-pages@v5
       # Ports in progress: device folders on main and open pull requests

@@ -84,7 +84,7 @@ pub fn of(app: &str) -> Vec<(&'static str, &'static str, &'static str)> {
         "camera" => vec![CAM, MIC],
         "browser" => vec![NET],
         "mail" | "novagram" | "store" => vec![NET, NOTIF],
-        "weather" | "radio" | "maps" => vec![NET],
+        "weather" | "radio" | "maps" | "code" => vec![NET],
         "phone" | "messages" | "calendar" | "files" | "settings" => vec![NOTIF],
         _ => vec![],
     }

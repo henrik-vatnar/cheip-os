@@ -21,7 +21,7 @@ LIT = r'"((?:[^"\\]|\\.)*)"'
 
 def SLINT():
     # the shell's own screens and the apps it holds inside (Novagram, Maps)
-    return sorted(glob.glob(os.path.join(UI, "*.slint"))) + [os.path.join(ROOT, "apps", a, "ui", "app.slint") for a in ("novagram", "maps")]
+    return sorted(glob.glob(os.path.join(UI, "*.slint"))) + [os.path.join(ROOT, "apps", a, "ui", "app.slint") for a in ("novagram", "maps", "code")]
 
 def visible(s):
     return re.search(r"[A-Za-z]{2}", s) is not None and not re.match(r"^M-?[0-9.]", s)

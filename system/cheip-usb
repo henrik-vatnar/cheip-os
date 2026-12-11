@@ -27,6 +27,9 @@ mtp_start() {
 	# init script): with uid 10000 hard coded, the PC wrote into a home that
 	# Files never showed
 	U=$(sed -n 's/^cheip_user="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/conf.d/cheip-shell 2>/dev/null)
+	# the first user in wheel that is not root (with root listed first the
+	# PC wrote into /root, which Music and Files never show: #150)
+	[ -n "$U" ] || U=$(getent group wheel | cut -d: -f4 | tr ',' '\n' | grep -v '^root$' | head -n 1)
 	[ -n "$U" ] || U=$(getent group wheel | cut -d: -f4 | cut -d, -f1)
 	UID_=$(id -u "$U" 2>/dev/null || echo 10000); GID_=$(id -g "$U" 2>/dev/null || echo 10000)
 	H=$(getent passwd "$U" | cut -d: -f6)

@@ -71,7 +71,23 @@
       "revert": {
         "en": "`fastboot set_active b` starts the OS on slot b again. To put slot a back, flash your dtbo_a and OP_a backups.",
         "it": "`fastboot set_active b` fa ripartire il sistema dello slot b. Per rimettere a posto lo slot a, riscrivi le copie di dtbo_a e OP_a."
-      }
+      },
+      "flash": [
+        {
+          "partition": "dtbo_a",
+          "zero": 4096
+        },
+        {
+          "partition": "OP_a",
+          "file": "lg-mh2lm.img"
+        },
+        {
+          "partition": "boot_a",
+          "file": "boot.img"
+        }
+      ],
+      "active": "a",
+      "then": "reboot"
     }
   }
 }

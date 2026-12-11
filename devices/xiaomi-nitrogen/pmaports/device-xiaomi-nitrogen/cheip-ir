@@ -1,54 +1,82 @@
 #!/usr/bin/env python3
 """TV remote for the infrared blaster (/dev/lirc*).
 
-  cheip-ir list                 brand names, one per line
-  cheip-ir send <brand> <key>   key: power volup voldown mute chup chdown
+  cheip-ir list                      the TVs: yours first, then the brands, then
+                                     "Other brand" (every code set, to find which works)
+  cheip-ir sets <tv>                 its code sets, one per line: number, name, mark
+                                     (mark: ok, bad or empty)
+  cheip-ir send <tv> <key> [set]     key: power volup voldown mute chup chdown.
+                                     Without a set: the first marked ok, else the first
+  cheip-ir mark <tv> <set> ok|bad|clear
+  cheip-ir cands [tv]                the codes to try, best first: your brand's, then all the
+                                     others by how many remotes use them. One per line: id, name
+  cheip-ir try <id> <key>            send one key of one of those codes
+  cheip-ir custom save <name> <id> <key>...
+                                     keep that code for the listed keys, as your own TV
+  cheip-ir custom add <name> <protocol> <address> <power> [volup voldown mute chup chdown]
+                                     protocol: nec necext samsung rc5 sirc rc6; numbers in
+                                     hex ("04", "0x04"; two bytes for necext: "04 F4");
+                                     "-" leaves a key out
+  cheip-ir custom del <name>
 
-The codes are the public TV codes of each protocol (NEC, Samsung32, Sony
-SIRC, Philips RC5).
+The codes are in /usr/share/cheip/ir-codes.json (public TV codes, see
+devices/xiaomi-nitrogen/build/make-ir-codes.py). Your own TVs and the marks
+are in ~/.local/share/cheip/ir-user.json.
 """
 import fcntl
 import glob
+import json
 import os
 import struct
 import sys
 
 KEYS = ("power", "volup", "voldown", "mute", "chup", "chdown")
+OTHER = "Other brand (try all)"
 
-# brand: protocol, address, one command per key (in KEYS order)
-TVS = {
-    "Samsung": ("samsung", 0x07, (0x02, 0x07, 0x0B, 0x0F, 0x12, 0x10)),
-    "LG":      ("nec",     0x04, (0x08, 0x02, 0x03, 0x09, 0x00, 0x01)),
-    "Sony":    ("sirc",    0x01, (21, 18, 19, 20, 16, 17)),
-    "Philips": ("rc5",     0x00, (12, 16, 17, 13, 32, 33)),
-    "Toshiba": ("nec",     0x40, (0x12, 0x1A, 0x1E, 0x10, 0x1B, 0x1F)),
-}
+DB = os.environ.get("CHEIP_IR_DB", "/usr/share/cheip/ir-codes.json")
+# your own TVs and marks: in the home of whoever runs the helper (the shell's user)
+USER = os.environ.get("CHEIP_IR_USER") or os.path.join(
+    os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "cheip", "ir-user.json")
+TOGGLE = os.environ.get("CHEIP_IR_TOGGLE", "/run/cheip-ir-toggle")
 
-CARRIER = {"nec": 38000, "samsung": 38000, "sirc": 40000, "rc5": 36000}
+CARRIER = {"nec": 38000, "necext": 38000, "samsung": 38000, "sirc": 40000, "sirc15": 40000,
+           "sirc20": 40000, "rc5": 36000, "rc6": 36000}
+PROTOCOLS = ("nec", "necext", "samsung", "rc5", "sirc", "rc6")
+# bytes of address and of a command per protocol, as in the code files
+WIDTH = {"nec": (1, 1), "necext": (2, 2), "samsung": (1, 1), "rc5": (1, 1),
+         "sirc": (1, 1), "sirc15": (1, 1), "sirc20": (2, 1), "rc6": (1, 1)}
 
 LIRC_GET_FEATURES = 0x80046900
 LIRC_SET_SEND_CARRIER = 0x40046913
 LIRC_SET_SEND_DUTY_CYCLE = 0x40046915
 LIRC_CAN_SEND_PULSE = 0x02
 
-# Durations below are microseconds, alternately LED on and off, ending on "on"
 
+class Fail(Exception):
+    pass
+
+
+# Durations below are microseconds, alternately LED on and off, ending on "on"
 
 def nec(address, command, samsung=False):
     """NEC and Samsung32: 32 bits, lowest first; the length of the gap is the bit"""
-    data = bytes((address, address if samsung else address ^ 0xFF, command, command ^ 0xFF))
-    out = [4500 if samsung else 9000, 4500]
+    return nec_bytes((address, address if samsung else address ^ 0xFF, command, command ^ 0xFF),
+                     (4500 if samsung else 9000, 4500))
+
+
+def nec_bytes(data, lead=(9000, 4500)):
+    out = list(lead)
     for byte in data:
         for i in range(8):
             out += [560, 1690 if byte >> i & 1 else 560]
     return out + [560]
 
 
-def sirc(address, command):
-    """Sony 12 bit: 7 command + 5 address, lowest first; sent 3 times, 45 ms apart"""
+def sirc(bits, address, command):
+    """Sony: 7 command bits then the address, lowest first; sent 3 times, 45 ms apart"""
     frame = [2400]
     value = command | address << 7
-    for i in range(12):
+    for i in range(7 + bits):
         frame += [600, 1200 if value >> i & 1 else 600]
     gap = 45000 - sum(frame)
     return frame + [gap] + frame + [gap] + frame
@@ -56,7 +84,7 @@ def sirc(address, command):
 
 def rc5(address, command, toggle):
     """RC5: 14 Manchester bits of 2 x 889 us; a 1 is off then on"""
-    value = 0b11 << 12 | toggle << 11 | address << 6 | command
+    value = 0b11 << 12 | toggle << 11 | (address & 31) << 6 | (command & 63)
     halves = []
     for i in range(13, -1, -1):
         bit = value >> i & 1
@@ -71,28 +99,161 @@ def rc5(address, command, toggle):
     return out if last else out[:-1]
 
 
+def rc6(address, command, toggle):
+    """RC6 mode 0: leader, start bit, 3 mode bits, a double length toggle bit,
+    8 address and 8 command bits, most significant first; a 1 is on then off"""
+    cells = [(1, 444), (0, 444), (0, 444), (0, 444), (toggle, 889)]
+    cells += [(address >> i & 1, 444) for i in range(7, -1, -1)]
+    cells += [(command >> i & 1, 444) for i in range(7, -1, -1)]
+    levels = []
+    for bit, w in cells:
+        levels += [(1, w), (0, w)] if bit else [(0, w), (1, w)]
+    out = [2666, 889]            # leader: pulse, space
+    for level, w in levels:
+        on_next = len(out) % 2 == 0      # the next entry is a pulse
+        if bool(level) == on_next:
+            out.append(w)
+        else:
+            out[-1] += w
+    return out if len(out) % 2 == 1 else out[:-1]
+
+
 def next_toggle():
-    """RC5 flips one bit at each new press, or the TV takes it for a held key"""
-    path = "/run/cheip-ir-toggle"
-    toggle = 0 if os.path.exists(path) else 1
+    """RC5 and RC6 flip one bit at each new press, or the TV takes it for a held key"""
+    toggle = 0 if os.path.exists(TOGGLE) else 1
     if toggle:
-        open(path, "w").close()
+        open(TOGGLE, "w").close()
     else:
-        os.remove(path)
+        os.remove(TOGGLE)
     return toggle
 
 
-def signal(brand, key, toggle=0):
-    protocol, address, commands = TVS[brand]
-    command = commands[KEYS.index(key)]
-    if protocol == "sirc":
-        pulses = sirc(address, command)
-    elif protocol == "rc5":
-        pulses = rc5(address, command, toggle)
-    else:
-        pulses = nec(address, command, protocol == "samsung")
-    return CARRIER[protocol], pulses
+def signal(code_set, key):
+    """(carrier in Hz, pulse list) of one key of a code set"""
+    if key not in code_set["k"]:
+        raise Fail("This code set has no %s key" % key)
+    proto = code_set["p"]
+    cmd = code_set["k"][key]
+    if proto == "raw":
+        data = list(cmd)
+        return code_set.get("f", 38000), data if len(data) % 2 else data[:-1]
+    a = code_set["a"]
+    carrier = CARRIER[proto]
+    if proto == "nec":
+        return carrier, nec(a[0], cmd[0])
+    if proto == "necext":
+        return carrier, nec_bytes((a[0], a[1], cmd[0], cmd[1]))
+    if proto == "samsung":
+        return carrier, nec(a[0], cmd[0], True)
+    if proto == "sirc":
+        return carrier, sirc(5, a[0] & 31, cmd[0] & 127)
+    if proto == "sirc15":
+        return carrier, sirc(8, a[0] & 255, cmd[0] & 127)
+    if proto == "sirc20":
+        return carrier, sirc(13, (a[0] | a[1] << 8) & 8191, cmd[0] & 127)
+    if proto == "rc5":
+        return carrier, rc5(a[0], cmd[0], next_toggle())
+    if proto == "rc6":
+        return carrier, rc6(a[0], cmd[0], next_toggle())
+    raise Fail("Unknown protocol " + proto)
 
+
+# ---------- code library and user data ----------
+
+def load(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return default
+    except (OSError, ValueError):
+        return default
+
+
+def library():
+    data = load(DB, None)
+    if data is None:
+        raise Fail("No code library")
+    return data
+
+
+def user():
+    data = load(USER, {})
+    data.setdefault("custom", {})
+    data.setdefault("marks", {})
+    return data
+
+
+def save_user(data):
+    os.makedirs(os.path.dirname(USER), exist_ok=True)
+    tmp = USER + ".new"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, USER)
+
+
+def tvs():
+    lib = library()
+    u = user()
+    return list(u["custom"]) + list(lib["brands"]) + [OTHER]
+
+
+def sets_of(tv):
+    u = user()
+    if tv in u["custom"]:
+        return [u["custom"][tv]]
+    lib = library()
+    if tv == OTHER:
+        return lib["other"]
+    if tv in lib["brands"]:
+        return lib["brands"][tv]
+    raise Fail("Unknown TV " + tv)
+
+
+def candidates(tv):
+    """[(id, code set)]: the TV's own sets first, then every other one; each remote
+    once (the same power code is not offered twice)"""
+    lib = library()
+    out, seen = [], set()
+
+    def add(ident, code_set):
+        sig = json.dumps([code_set["p"], code_set.get("a"), code_set["k"].get("power")])
+        if sig not in seen:
+            seen.add(sig)
+            out.append((ident, code_set))
+    for i, code_set in enumerate(lib["brands"].get(tv, [])):
+        add("b:%s:%d" % (tv, i), code_set)
+    for i, code_set in enumerate(lib["other"]):
+        add("o:%d" % i, code_set)
+    return out
+
+
+def set_of_id(ident):
+    lib = library()
+    try:
+        kind, rest = ident.split(":", 1)
+        if kind == "o":
+            return lib["other"][int(rest)]
+        tv, index = rest.rsplit(":", 1)
+        return lib["brands"][tv][int(index)]
+    except (ValueError, KeyError, IndexError):
+        raise Fail("Unknown code " + ident)
+
+
+def mark_id(tv, code_set):
+    return "%s|%s" % (tv, code_set["l"])
+
+
+def marks(tv):
+    return [user()["marks"].get(mark_id(tv, s), "") for s in sets_of(tv)]
+
+
+def default_set(tv):
+    m = marks(tv)
+    return m.index("ok") if "ok" in m else 0
+
+
+# ---------- hardware ----------
 
 def transmitter():
     for path in sorted(glob.glob("/dev/lirc*")):
@@ -101,29 +262,134 @@ def transmitter():
         if features & LIRC_CAN_SEND_PULSE:
             return fd
         os.close(fd)
-    sys.exit("No infrared transmitter")
+    raise Fail("No infrared transmitter")
 
 
-def send(brand, key):
-    toggle = next_toggle() if TVS[brand][0] == "rc5" else 0
-    carrier, pulses = signal(brand, key, toggle)
+def emit(carrier, pulses):
     fd = transmitter()
-    fcntl.ioctl(fd, LIRC_SET_SEND_CARRIER, struct.pack("I", carrier))
-    fcntl.ioctl(fd, LIRC_SET_SEND_DUTY_CYCLE, struct.pack("I", 33))
-    os.write(fd, struct.pack(f"{len(pulses)}I", *pulses))
-    os.close(fd)
+    try:
+        fcntl.ioctl(fd, LIRC_SET_SEND_CARRIER, struct.pack("I", carrier))
+        fcntl.ioctl(fd, LIRC_SET_SEND_DUTY_CYCLE, struct.pack("I", 33))
+        os.write(fd, struct.pack(f"{len(pulses)}I", *pulses))
+    finally:
+        os.close(fd)
+
+
+# ---------- commands ----------
+
+def number(text):
+    try:
+        return int(text.replace("0x", "").replace("0X", ""), 16)
+    except ValueError:
+        raise Fail("%r is not a hex number" % text)
+
+
+def bytes_of(text, width):
+    """"04 F4" or "04F4" or "0x04": width bytes, as typed"""
+    parts = text.replace(",", " ").split()
+    if len(parts) == 1 and len(parts[0].replace("0x", "")) > 2:
+        t = parts[0].replace("0x", "")
+        parts = [t[i:i + 2] for i in range(0, len(t), 2)]
+    values = [number(p) for p in parts]
+    if not values or len(values) > width or any(v > 255 for v in values):
+        raise Fail("%r: give %d byte%s, 00 to FF" % (text, width, "" if width == 1 else "s"))
+    return values + [0] * (width - len(values))
+
+
+def custom_add(args):
+    if len(args) < 4 or len(args) > 9:
+        raise Fail(__doc__)
+    name, proto, address, power = args[:4]
+    name = name.strip()
+    if not name or name in tvs() or "|" in name or "\n" in name or len(name) > 30:
+        raise Fail("Pick another name (up to 30 letters, not one already used)")
+    if proto not in PROTOCOLS:
+        raise Fail("Protocol: " + ", ".join(PROTOCOLS))
+    wa, wc = WIDTH[proto]
+    code_set = {"p": proto, "a": bytes_of(address, wa), "k": {}}
+    for key, text in zip(KEYS, [power] + list(args[4:])):
+        if text not in ("-", ""):
+            code_set["k"][key] = bytes_of(text, wc)
+    code_set["l"] = "Yours"
+    u = user()
+    u["custom"][name] = code_set
+    save_user(u)
+
+
+def custom_save(args):
+    """custom save <name> <id> <key>...: the chosen code set, with only the keys that worked"""
+    if len(args) < 3:
+        raise Fail(__doc__)
+    name, ident, keys = args[0].strip(), args[1], args[2:]
+    if not name or name in tvs() or "|" in name or "\n" in name or len(name) > 30:
+        raise Fail("Pick another name (up to 30 letters, not one already used)")
+    if any(k not in KEYS for k in keys):
+        raise Fail("Unknown key")
+    source = set_of_id(ident)
+    kept = {k: source["k"][k] for k in keys if k in source["k"]}
+    if "power" not in kept:
+        raise Fail("Power must work first")
+    mine = {"p": source["p"], "k": kept, "l": "Yours"}
+    if "a" in source:
+        mine["a"] = source["a"]
+    if "f" in source:
+        mine["f"] = source["f"]
+    u = user()
+    u["custom"][name] = mine
+    save_user(u)
 
 
 def main(args):
-    if args == ["list"]:
-        print("\n".join(TVS))
-    elif len(args) == 3 and args[0] == "send" and args[1] in TVS and args[2] in KEYS:
-        try:
-            send(args[1], args[2])
-        except OSError as e:
-            sys.exit(f"Could not send: {e.strerror}")
-    else:
-        sys.exit(__doc__)
+    try:
+        if args == ["list"]:
+            print("\n".join(tvs()))
+        elif len(args) == 2 and args[0] == "sets":
+            for i, (s, m) in enumerate(zip(sets_of(args[1]), marks(args[1]))):
+                print("%d\t%s\t%s" % (i, s["l"], m))
+        elif args[:1] == ["send"] and len(args) in (3, 4):
+            tv, key = args[1], args[2]
+            if key not in KEYS:
+                raise Fail("Unknown key " + key)
+            sets = sets_of(tv)
+            index = int(args[3]) if len(args) == 4 else default_set(tv)
+            if not 0 <= index < len(sets):
+                raise Fail("No such code set")
+            emit(*signal(sets[index], key))
+        elif len(args) == 4 and args[0] == "mark" and args[3] in ("ok", "bad", "clear"):
+            tv, index = args[1], int(args[2])
+            sets = sets_of(tv)
+            if not 0 <= index < len(sets):
+                raise Fail("No such code set")
+            u = user()
+            ident = mark_id(tv, sets[index])
+            if args[3] == "clear":
+                u["marks"].pop(ident, None)
+            else:
+                u["marks"][ident] = args[3]
+            save_user(u)
+        elif args[:1] == ["cands"] and len(args) in (1, 2):
+            for ident, code_set in candidates(args[1] if len(args) == 2 else ""):
+                print("%s\t%s" % (ident, code_set["l"]))
+        elif len(args) == 3 and args[0] == "try":
+            if args[2] not in KEYS:
+                raise Fail("Unknown key " + args[2])
+            emit(*signal(set_of_id(args[1]), args[2]))
+        elif args[:2] == ["custom", "save"]:
+            custom_save(args[2:])
+        elif args[:2] == ["custom", "add"]:
+            custom_add(args[2:])
+        elif len(args) == 3 and args[:2] == ["custom", "del"]:
+            u = user()
+            if u["custom"].pop(args[2], None) is None:
+                raise Fail("No such TV")
+            u["marks"] = {k: v for k, v in u["marks"].items() if not k.startswith(args[2] + "|")}
+            save_user(u)
+        else:
+            raise Fail(__doc__)
+    except Fail as e:
+        sys.exit(str(e))
+    except (OSError, ValueError, IndexError) as e:
+        sys.exit("Could not do that: %s" % (getattr(e, "strerror", None) or e))
 
 
 if __name__ == "__main__":

@@ -8,6 +8,23 @@ FW=/lib/firmware/qcom/msm8926/microsoft/superman
 NV=/lib/firmware/wlan/prima/WCNSS_qcom_wlan_nv.bin
 LOG=/var/log/cheip-firmware.txt
 exec >"$LOG" 2>&1
+# Temporary files in a private directory: fixed names in /tmp could be
+# planted as symlinks by any user and root would write through them
+# (security report, 11/12)
+TMPD=$(mktemp -d /tmp/cheip.XXXXXXXX) || exit 1
+trap 'rm -rf "$TMPD"' EXIT
+
+# Parts switched off on purpose, to test the others on a phone where
+# something fails (#144): words in cheip-off.txt on the boot partition, in
+# /var/lib/cheip/off, or cheip.off=wifi,sound on the kernel command line.
+# Words: wifi, sound, modem
+OFF=" $(cat /boot/cheip-off.txt /var/lib/cheip/off 2>/dev/null | tr ',\n' '  ') $(tr ' ' '\n' < /proc/cmdline | sed -n 's/^cheip\.off=//p' | tr ',' ' ') "
+off() { case "$OFF" in *" $1 "*) return 0 ;; esac; return 1; }
+# One line per part at the end of the log: what started, what not and why
+PARTS=/var/log/cheip-parts.txt
+part() { echo "$1: $2" >> "$PARTS"; echo "== part $1: $2" >> "$LOG"; }
+: > "$PARTS"
+for x in wifi sound modem; do off "$x" && part "$x" "off (switched off on purpose)"; done
 
 partdev() {
 	for u in /sys/class/block/*/uevent; do
@@ -27,13 +44,13 @@ partdev() {
 SHIPPED_NV=/usr/share/cheip/wlan/WCNSS_qcom_wlan_nv.bin
 if [ -s "$SHIPPED_NV" ] && ! cmp -s "$SHIPPED_NV" "$NV" 2>/dev/null; then
 	mkdir -p "$(dirname "$NV")"
-	cp "$SHIPPED_NV" "$NV" && echo "WLAN NV: shipped WCN3620 file" && touch /tmp/cheip-nv-new
+	cp "$SHIPPED_NV" "$NV" && echo "WLAN NV: shipped WCN3620 file" && touch "$TMPD"/cheip-nv-new
 fi
 if [ ! -s "$FW/wcnss.mbn" ] || [ ! -s "$NV" ]; then
 	modprobe ntfs3 2>/dev/null
 	modprobe vfat 2>/dev/null
 	mkdir -p /mnt/wp "$FW" "$(dirname "$NV")" /var/lib/cheip
-	: > /tmp/cheip-fw.txt
+	: > "$TMPD"/cheip-fw.txt
 	# The Windows Phone partitions that can hold subsystem firmware
 	for part in MainOS PLAT EFIESP DPP; do
 		DEV=$(partdev "$part")
@@ -42,11 +59,11 @@ if [ ! -s "$FW/wcnss.mbn" ] || [ ! -s "$NV" ]; then
 		mount -o ro "$DEV" /mnt/wp 2>/dev/null || mount -t ntfs3 -o ro "$DEV" /mnt/wp || { echo "$part: mount failed"; continue; }
 		echo "$part top: $(ls /mnt/wp | head -n 12 | tr '\n' ' ')"
 		# Folder names differ in case between Windows builds: whole partition, any case
-		find /mnt/wp \( -iname '*wcnss*' -o -iname '*pronto*' -o -iname '*wlan*nv*' -o -iname '*qcwlan*' \) 2>/dev/null | tee -a /tmp/cheip-fw.txt | head -n 12
+		find /mnt/wp \( -iname '*wcnss*' -o -iname '*pronto*' -o -iname '*wlan*nv*' -o -iname '*qcwlan*' \) 2>/dev/null | tee -a "$TMPD"/cheip-fw.txt | head -n 12
 		# Every firmware image on the partition, to find the Wi-Fi one if the name differs
 		echo "$part firmware images: $(find /mnt/wp \( -iname '*.mbn' -o -iname '*.mdt' -o -iname '*.b00' \) 2>/dev/null | sed 's#.*/##' | sort -u | head -n 40 | tr '\n' ' ')"
-		mbn=$(grep -iE '(wcnss|pronto)[^/]*\.(mbn|mdt)$' /tmp/cheip-fw.txt | head -n 1)
-		nv=$(grep -iE 'wlan[^/]*nv[^/]*\.bin$' /tmp/cheip-fw.txt | head -n 1)
+		mbn=$(grep -iE '(wcnss|pronto)[^/]*\.(mbn|mdt)$' "$TMPD"/cheip-fw.txt | head -n 1)
+		nv=$(grep -iE 'wlan[^/]*nv[^/]*\.bin$' "$TMPD"/cheip-fw.txt | head -n 1)
 		# Windows keeps the same WLAN NV data (calibration and settings) as
 		# qcwlan8626cfg.dat next to the firmware
 		# Nokia keeps the WLAN NV (calibration, 29816 bytes like the Android
@@ -59,10 +76,10 @@ if [ ! -s "$FW/wcnss.mbn" ] || [ ! -s "$NV" ]; then
 			case "$p" in *WLAN.PROVISION|*wlan.provision) cp "$p" /var/lib/cheip/wlan-mac.provision 2>/dev/null ;; esac
 		done
 		[ -n "$mbn" ] && [ ! -s "$FW/wcnss.mbn" ] && cp "$mbn" "$FW/wcnss.mbn" && echo "copied $mbn"
-		[ -n "$nv" ] && [ ! -s "$NV" ] && cp "$nv" "$NV" && echo "copied $nv" && touch /tmp/cheip-nv-new
+		[ -n "$nv" ] && [ ! -s "$NV" ] && cp "$nv" "$NV" && echo "copied $nv" && touch "$TMPD"/cheip-nv-new
 		umount /mnt/wp
 	done
-	echo "candidates found: $(wc -l < /tmp/cheip-fw.txt)"
+	echo "candidates found: $(wc -l < "$TMPD"/cheip-fw.txt)"
 fi
 
 # Audio DSP firmware (qcadsp8626.mbn) and Windows' audio calibration files
@@ -101,14 +118,32 @@ for r in /sys/class/remoteproc/remoteproc*; do
 	[ "$(cat "$r/state")" = running ] && echo stop > "$r/state" && echo "audio DSP stopped until Wi-Fi is up"
 done
 
-modprobe qcom_wcnss_pil 2>/dev/null
-modprobe wcn36xx 2>/dev/null
+# Wi-Fi switched off on purpose: the device tree loads the Wi-Fi core and
+# wcn36xx by itself (ro2342, #144), so skipping our own modprobe was not
+# enough. Keep them out from the next boot on, and stop them now
+BL=/etc/modprobe.d/cheip-off-wifi.conf
+if off wifi; then
+	printf 'blacklist wcn36xx\nblacklist qcom_wcnss_pil\n' > "$BL"
+	modprobe -r wcn36xx 2>/dev/null
+	mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug 2>/dev/null
+	for r in /sys/class/remoteproc/remoteproc*; do
+		grep -qiE "pronto|wcnss" "$r/name" "$r/firmware" 2>/dev/null || continue
+		d=/sys/kernel/debug/remoteproc/$(basename "$r")/recovery
+		[ -e "$d" ] && echo disabled > "$d"
+		[ "$(cat "$r/state")" = running ] && echo stop > "$r/state" && echo "Wi-Fi core stopped (switched off on purpose)"
+	done
+else
+	rm -f "$BL"
+fi
+off wifi || modprobe qcom_wcnss_pil 2>/dev/null
+off wifi || modprobe wcn36xx 2>/dev/null
 for r in /sys/class/remoteproc/remoteproc*; do
+	off wifi && break
 	[ -e "$r/name" ] || continue
 	echo "remoteproc $(cat "$r/name"): $(cat "$r/state")"
 	if grep -q pronto "$r/name" 2>/dev/null || grep -qi wcnss "$r/firmware" 2>/dev/null; then
 		# Started before the new NV file was there: restart so it loads it
-		if [ -e /tmp/cheip-nv-new ] && [ "$(cat "$r/state")" = running ]; then
+		if [ -e "$TMPD"/cheip-nv-new ] && [ "$(cat "$r/state")" = running ]; then
 			echo stop > "$r/state"; sleep 1; echo "restarting the Wi-Fi core with the new NV"
 		fi
 		[ "$(cat "$r/state")" = offline ] && echo start > "$r/state"
@@ -118,8 +153,9 @@ done
 # outside the memory reserved for it (it would land on the Wi-Fi core's) and
 # switched off for good if Wi-Fi breaks after it starts
 adsp_start() {
-	[ -s "$ADSP_STORE" ] || { echo "audio DSP: no firmware" >> "$LOG"; return; }
-	[ -e /var/lib/cheip/no-adsp ] && { echo "audio DSP: off ($(cat /var/lib/cheip/no-adsp))" >> "$LOG"; return; }
+	off sound && return
+	[ -s "$ADSP_STORE" ] || { echo "audio DSP: no firmware" >> "$LOG"; part sound "not started: no audio firmware found in Windows"; return; }
+	[ -e /var/lib/cheip/no-adsp ] && { echo "audio DSP: off ($(cat /var/lib/cheip/no-adsp))" >> "$LOG"; part sound "off: $(cat /var/lib/cheip/no-adsp)"; return; }
 	r=""
 	for x in /sys/class/remoteproc/remoteproc*; do grep -qE "fe200000|^adsp$" "$x/name" 2>/dev/null && r=$x; done
 	[ -n "$r" ] || { echo "audio DSP: not in this kernel" >> "$LOG"; return; }
@@ -140,14 +176,16 @@ adsp_start() {
 	done
 	echo "audio DSP: firmware $(printf '%x-%x' "$lo" "$hi") reloc=$reloc, reserved $(printf '%x+%x' "$base" "$size")" >> "$LOG"
 	if [ "$reloc" = 1 ]; then
-		[ $((hi - lo)) -le "$size" ] || { echo "audio DSP: firmware larger than its memory, not started" >> "$LOG"; return; }
+		[ $((hi - lo)) -le "$size" ] || { echo "audio DSP: firmware larger than its memory, not started" >> "$LOG"; part sound "not started: firmware larger than its memory"; return; }
 	else
-		{ [ "$lo" -ge "$base" ] && [ "$hi" -le $((base + size)) ]; } || { echo "audio DSP: firmware outside its memory, not started" >> "$LOG"; return; }
+		{ [ "$lo" -ge "$base" ] && [ "$hi" -le $((base + size)) ]; } || { echo "audio DSP: firmware outside its memory, not started" >> "$LOG"; part sound "not started: firmware outside its memory"; return; }
 	fi
 	cp "$ADSP_STORE" "$FW/adsp.mbn"
 	timeout 25 sh -c "echo start > $r/state" 2>> "$LOG"
 	rm -f "$FW/adsp.mbn"
 	echo "audio DSP: $(cat "$r/state")" >> "$LOG"
+	# Wi-Fi was not up before (off or failed on this phone): nothing to guard
+	[ "${1:-}" = nowifi ] && return
 	sleep 12
 	ok=1
 	ip link show wlan0 >/dev/null 2>&1 || ok=0
@@ -178,16 +216,17 @@ audio_defaults() {
 		sleep 2
 	done
 	echo "SLIMbus: $(ls /sys/bus/slimbus/devices 2>/dev/null | tr '\n' ' ')" >> "$LOG"
-	grep -q "Lumia 735" /proc/asound/cards 2>/dev/null || { echo "audio: no Lumia 735 card" >> "$LOG"; return; }
+	grep -q "Lumia 735" /proc/asound/cards 2>/dev/null || { echo "audio: no Lumia 735 card" >> "$LOG"; part sound "DSP $(cat /sys/class/remoteproc/*/state 2>/dev/null | tr '\n' ' ')but no sound card"; return; }
 	alsaucm -c "Lumia 735" set _verb HiFi set _enadev Speaker set _enadev Mic >> "$LOG" 2>&1 \
-		&& echo "audio: speaker and mic on (UCM HiFi)" >> "$LOG" || echo "audio: UCM profile failed" >> "$LOG"
+		&& { echo "audio: speaker and mic on (UCM HiFi)" >> "$LOG"; part sound "works (speaker and mic on)"; } \
+		|| { echo "audio: UCM profile failed" >> "$LOG"; part sound "card found, mixer profile failed"; }
 }
 elf_u32() { od -A n -t u4 -j "$2" -N 4 "$1" | tr -d ' '; }
 elf_u16() { od -A n -t u2 -j "$2" -N 2 "$1" | tr -d ' '; }
 # Modem (MSS): only once switched on (/var/lib/cheip/modem-on, still being
 # brought up). Windows keeps the MBA as qcdsp1v28926.mbn and the modem as
 # qcdsp28926.mbn (one ELF, 50 MB) in MainOS\Windows\System32
-if [ -e /var/lib/cheip/modem-on ] && { [ ! -s "$FW/mba.b00" ] || [ ! -s "$FW/modem.mbn" ]; }; then
+if ! off modem && [ -e /var/lib/cheip/modem-on ] && { [ ! -s "$FW/mba.b00" ] || [ ! -s "$FW/modem.mbn" ]; }; then
 	modprobe ntfs3 2>/dev/null
 	mkdir -p /mnt/wp
 	DEV=$(partdev MainOS)
@@ -207,7 +246,7 @@ if [ -e /var/lib/cheip/modem-on ] && { [ ! -s "$FW/mba.b00" ] || [ ! -s "$FW/mod
 fi
 # The modem keeps its settings (IMEI, calibration, network) in MODEM_FS1/2,
 # FSG and FSC, served by rmtfs: copied once before Linux ever writes them
-if [ -e /var/lib/cheip/modem-on ] && [ -s "$FW/mba.b00" ] && [ -s "$FW/modem.mbn" ]; then
+if ! off modem && [ -e /var/lib/cheip/modem-on ] && [ -s "$FW/mba.b00" ] && [ -s "$FW/modem.mbn" ]; then
 	B=/var/lib/cheip/modem-backup
 	if [ ! -s "$B/MODEM_FSG.img" ]; then
 		mkdir -p "$B"
@@ -240,6 +279,9 @@ done
 # Without a usable calibration file the Wi-Fi core crashes and restarts every
 # 45 s forever, eating CPU: if no wlan0 after a minute, stop the restarts
 # First boot is slow (Windows partition scan, disk grow): give it 3 minutes
+if off wifi; then
+	( sleep 20; adsp_start nowifi; audio_defaults ) &
+else
 ( for i in $(seq 1 36); do ip link show wlan0 >/dev/null 2>&1 && break; sleep 5; done
 if ! ip link show wlan0 >/dev/null 2>&1; then
 	mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug 2>/dev/null
@@ -247,6 +289,11 @@ if ! ip link show wlan0 >/dev/null 2>&1; then
 		[ -e "$d/recovery" ] && echo disabled > "$d/recovery"
 	done
 	echo "no wlan0 after 3 min: Wi-Fi core restarts stopped" >> "$LOG"
+	part wifi "failed: no wlan0 after 3 minutes (see wcn36xx above)"
+	# Sound does not depend on Wi-Fi: start it anyway, only the order
+	# (Wi-Fi core first) matters on the 735
+	adsp_start nowifi
+	audio_defaults
 else
 	echo "wlan0 is up" >> "$LOG"
 	# The core's first start often fails its RF boot test (hal_start status
@@ -275,10 +322,12 @@ else
 		nmcli device set wlan0 autoconnect yes >/dev/null 2>&1
 		nmcli device connect wlan0 >> "$LOG" 2>&1 || echo "no saved network in range" >> "$LOG"
 	fi
+	nmcli -t -f DEVICE,STATE device 2>/dev/null | grep -q '^wlan0:connected' && part wifi "works (connected)" || part wifi "works (wlan0 up, not connected)"
 	# Audio DSP, last and only when safe
 	adsp_start
 	audio_defaults
 fi ) &
+fi
 dmesg | grep -iE "wcnss|pronto|wcn36xx|remoteproc|scm" | tail -n 15
 ip -o link | cut -d: -f2 | tr '\n' ' '
 echo

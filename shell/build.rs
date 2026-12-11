@@ -19,7 +19,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../translations");
     // the same files for the words the Rust code shows (src/i18n.rs)
     let mut langs = String::from("pub static LANGS: &[(&str, &str, &str)] = &[\n");
-    let names = [("it", "Italiano"), ("es", "Español"), ("fr", "Français"), ("de", "Deutsch"), ("pt", "Português"), ("ar", "العربية"), ("ru", "Русский"), ("pl", "Polski"), ("nl", "Nederlands"), ("tr", "Türkçe")];
+    let names = [("it", "Italiano"), ("es", "Español"), ("fr", "Français"), ("de", "Deutsch"), ("pt", "Português"), ("ar", "العربية"), ("ru", "Русский"), ("pl", "Polski"), ("nl", "Nederlands"), ("tr", "Türkçe"), ("hu", "Magyar")];
     let mut dirs: Vec<_> = std::fs::read_dir("../translations").map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
     dirs.sort();
     for d in dirs {

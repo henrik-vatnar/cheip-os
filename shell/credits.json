@@ -1,0 +1,19 @@
+{
+  "_": "Who helps make Cheip OS, shown at the bottom of each app's info page and in Settings > About. Add yourself in the pull request that adds your work: a GitHub name, and what you did in a few words. apps: the system apps (ids as in controller.rs SYSTEM_APPS) a person worked on.",
+  "people": [
+    { "who": "XerlB", "did": "Xiaomi Mi MAX 3 port, Remote app, automatic sleep, 64-bit builds for older processors", "apps": ["remote"] },
+    { "who": "Pacuka", "did": "Samsung Galaxy S4 port, hardware Home, Back and Menu keys, YouTube in the Browser, website", "apps": ["browser"] },
+    { "who": "Mrrobi", "did": "LG G8X ThinQ port, 64-bit builds, camera on 64-bit phones", "apps": ["camera"] },
+    { "who": "adewaleafolabi", "did": "OnePlus 6T port, Messages", "apps": ["messages"] },
+    { "who": "manjuu08", "did": "Redmi 12 5G port", "apps": [] },
+    { "who": "Max028", "did": "Google Nexus 5 port", "apps": [] },
+    { "who": "sabbirbbs", "did": "Xiaomi Poco F1 port", "apps": [] },
+    { "who": "android-a5y7lte", "did": "Lenovo Yoga Tab 3 port", "apps": [] },
+    { "who": "gitmanbloggus", "did": "Motorola Backflip port", "apps": [] },
+    { "who": "Kerem4838", "did": "Samsung Galaxy Tab A7 port (in progress)", "apps": [] },
+    { "who": "fkaramaliyev", "did": "Samsung Galaxy A70 port (in progress)", "apps": [] },
+    { "who": "Eyad-Ayman", "did": "Samsung Galaxy Tab A 10.1 port (in progress)", "apps": [] },
+    { "who": "vigkrisztian", "did": "Hungarian translation", "apps": [] },
+    { "who": "ro2342", "did": "Lumia 830 testing and reports", "apps": [] }
+  ]
+}

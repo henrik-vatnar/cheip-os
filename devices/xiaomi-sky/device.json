@@ -12,21 +12,26 @@
     "usb",
     "wifi",
     "charging",
+    "battery",
     "touch",
+    "display",
+    "gpu",
+    "bluetooth",
+    "audio",
+    "headphone-jack",
     "vibration",
     "backlight",
     "flashlight",
     "infrared",
-    "buttons"
+    "buttons",
+    "cpufreq"
   ],
   "missing": [
-    "display",
-    "gpu",
-    "audio",
     "modem",
     "camera",
-    "suspend",
-    "bluetooth"
+    "sensors",
+    "fingerprint",
+    "suspend"
   ],
   "install": "fastboot"
 }

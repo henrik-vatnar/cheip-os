@@ -26,6 +26,78 @@
    ]
   },
   {
+   "id": "lumia-830",
+   "name": "Lumia 830",
+   "maker": "Microsoft / Nokia",
+   "status": "testing",
+   "maintainer": "cheipstudio-cmyk",
+   "folder": "microsoft-superman-lte",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "usb",
+    "charging"
+   ],
+   "missing": [
+    "wifi",
+    "audio",
+    "rotation",
+    "screen-off",
+    "modem",
+    "camera",
+    "suspend"
+   ]
+  },
+  {
+   "id": "lumia-640",
+   "name": "Lumia 640 LTE",
+   "maker": "Microsoft / Nokia",
+   "status": "testing",
+   "maintainer": "cheipstudio-cmyk",
+   "folder": "microsoft-superman-lte",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "usb",
+    "charging"
+   ],
+   "missing": [
+    "wifi",
+    "audio",
+    "rotation",
+    "screen-off",
+    "modem",
+    "camera",
+    "suspend"
+   ]
+  },
+  {
+   "id": "lumia-640xl",
+   "name": "Lumia 640 XL",
+   "maker": "Microsoft / Nokia",
+   "status": "testing",
+   "maintainer": "cheipstudio-cmyk",
+   "folder": "microsoft-superman-lte",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "usb",
+    "charging"
+   ],
+   "missing": [
+    "wifi",
+    "audio",
+    "rotation",
+    "screen-off",
+    "modem",
+    "camera",
+    "suspend"
+   ]
+  },
+  {
    "id": "yoga-tab-3",
    "name": "Lenovo Yoga Tab 3",
    "maker": "Lenovo",
@@ -85,7 +157,7 @@
    "id": "lg-mh2lm",
    "name": "LG G8X ThinQ",
    "maker": "LG",
-   "status": "testing",
+   "status": "ready",
    "maintainer": "Mrrobi",
    "folder": "lg-mh2lm",
    "works": [
@@ -144,7 +216,7 @@
    "id": "oneplus-fajita",
    "name": "OnePlus 6T",
    "maker": "OnePlus",
-   "status": "testing",
+   "status": "ready",
    "maintainer": "adewaleafolabi",
    "folder": "oneplus-fajita",
    "works": [
@@ -238,7 +310,7 @@
    "id": "xiaomi-nitrogen",
    "name": "Mi MAX 3",
    "maker": "Mi",
-   "status": "testing",
+   "status": "ready",
    "maintainer": "XerlB",
    "folder": "xiaomi-nitrogen",
    "works": [
@@ -255,14 +327,16 @@
     "power-key",
     "volume-keys",
     "bluetooth",
+    "wifi",
     "vibration",
     "audio",
     "camera",
     "suspend",
-    "gps"
+    "gps",
+    "infrared",
+    "headphone-jack"
    ],
    "missing": [
-    "wifi",
     "modem",
     "cpufreq",
     "fingerprint",
@@ -281,21 +355,26 @@
     "usb",
     "wifi",
     "charging",
+    "battery",
     "touch",
+    "display",
+    "gpu",
+    "bluetooth",
+    "audio",
+    "headphone-jack",
     "vibration",
     "backlight",
     "flashlight",
     "infrared",
-    "buttons"
+    "buttons",
+    "cpufreq"
    ],
    "missing": [
-    "display",
-    "gpu",
-    "audio",
     "modem",
     "camera",
-    "suspend",
-    "bluetooth"
+    "sensors",
+    "fingerprint",
+    "suspend"
    ]
   }
  ]

@@ -4,9 +4,10 @@
 # aarch64). Sourced with SYSROOT set; sets RTARGET (the Rust target).
 #
 # armv7:   Lumia 735 and other Snapdragon 400 phones, Cortex-A7 with NEON
-# aarch64: 64-bit phones (LG G8X, Snapdragon 855). Tuned for Cortex-A55, the
-#          little core of big.LITTLE Snapdragons: runs on every ARMv8.2 core
-#          and keeps the big cores free
+# aarch64: 64-bit phones (LG G8X, Snapdragon 855, Mi MAX 3). Tuned for
+#          Cortex-A53: ARMv8.0, so it runs on every 64-bit ARM core. A
+#          Cortex-A55 target (ARMv8.2) emits LSE atomics (ldadd, cas) that
+#          crash with "Illegal instruction" on the Snapdragon 636/660 cores
 
 CHEIP_ARCH=${CHEIP_ARCH:-armv7}
 case "$CHEIP_ARCH" in
@@ -19,8 +20,8 @@ case "$CHEIP_ARCH" in
 	aarch64)
 		T=aarch64-alpine-linux-musl
 		RTARGET=aarch64-unknown-linux-musl
-		CPUFLAGS="-mcpu=cortex-a55"
-		RUSTCPU="-C target-cpu=cortex-a55"
+		CPUFLAGS="-mcpu=cortex-a53"
+		RUSTCPU="-C target-cpu=cortex-a53"
 		;;
 	*) echo "CHEIP_ARCH must be armv7 or aarch64, not $CHEIP_ARCH" >&2; exit 1 ;;
 esac

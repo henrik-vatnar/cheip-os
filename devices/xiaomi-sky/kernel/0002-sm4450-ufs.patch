@@ -211,7 +211,7 @@ rate B), and the PM6450 LDOs UFS and the SD card need for qcom-rpmh-regulator.c.
  };
  
  static const struct rpmh_vreg_hw_data pmic4_lvs = {
-@@ -1309,6 +1353,25 @@
+@@ -1309,6 +1353,26 @@
  	{}
  };
  
@@ -223,6 +223,7 @@ rate B), and the PM6450 LDOs UFS and the SD card need for qcom-rpmh-regulator.c.
 +	RPMH_VREG("ldo14",  "ldo%s14", &pmic5_nldo,      NULL),
 +	RPMH_VREG("ldo16",  "ldo%s16", &pmic5_nldo,      NULL),
 +	RPMH_VREG("ldo19",  "ldo%s19", &pmic5_pldo,      NULL),
++	RPMH_VREG("ldo20",  "ldo%s20", &pmic5_pldo,      NULL),
 +	RPMH_VREG("ldo21",  "ldo%s21", &pmic5_pldo,      NULL),
 +	RPMH_VREG("ldo23",  "ldo%s23", &pmic5_pldo,      NULL),
 +	RPMH_VREG("ldo24",  "ldo%s24", &pmic5_pldo,      NULL),
@@ -237,7 +238,7 @@ rate B), and the PM6450 LDOs UFS and the SD card need for qcom-rpmh-regulator.c.
  static const struct rpmh_vreg_init_data pm6350_vreg_data[] = {
  	RPMH_VREG("smps1",  "smp%s1",  &pmic5_ftsmps510, NULL),
  	RPMH_VREG("smps2",  "smp%s2",  &pmic5_hfsmps510, NULL),
-@@ -1674,6 +1737,10 @@
+@@ -1674,6 +1738,10 @@
  		.data = pm6150l_vreg_data,
  	},
  	{

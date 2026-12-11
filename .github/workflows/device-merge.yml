@@ -14,7 +14,7 @@ permissions:
 jobs:
   merge:
     if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with: { ref: main }
@@ -40,7 +40,12 @@ jobs:
           new=$(gh api "repos/$REPO/contents/$f?ref=$SHA" --jq .content | base64 -d | python3 -c "import json,sys;print(json.load(sys.stdin).get('status'))")
           old=$(python3 -c "import json;print(json.load(open('$f')).get('status'))")
           if [ "$new" != "$old" ] && [ "$new" = ready ]; then echo "status to ready: the owner decides"; exit 0; fi
-          gh api -X PUT "repos/$REPO/pulls/$pr/merge" -f merge_method=squash -f commit_title="devices/$dirs: $(gh api repos/$REPO/pulls/$pr --jq .title) (#$pr)"
+          # main's rules (owner review, green tests) can hold it: then it waits for
+          # the owner, without turning main's checks red
+          if ! gh api -X PUT "repos/$REPO/pulls/$pr/merge" -f merge_method=squash -f commit_title="devices/$dirs: $(gh api repos/$REPO/pulls/$pr --jq .title) (#$pr)" >/dev/null 2>/tmp/merge.err; then
+            echo "::notice::#$pr waits for the owner: $(tr '\n' ' ' < /tmp/merge.err | cut -c1-200)"
+            exit 0
+          fi
           echo "merged #$pr"
           # a merge by this workflow starts no other workflow: the site is rebuilt by hand
           gh workflow run pages.yml -R "$REPO" --ref main

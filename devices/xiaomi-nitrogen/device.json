@@ -21,19 +21,21 @@
     "power-key",
     "volume-keys",
     "bluetooth",
+    "wifi",
     "vibration",
     "audio",
     "camera",
     "suspend",
-    "gps"
+    "gps",
+    "infrared",
+    "headphone-jack"
   ],
   "missing": [
-    "wifi",
     "modem",
     "cpufreq",
     "fingerprint",
     "fm-radio"
   ],
   "install": "fastboot",
-  "notes": "Cheip OS starts by itself from the boot partition, root filesystem on userdata. Skia on the Adreno 509. No CPU frequency scaling for this chip in mainline yet, so it is a bit slow. Wi-Fi is not working. See README.md."
+  "notes": "Cheip OS starts by itself from the boot partition, root filesystem on userdata. Skia on the Adreno 509. No CPU frequency scaling for this chip in mainline yet, so it is a bit slow. Wi-Fi works on 2.4 GHz (5 GHz not seen yet). The TV remote (infrared) and the headphone jack work. See README.md."
 }

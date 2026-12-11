@@ -12,6 +12,10 @@ export global Kbd {
     callback click();
     in-out property <bool> shift: false;
     in-out property <bool> symbols: false;
+    // the second page of symbols ($ [ ] { } \ | ~ ^ % < >)
+    in-out property <bool> sym2: false;
+    // width of the keyboard: a held key's variants stay on screen
+    in-out property <length> kw: 400px;
     // Settings > Keyboard
     in-out property <bool> preview: true;
     // the last texts copied, newest first (at most 5)
@@ -52,7 +56,15 @@ component KeyCap inherits Rectangle {
     in property <bool> accent: false;
     in property <bool> active: false;
     in property <string> icon: "";
+    // held down: these appear above the key, slide onto one and let go
+    in property <[string]> alts: [];
     callback tap();
+    property <bool> holding: false;
+    property <int> pick: 0;
+    property <length> aw: 40px;
+    // the variants popup: centred on the key, never past the keyboard's edges
+    property <length> pw: root.alts.length * root.aw + 8px;
+    property <length> px: max(-root.absolute-position.x + 4px, min(Kbd.kw - root.absolute-position.x - root.pw - 4px, (root.width - root.pw) / 2));
     border-radius: 12px;
     background: ta.pressed ? Theme.primary : (root.active ? Theme.primary-container : (root.accent ? Theme.secondary-container : Theme.container-high));
     if root.icon != "": Icon { d: root.icon; size: 22px; tint: ta.pressed ? Theme.on-primary : Theme.on-surface; }
@@ -74,7 +86,39 @@ component KeyCap inherits Rectangle {
     ta := TouchArea {
         x: -3px; y: -4px; width: root.width + 6px; height: root.height + 8px;
         pointer-event(e) => {
-            if (e.kind == PointerEventKind.down) { root.armed = false; Kbd.click(); root.tap(); }
+            if (e.kind == PointerEventKind.down) { root.armed = false; root.holding = false; Kbd.click(); root.tap(); }
+            // a variant chosen: it replaces the letter typed on touch down
+            if ((e.kind == PointerEventKind.up) && root.holding) {
+                root.holding = false;
+                Kbd.key(Key.Backspace);
+                Kbd.key(root.alts[root.pick]);
+                Kbd.shift = false;
+            }
+            if (e.kind == PointerEventKind.cancel) { root.holding = false; }
+        }
+        moved => {
+            if (root.holding) {
+                root.pick = max(0, min(root.alts.length - 1, floor((self.mouse-x - 3px - root.px - 4px) / root.aw)));
+            }
+        }
+    }
+    Timer {
+        interval: 420ms;
+        running: ta.pressed && root.alts.length > 0 && !root.holding;
+        triggered => { root.holding = true; root.pick = 0; Kbd.click(); }
+    }
+    if root.holding: Rectangle {
+        x: root.px; y: -62px; width: root.pw; height: 56px;
+        border-radius: 18px; background: Theme.container-highest;
+        drop-shadow-blur: 8px; drop-shadow-color: #00000055;
+        for a[i] in root.alts: Rectangle {
+            x: 4px + i * root.aw; y: 4px; width: root.aw; height: 48px; border-radius: 14px;
+            background: i == root.pick ? Theme.primary : transparent;
+            Text {
+                text: a; color: i == root.pick ? Theme.on-primary : Theme.on-surface;
+                font-family: Theme.body; font-size: 22px; font-weight: 500;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
         }
     }
     Timer {
@@ -83,7 +127,7 @@ component KeyCap inherits Rectangle {
         triggered => { root.armed = true; root.tap(); }
     }
     // Letter preview above the finger while pressed
-    if Kbd.preview && ta.pressed && root.icon == "" && root.label.character-count == 1: Rectangle {
+    if Kbd.preview && ta.pressed && !root.holding && root.icon == "" && root.label.character-count == 1: Rectangle {
         y: -62px; width: max(root.width + 8px, 46px); height: 58px;
         border-radius: 18px;
         background: Theme.primary;
@@ -95,6 +139,37 @@ component KeyCap inherits Rectangle {
     }
 }
 
+// Letters with variants (held down): Portuguese, Spanish, French, Italian,
+// German, Hungarian
+global Alts {
+    public pure function of(k: string) -> [string] {
+        if (k == "a") { return ["á", "à", "â", "ã", "ä", "å", "æ"]; }
+        if (k == "e") { return ["é", "è", "ê", "ë", "€"]; }
+        if (k == "i") { return ["í", "ì", "î", "ï"]; }
+        if (k == "o") { return ["ó", "ò", "ô", "õ", "ö", "ő", "ø", "œ"]; }
+        if (k == "u") { return ["ú", "ù", "û", "ü", "ű"]; }
+        if (k == "c") { return ["ç"]; }
+        if (k == "n") { return ["ñ"]; }
+        if (k == "s") { return ["ß", "$"]; }
+        if (k == "y") { return ["ý", "ÿ"]; }
+        if (k == "€") { return ["$", "£", "¥", "¢"]; }
+        if (k == "?") { return ["¿"]; }
+        if (k == "!") { return ["¡"]; }
+        return [];
+    }
+    public pure function up(k: string) -> [string] {
+        if (k == "a") { return ["Á", "À", "Â", "Ã", "Ä", "Å", "Æ"]; }
+        if (k == "e") { return ["É", "È", "Ê", "Ë"]; }
+        if (k == "i") { return ["Í", "Ì", "Î", "Ï"]; }
+        if (k == "o") { return ["Ó", "Ò", "Ô", "Õ", "Ö", "Ő", "Ø", "Œ"]; }
+        if (k == "u") { return ["Ú", "Ù", "Û", "Ü", "Ű"]; }
+        if (k == "c") { return ["Ç"]; }
+        if (k == "n") { return ["Ñ"]; }
+        if (k == "y") { return ["Ý"]; }
+        return [];
+    }
+}
+
 component Row inherits HorizontalLayout {
     in property <[string]> keys;
     in property <length> inset: 0px;
@@ -103,6 +178,7 @@ component Row inherits HorizontalLayout {
     spacing: 5px;
     for k in root.keys: KeyCap {
         label: Kbd.shift && !Kbd.symbols ? k.to-uppercase() : k;
+        alts: Kbd.shift && !Kbd.symbols ? Alts.up(k) : Alts.of(k);
         tap => {
             Kbd.key(self.label);
             Kbd.shift = false;
@@ -121,6 +197,8 @@ export component Keyboard inherits Rectangle {
     property <length> key-h: root.compact ? 34px : 50px;
     property <length> gap: root.compact ? 5px : 8px;
     background: Theme.container;
+    init => { Kbd.kw = root.width; }
+    changed width => { Kbd.kw = root.width; }
     height: root.bar-h + 4 * root.key-h + 4 * root.gap + (root.compact ? 14px : 26px);
 
     VerticalLayout {
@@ -161,26 +239,27 @@ export component Keyboard inherits Rectangle {
             }
         }
 
-        if !Kbd.clip-open: Row { keys: Kbd.symbols ? ["1","2","3","4","5","6","7","8","9","0"] : ["q","w","e","r","t","y","u","i","o","p"]; }
-        if !Kbd.clip-open: Row { inset: Kbd.symbols ? 0px : 16px; keys: Kbd.symbols ? ["@","#","€","_","&","-","+","(",")","/"] : ["a","s","d","f","g","h","j","k","l"]; }
+        if !Kbd.clip-open: Row { keys: Kbd.symbols ? (Kbd.sym2 ? ["~","`","|","\\","^","%","$","£","¥","°"] : ["1","2","3","4","5","6","7","8","9","0"]) : ["q","w","e","r","t","y","u","i","o","p"]; }
+        if !Kbd.clip-open: Row { inset: Kbd.symbols ? 0px : 16px; keys: Kbd.symbols ? (Kbd.sym2 ? ["<",">","[","]","{","}","¢","§","©","¶"] : ["@","#","€","_","&","-","+","(",")","/"]) : ["a","s","d","f","g","h","j","k","l"]; }
         if !Kbd.clip-open: HorizontalLayout {
             spacing: 5px;
             KeyCap {
                 horizontal-stretch: 1.5;
-                label: "=";
+                // on the symbols: the other page of symbols
+                label: Kbd.sym2 ? "1/2" : "2/2";
                 icon: Kbd.symbols ? "" : (Kbd.shift ? Icons.up-f : Icons.up);
                 accent: true;
-                active: Kbd.shift;
+                active: Kbd.shift && !Kbd.symbols;
                 tap => {
-                    if (Kbd.symbols) { Kbd.key("="); } else { Kbd.shift = !Kbd.shift; }
+                    if (Kbd.symbols) { Kbd.sym2 = !Kbd.sym2; } else { Kbd.shift = !Kbd.shift; }
                 }
             }
-            Row { horizontal-stretch: 7; keys: Kbd.symbols ? ["*","\"","'",":",";","!","?"] : ["z","x","c","v","b","n","m"]; }
+            Row { horizontal-stretch: 7; keys: Kbd.symbols ? (Kbd.sym2 ? ["=","÷","×","«","»","•","…"] : ["*","\"","'",":",";","!","?"]) : ["z","x","c","v","b","n","m"]; }
             KeyCap { horizontal-stretch: 1.5; icon: Icons.backspace; accent: true; repeat: true; tap => { Kbd.key(Key.Backspace); Kbd.selecting = false; } }
         }
         if !Kbd.clip-open: HorizontalLayout {
             spacing: 5px;
-            KeyCap { horizontal-stretch: 1.5; label: Kbd.symbols ? @tr("ABC") : "?123"; accent: true; tap => { Kbd.symbols = !Kbd.symbols; Kbd.shift = false; } }
+            KeyCap { horizontal-stretch: 1.5; label: Kbd.symbols ? @tr("ABC") : "?123"; accent: true; tap => { Kbd.symbols = !Kbd.symbols; Kbd.sym2 = false; Kbd.shift = false; } }
             KeyCap { horizontal-stretch: 1; label: ","; tap => { Kbd.key(","); } }
             KeyCap { horizontal-stretch: 5; label: @tr("space"); tap => { Kbd.key(" "); } }
             KeyCap { horizontal-stretch: 1; label: "."; tap => { Kbd.key("."); } }

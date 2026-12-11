@@ -7,17 +7,17 @@ sdm660-mainline kernel plus the patches in `kernel/`.
 
 | Works (tried on the phone) | Not working or not possible yet |
 |---|---|
-| Screen, touch, GPU | Wi-Fi (firmware crash, below) |
+| Screen, touch, GPU, Wi-Fi (2.4 GHz connect, internet) | 5 GHz Wi-Fi (not seen yet) |
 | Charging, battery level, USB, storage | Calls, mobile data |
-| Speaker, main microphone | CPU frequency scaling |
+| Loudspeaker, earpiece, headphones (plug detection, tone in both ears), main microphone | CPU frequency scaling |
 | Rear and front cameras: photos, flash, video with sound | Depth camera (so no Portrait mode) |
 | Auto-rotate, flashlight, power and volume keys, vibration | Fingerprint reader (driven by a closed TrustZone app) |
 | Automatic sleep, date kept across restarts | FM radio (no sound path) |
 | GPS outdoors | |
 | Bluetooth (scan), modem starts | |
 
-**Not tested:** headphone jack, earpiece, Bluetooth pairing and audio, SIM and
-SMS, SD card, infrared with a TV, autofocus (no clear result).
+**Not tested:** headset microphone, Bluetooth pairing and audio, SIM and
+SMS, SD card, autofocus (no clear result).
 
 Updates over the air: since 0.6.35 the official channel has the shared
 aarch64 packages (the interface and the apps, no kernel and no device
@@ -54,21 +54,22 @@ If `fastboot` does not see the phone, try a USB hub or another port.
 
 Back to Android: flash the MIUI fastboot ROM.
 
-## Wi-Fi (paused, not working yet)
+## Wi-Fi (works with patch 0039)
 
 - Patch 0006 enables the modem and the WCN3990. The modem boots with the
   firmware of the phone's own partitions (packages: soc-qcom-sdm660-rproc,
-  msm-firmware-loader, linux-firmware-ath10k) and offers its QMI services.
-- With the generic board-2.bin of linux-firmware, the Wi-Fi firmware never
-  reports "ready".
-- With the phone's own `modem/image/bdwlan.bin` as `board.bin` (board-2.bin
-  moved away), `wlan0` appears, but the Wi-Fi firmware crashes when the
-  interface is brought up (`err_qdi.c:459:EX:wlan_process ... PC=b00a5f54`).
-- Same crash with every other `bdwlan.*` file (one full restart each) and with
-  a `firmware-5.bin` built like the Redmi Note 6 Pro's. So the calibration
-  file and the feature flags are not the cause.
-- Restarting only the modem leaves ath10k unusable: test with a full restart.
-- Putting the modem in "online" mode first does not help.
+  msm-firmware-loader, linux-firmware-ath10k).
+- The firmware needs this phone's own `modem/image/bdwlan.bin` as `board.bin`
+  (with the generic board-2.bin it never reports "ready"). The `nitrogen-wifi`
+  service copies it, removes board-2.bin and loads `ath10k_snoc`.
+- Every earlier crash (`err_qdi.c ... wlan_process PC=b00a5f54`) came right
+  after the first scan command. Patch 0039 sends the scan flags of the vendor
+  driver (0x82e) to the WCN3990; found by the Xiaomi Mi Note 3 port
+  (jiaw-Zh/xiaomi-note3-mainline-linux). With it: scans, connects (2.4 GHz
+  tested), internet, disconnect and reconnect, no crash.
+- Not seen yet: 5 GHz networks (none may be in range). The same port reports a
+  crash when disconnecting from some access points and has a patch for it
+  (defer vdev_down until the peer is deleted); not needed here so far.
 
 ## Speed
 
@@ -125,11 +126,13 @@ is playing may need restarting after plugging.
 
 ## Sound
 
-- The speaker amplifier is a TAS2559 on the secondary MI2S, driven by the
-  TAS2557 driver. `nitrogen-audio-setup` takes its DSP file from the phone's
-  vendor partition and marks it as mono (the "aac" speaker variant; the
-  "goer" one is not selected automatically). The second amplifier (TAS2560)
-  is not driven.
+- The speakers are two amplifiers on the secondary MI2S, driven by the
+  TAS2557 driver: the TAS2559 (0x4c) feeds the earpiece at the top, the TAS2560
+  (0x4d) the loudspeaker at the bottom (patches 0037 and 0038; tried: each one
+  alone and both together). `nitrogen-audio-setup` takes the DSP file from the
+  phone's vendor partition and marks it as mono, then switches both on
+  ("TAS2560 Switch", "Configuration 4"). For calls later: TAS2559 only,
+  Configuration 3. No speaker calibration is loaded.
 - Playback uses PCM 0 and recording PCM 1: the audio DSP refuses both on one.
 
 ## Modem and GPS
@@ -166,8 +169,15 @@ keeps and sends the position rounded to about 1 km. Other apps get no location
 
 ## Infrared
 
-The IR blaster is enabled (`/dev/lirc0`). The "Remote" app (helper
-`cheip-ir`) sends power, volume, mute and channel for Samsung, LG, Sony,
-Philips (RC5) and Toshiba TVs. Not checked with a TV yet. Kernel patch 0030 is
-needed: this chip's SPI clock cannot run at the rate the unpatched `ir-spi`
-driver asks for.
+The IR blaster is enabled (`/dev/lirc0`) and works: a TV turned off with it.
+The "Remote" app (helper `cheip-ir`) sends power, volume, mute and channel.
+It has about 100 TV brands (public codes from Flipper-IRDB, CC0, turned into
+`ir-codes.json` by `build/make-ir-codes.py`). For a TV that is not in the list
+the app has "Find my TV": it sends the codes of the chosen brand, then the most
+common ones, one by one, and asks if the TV reacted; the code that worked is
+tried for volume, mute and channel, and kept under the name you give. The TVs
+you saved are in `~/.local/share/cheip/ir-user.json` (the shell's user);
+`62-nitrogen-ir.rules` lets that user use `/dev/lirc0`.
+`build/test-ir.py` checks the helper and the library on a computer.
+Kernel patch 0030 is needed: this chip's SPI bus runs at 4/5 of the rate the
+`ir-spi` driver asks for, so the driver draws the carrier for the real speed.

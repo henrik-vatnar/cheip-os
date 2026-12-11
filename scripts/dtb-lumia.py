@@ -325,6 +325,11 @@ def main():
     # auto-rotate never had a sensor (04/12)
     dts = dts.replace('compatible = "kionix,kx022-1020", "kionix,kx023-1025";', 'compatible = "kionix,kx023-1025";')
     dts = dts.replace('compatible = "kionix,kx022-1020";', 'compatible = "kionix,kx023-1025";')
+    # The Lumia 830 has no Kionix at 0x1e: nothing answers there, the chip it
+    # has at 0x6a (WHO_AM_I 0x61) is not identified yet (#144). Off, so the
+    # kernel stops failing on it at every boot
+    if '"microsoft,tesla"' in dts and re.search(r"^\t+accelerometer@1e \{", dts, re.M):
+        dts, _ = edit_node(dts, r"^\t+accelerometer@1e \{", lambda b: set_prop(b, "status", '"disabled"'))
 
     # --- 2. Wi-Fi (Pronto + WCN3660) ----------------------------------------
     # Phandles of the PM8226 LDOs in the RPM regulators node

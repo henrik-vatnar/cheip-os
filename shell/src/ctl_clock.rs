@@ -177,6 +177,23 @@ fn next_fire(a: &Alarm, now: NaiveDateTime) -> Option<NaiveDateTime> {
     None
 }
 
+/// A time on the phone's clock as Unix seconds (None inside a summer time gap)
+pub fn unix_secs(t: NaiveDateTime) -> Option<i64> {
+    use chrono::TimeZone;
+    Local.from_local_datetime(&t).earliest().map(|t| t.timestamp())
+}
+
+/// The next alarm, snooze or timer end (Unix seconds): sleep must end before
+pub fn next_due(alarms: &[Alarm]) -> Option<i64> {
+    let now = Local::now().naive_local();
+    let alarm = alarms.iter().filter_map(|a| next_fire(a, now)).filter_map(unix_secs).min();
+    let (snooze, timer) = C.with(|c| {
+        let c = c.borrow();
+        (c.snooze_at.as_ref().map(|s| s.0 / 1000), (c.timer_state == 1).then_some(c.timer_end / 1000))
+    });
+    alarm.into_iter().chain(snooze).chain(timer).min()
+}
+
 fn until(t: NaiveDateTime, now: NaiveDateTime) -> String {
     let mins = (t - now).num_minutes() + 1;
     let (h, m) = (mins / 60, mins % 60);

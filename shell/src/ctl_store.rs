@@ -294,7 +294,7 @@ pub fn push(ui: &AppWindow) {
     let os_p = sys.get_update_progress().max(0.0);
     let mut order: Vec<&(&str, &str, bool)> = SYSTEM_APPS.iter().filter(|a| removed(a.0)).collect();
     order.extend(SYSTEM_APPS.iter().filter(|a| !removed(a.0)));
-    let system: Vec<StoreItem> = order.into_iter().map(|(id, name, _)| sys_item(ui, id, name, os_busy, os_p)).collect();
+    let system: Vec<StoreItem> = order.into_iter().filter(|a| controller::supported(a.0)).map(|(id, name, _)| sys_item(ui, id, name, os_busy, os_p)).collect();
     // their updates on the Updates page too, after the Android ones
     let mut ups: Vec<StoreItem> = g.get_updates().iter().collect();
     ups.extend(system.iter().filter(|a| a.action.as_str() == "Update" || (a.busy && crate::appinfo::update(&a.id[4..]).is_some())).cloned());

@@ -6,7 +6,7 @@ use crate::store::Message;
 use crate::with;
 use crate::*;
 use chrono::{Local, Timelike};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model};
 
 fn now_ts() -> i64 {
     Local::now().timestamp()
@@ -177,6 +177,7 @@ pub fn push_threads(ui: &AppWindow, st: &State) {
             .filter(|(number, _, _)| hit(number))
             .map(|(number, last, unread)| {
                 let name = name_or_number(st, &number);
+                let selected = st.msg_sel.iter().any(|n| crate::store::same_number(n, &number));
                 ThreadRow {
                     initial: initial(&name),
                     name: name.into(),
@@ -184,10 +185,23 @@ pub fn push_threads(ui: &AppWindow, st: &State) {
                     last: (if last.state == "failed" { format!("Not sent: {}", last.text) } else if last.outgoing { format!("You: {}", last.text) } else { last.text }).into(),
                     when: when(last.ts, now).into(),
                     unread: unread as i32,
+                    selected,
                 }
             })
             .collect(),
     ));
+    push_sel(ui, st);
+}
+
+/// How many are ticked, and the name when it is one conversation
+fn push_sel(ui: &AppWindow, st: &State) {
+    let m = ui.global::<Msg>();
+    m.set_sel_threads(st.msg_sel.len() as i32);
+    m.set_sel_msgs(st.msg_pick.len() as i32);
+    m.set_sel_name(match st.msg_sel.as_slice() {
+        [one] => name_or_number(st, one).into(),
+        _ => "".into(),
+    });
 }
 
 fn conversation_sorted(st: &State) -> Vec<Message> {
@@ -233,10 +247,12 @@ pub fn push_conversation(ui: &AppWindow, st: &State) {
                 failed: x.state == "failed",
                 tail: !next_same,
                 idx: i as i32,
+                selected: st.msg_pick.contains(x),
             }
         })
         .collect();
     m.set_messages(model(rows));
+    push_sel(ui, st);
 }
 
 pub fn push(ui: &AppWindow, st: &State) {
@@ -550,6 +566,8 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
     }));
     m.on_open_thread(with!(ui, st, |ui, s, number| {
         s.open_thread = number.to_string();
+        s.msg_sel.clear();
+        s.msg_pick.clear();
         s.store.conversation(&number);
         s.store.save();
         push_threads(&ui, &s);
@@ -558,6 +576,7 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
     }));
     m.on_close_thread(with!(ui, st, |ui, s| {
         s.open_thread.clear();
+        s.msg_pick.clear();
         push_conversation(&ui, &s);
     }));
     m.on_send(with!(ui, st, |ui, s, number, text| {
@@ -620,9 +639,76 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
         if crate::store::same_number(&s.open_thread, &number) {
             s.open_thread.clear();
         }
+        s.msg_sel.retain(|n| !crate::store::same_number(n, &number));
         push_threads(&ui, &s);
         push_conversation(&ui, &s);
         push_apps(&ui, &s);
+    }));
+    // Multi-select, the same way as in Files
+    m.on_select_thread(with!(ui, st, |ui, s, number| {
+        if let Some(k) = s.msg_sel.iter().position(|n| crate::store::same_number(n, &number)) {
+            s.msg_sel.remove(k);
+        } else {
+            s.msg_sel.push(number.to_string());
+        }
+        push_threads(&ui, &s);
+    }));
+    m.on_select_msg(with!(ui, st, |ui, s, idx| {
+        let Some(x) = conversation_sorted(&s).get(idx.max(0) as usize).cloned() else { return };
+        if let Some(k) = s.msg_pick.iter().position(|m| *m == x) {
+            s.msg_pick.remove(k);
+        } else {
+            s.msg_pick.push(x);
+        }
+        push_conversation(&ui, &s);
+    }));
+    m.on_select_all(with!(ui, st, |ui, s| {
+        if s.open_thread.is_empty() {
+            // the conversations on screen (search results when searching)
+            s.msg_sel = ui.global::<Msg>().get_threads().iter().map(|t: ThreadRow| t.number.to_string()).collect();
+            push_threads(&ui, &s);
+        } else {
+            s.msg_pick = conversation_sorted(&s);
+            push_conversation(&ui, &s);
+        }
+    }));
+    m.on_clear_selection(with!(ui, st, |ui, s| {
+        s.msg_sel.clear();
+        s.msg_pick.clear();
+        push_threads(&ui, &s);
+        push_conversation(&ui, &s);
+    }));
+    m.on_mark_selected(with!(ui, st, |ui, s, read| {
+        for n in std::mem::take(&mut s.msg_sel) {
+            s.store.set_thread_read(&n, read);
+        }
+        s.store.save();
+        push_threads(&ui, &s);
+        push_apps(&ui, &s);
+    }));
+    m.on_delete_selected(with!(ui, st, |ui, s| {
+        if s.open_thread.is_empty() {
+            for n in std::mem::take(&mut s.msg_sel) {
+                s.store.remove_thread(&n);
+            }
+        } else {
+            let gone = std::mem::take(&mut s.msg_pick);
+            s.store.remove_messages(&gone);
+        }
+        s.store.save();
+        push_threads(&ui, &s);
+        push_conversation(&ui, &s);
+        push_apps(&ui, &s);
+    }));
+    m.on_copy_selected(with!(ui, st, |ui, s| {
+        // in the order they were written, one per line
+        let text = conversation_sorted(&s).into_iter().filter(|x| s.msg_pick.contains(x)).map(|x| x.text).collect::<Vec<_>>().join("\n");
+        let n = s.msg_pick.len();
+        s.msg_pick.clear();
+        crate::controller::clip_copied(&text);
+        push_conversation(&ui, &s);
+        let msg = if n == 1 { crate::i18n::tr("Message copied") } else { crate::i18n::tr("Messages copied") };
+        crate::controller::toast(&ui, &msg);
     }));
 }
 

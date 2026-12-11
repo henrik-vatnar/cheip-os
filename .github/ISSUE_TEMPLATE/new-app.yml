@@ -1,0 +1,31 @@
+name: New app
+description: Propose a new app for Cheip OS (a system app, or a client of a service), in Rust and Slint
+title: "[New app] "
+labels: ["new-app"]
+body:
+  - type: input
+    id: name
+    attributes:
+      label: Name
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What it does and why it belongs in Cheip OS
+    validations:
+      required: true
+  - type: textarea
+    id: service
+    attributes:
+      label: Service it talks to, and how
+      description: Its official API and a link to its terms. Leave empty for an app that works on the phone alone.
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: Rules
+      options:
+        - label: Rust and Slint, following docs/SYSTEM-APPS.md
+          required: true
+        - label: Only through the service's public API and within its terms
+          required: true

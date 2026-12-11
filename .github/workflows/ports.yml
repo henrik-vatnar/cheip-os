@@ -22,7 +22,7 @@ concurrency:
   group: ports
 jobs:
   ports:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       # main's copy of tools/device_check.py, run on the pull request's
       # device.json and file names (data only, nothing of theirs is run)
