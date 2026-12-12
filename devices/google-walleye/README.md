@@ -63,8 +63,14 @@ with identical machine code. Expected SHA-256:
 | File | SHA-256 |
 |---|---|
 | `/out/.config` | `a31d24c5a5fef1a09d4b0324f6b93781f71d58cdd5d449d3e0e70f0a4566c559` |
-| `/out/arch/arm64/boot/Image.gz` | `116084797c36e244ca475d65e6a10dcf99a4a4e576973b711c2c8cd48cb4206b` |
+| `/out/arch/arm64/boot/Image.gz` | `faf7d988382a42be1cec27ed4193fd24fb74524f05f6e9f21d8de3ed68ec2aa8` |
 | `/out/board.dtb` | `aa92c1499b674a696d9a95ca85bf6f10dac5cd3f494641305b4395e03adfc1c8` |
+
+Patches 0011–0012 handle the Visual Core's intentional PCIe link drop for
+system suspend and restore the host's MSI receiver before firmware reprobe.
+For the installed kernel, apply only patches 0001–0010; its `Image.gz` is
+`116084797c36e244ca475d65e6a10dcf99a4a4e576973b711c2c8cd48cb4206b`.
+Both kernels have the same release and accept the same device modules.
 
 The appended DTB is **unmerged**. Its base and stubs preserve the paths and
 symbols expected by the reference LineageOS `22.2-20261127` DTBO. Do not

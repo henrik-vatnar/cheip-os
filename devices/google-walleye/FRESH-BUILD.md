@@ -7,7 +7,7 @@ with `fastboot boot`.
 
 ## Inputs
 
-Use the kernel toolchain and ten patches described in [README.md](README.md).
+Use the kernel toolchain and numbered patches described in [README.md](README.md).
 The console and musl cross-build Dockerfiles, including the `walleye-cc` wrapper, are
 in `cheip-lab/docker/{walleye-console,walleye-cheip}`; the Android boot packer is in
 `cheip-lab/tools`. Use a private output directory, not a checkout of an installed root.

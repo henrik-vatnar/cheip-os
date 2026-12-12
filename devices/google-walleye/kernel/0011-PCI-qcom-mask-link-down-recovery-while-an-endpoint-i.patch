@@ -1,0 +1,83 @@
+From 1bcafd52788e352ccc09e82b831435e84c1fd4c4 Mon Sep 17 00:00:00 2001
+From: Henrik Vatnar <1126010+henrik-vatnar@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 09:39:20 +0100
+Subject: [PATCH 11/12] PCI: qcom: mask link-down recovery while an endpoint is
+ parked
+
+Deliberate PERST before Easel suspend raises the global link-down IRQ. The recovery thread then resets the host and cycles its regulator concurrently with the endpoint owner. Do not run that recovery for a deliberate link transition. Drain the IRQ before parking and clear the latched event before rearming it on a successful retrain.
+---
+ drivers/pci/controller/dwc/pcie-qcom.c | 34 +++++++++++++++++++++++++-
+ 1 file changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
+index 28c898d2b..0cf12fc15 100644
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -382,6 +382,29 @@ static int qcom_pcie_start_link(struct dw_pcie *pci)
+ 	return 0;
+ }
+ 
++/* The endpoint owner will retrain the link after a deliberate power cut. */
++static void qcom_pcie_link_down_irq(struct qcom_pcie *pcie, bool enable)
++{
++	u32 mask;
++
++	if (!pcie->global_irq)
++		return;
++
++	/* Drain any threaded recovery before changing who owns the link. */
++	disable_irq(pcie->global_irq);
++	mask = readl(pcie->parf + PARF_INT_ALL_MASK);
++	if (enable) {
++		/* Drop the latched PERST event before rearming recovery. */
++		writel(PARF_INT_ALL_LINK_DOWN, pcie->parf + PARF_INT_ALL_CLEAR);
++		mask |= PARF_INT_ALL_LINK_DOWN;
++	} else {
++		mask &= ~PARF_INT_ALL_LINK_DOWN;
++	}
++	writel(mask, pcie->parf + PARF_INT_ALL_MASK);
++	readl(pcie->parf + PARF_INT_ALL_MASK);
++	enable_irq(pcie->global_irq);
++}
++
+ /*
+  * Root-port-addressed link sleep/wake, for the one driver that owns its
+  * endpoint's power across system sleep (easel-mipi: the Easel coprocessor
+@@ -413,6 +436,8 @@ int qcom_pcie_rp_sleep(struct pci_dev *rp, bool l23)
+ 	u32 val;
+ 	int ret;
+ 
++	qcom_pcie_link_down_irq(pcie, false);
++
+ 	/*
+ 	 * @l23 = false skips the handshake: an unacked PME_Turn_Off was
+ 	 * once implicated in a fabric wedge on this SoC (measured against
+@@ -451,13 +476,18 @@ int qcom_pcie_rp_wake(struct pci_dev *rp)
+ 	struct pci_host_bridge *bridge = pci_find_host_bridge(rp->bus);
+ 	struct qcom_pcie *pcie = dev_get_drvdata(bridge->dev.parent);
+ 	struct dw_pcie *pci = pcie->pci;
++	int ret;
+ 
+ 	qcom_pcie_perst_deassert(pcie);
+ 
+ 	if (pcie->cfg->ops->ltssm_enable)
+ 		pcie->cfg->ops->ltssm_enable(pcie);
+ 
+-	return dw_pcie_wait_for_link(pci);
++	ret = dw_pcie_wait_for_link(pci);
++	if (!ret)
++		qcom_pcie_link_down_irq(pcie, true);
++
++	return ret;
+ }
+ EXPORT_SYMBOL_GPL(qcom_pcie_rp_wake);
+ 
+@@ -2061,6 +2091,8 @@ static irqreturn_t qcom_pcie_global_irq_thread(int irq, void *data)
+ 
+ 	writel_relaxed(status, pcie->parf + PARF_INT_ALL_CLEAR);
+ 
++	/* A different global event can expose a latched, masked link drop. */
++	status &= readl_relaxed(pcie->parf + PARF_INT_ALL_MASK);
+ 	if (test_and_clear_bit(INT_ALL_LINK_DOWN, &status)) {
+ 		dev_dbg(dev, "Received Link down event\n");
+ 

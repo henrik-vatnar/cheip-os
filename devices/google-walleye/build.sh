@@ -10,7 +10,11 @@ test ! -e "$4"
 out=$(cd "$(dirname "$4")" && pwd)/$(basename "$4")
 tmp=$(mktemp -d "$(dirname "$out")/.walleye-boot.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-test "$(sha256sum "$1" | cut -d' ' -f1)" = 116084797c36e244ca475d65e6a10dcf99a4a4e576973b711c2c8cd48cb4206b
+case "$(sha256sum "$1" | cut -d' ' -f1)" in
+    116084797c36e244ca475d65e6a10dcf99a4a4e576973b711c2c8cd48cb4206b) ;; # installed kernel
+    faf7d988382a42be1cec27ed4193fd24fb74524f05f6e9f21d8de3ed68ec2aa8) ;; # PCIe suspend/resume
+    *) echo 'Unexpected walleye kernel' >&2; exit 1 ;;
+esac
 cat "$1" "$2" > "$tmp/kernel-dtb"
 cp "$3" "$tmp/ramdisk"
 # Refuse a generic postmarketOS ramdisk: it lacks the device and partition guards.
