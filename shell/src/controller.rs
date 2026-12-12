@@ -911,6 +911,37 @@ thread_local! {
     static STANDBY: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
 }
 
+#[cfg(all(test, feature = "screens"))]
+mod display_tests {
+    use super::*;
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::{Platform, WindowAdapter};
+
+    struct Headless;
+    impl Platform for Headless {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+        }
+    }
+
+    #[test]
+    fn incoming_call_wakes_a_locked_display_even_when_silent() {
+        slint::platform::set_platform(Box::new(Headless)).unwrap();
+        let ui = AppWindow::new().unwrap();
+        let store = Store::memory(Default::default());
+        let mut state = State::new(store, Local::now().naive_local(), false);
+        state.toggles.iter_mut().find(|t| t.id == "dnd").unwrap().on = true;
+        set_screen_off(&ui, &mut state, true);
+
+        crate::ctl_comm::simulate_incoming(&ui, &mut state, "123");
+
+        assert!(!state.screen_off && !ui.global::<Shell>().get_screen_off());
+        assert_eq!(ui.global::<Shell>().get_screen(), ScreenId::Lock);
+        assert!(ui.global::<Phone>().get_incoming());
+        assert!(state.ring_timer.is_none());
+    }
+}
+
 /// The other Android apps open in the recent apps, not kept awake: with
 /// 738 MB only one Android app runs at a time
 pub fn other_android_apps(app: &str) -> Vec<String> {
