@@ -272,12 +272,15 @@ fn show_call(ui: &AppWindow, st: &mut State) {
         }
     }
     let ringing_now = st.call.as_ref().map(|c| c.incoming && c.answered_at.is_none()).unwrap_or(false);
+    let p = ui.global::<Phone>();
     if ringing_now {
+        if !p.get_incoming() {
+            crate::controller::set_screen_off(ui, st, false);
+        }
         crate::controller::start_ring(st);
     } else {
         crate::controller::stop_ring(st);
     }
-    let p = ui.global::<Phone>();
     // call audio from the moment we dial or answer (the ringback tone of an
     // outgoing call comes from the network, through the same path)
     if st.live && st.call.is_some() && !ringing_now && !st.voice_on {

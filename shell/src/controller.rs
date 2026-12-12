@@ -856,50 +856,54 @@ pub fn on_key(k: crate::keys::Key) {
                 g.invoke_open_app(target.into(), w.width / 2.0 - 28.0, w.height / 2.0 - 28.0, 56.0);
                 return;
             }
-            s.screen_off = !s.screen_off;
-            if !s.screen_off {
-                crate::keys::touch_activity();
-            }
-            let g = ui.global::<Shell>();
-            if s.screen_off {
-                g.set_controls_open(false);
-                g.set_screen(ScreenId::Lock);
-            }
-            g.set_screen_off(s.screen_off);
-            g.set_power_menu(false);
-            // the lock tick when the screen goes off; the unlock tick plays on
-            // the real unlock (swipe or PIN), not when the screen wakes
-            if s.screen_off && ui.global::<Sys>().get_snd_lock() && ui.global::<Sys>().get_ringer() == 0 {
-                play_system(crate::feedback::Sound::Lock, 0.4);
-            }
-            if s.live {
-                sys::set_screen(!s.screen_off);
-            }
-            // CPU floor: responsive while the screen is on, idle when it is off
-            let on = !s.screen_off;
-            std::thread::spawn(move || {
-                sys::helper(&["ui", if on { "on" } else { "off" }]);
-            });
-            // outside apps stop drawing while the screen is off
-            #[cfg(feature = "native")]
-            crate::ctl_wl::screen(&ui, !s.screen_off);
-            #[cfg(feature = "native")]
-            if s.screen_off && s.live {
-                let keep = standby_keep(&s);
-                let keep_android = s.recents.iter().any(|r| r.android && keep.contains(&r.id));
-                crate::ctl_wl::standby_enter(&keep, keep_android);
-            } else {
-                crate::ctl_wl::standby_leave();
-            }
-            // standby: a minute later, close every app but the two kept
-            if s.screen_off && s.live {
-                let t = slint::Timer::default();
-                t.start(slint::TimerMode::SingleShot, std::time::Duration::from_secs(60), standby_clean);
-                STANDBY.with(|x| *x.borrow_mut() = Some(t));
-            } else {
-                STANDBY.with(|x| *x.borrow_mut() = None);
-            }
+            let off = !s.screen_off;
+            set_screen_off(&ui, &mut s, off);
         }
+    }
+}
+
+/// Change display power without simulating a key or unlocking the phone.
+pub(super) fn set_screen_off(ui: &AppWindow, s: &mut State, off: bool) {
+    if s.screen_off == off {
+        return;
+    }
+    s.screen_off = off;
+    let g = ui.global::<Shell>();
+    if off {
+        g.set_controls_open(false);
+        g.set_screen(ScreenId::Lock);
+    } else {
+        crate::keys::touch_activity();
+    }
+    g.set_screen_off(off);
+    g.set_power_menu(false);
+    // The unlock tick is reserved for a real unlock (swipe or PIN).
+    if off && ui.global::<Sys>().get_snd_lock() && ui.global::<Sys>().get_ringer() == 0 {
+        play_system(crate::feedback::Sound::Lock, 0.4);
+    }
+    if s.live {
+        sys::set_screen(!off);
+    }
+    std::thread::spawn(move || {
+        sys::helper(&["ui", if off { "off" } else { "on" }]);
+    });
+    #[cfg(feature = "native")]
+    {
+        crate::ctl_wl::screen(ui, !off);
+        if off && s.live {
+            let keep = standby_keep(s);
+            let keep_android = s.recents.iter().any(|r| r.android && keep.contains(&r.id));
+            crate::ctl_wl::standby_enter(&keep, keep_android);
+        } else {
+            crate::ctl_wl::standby_leave();
+        }
+    }
+    if off && s.live {
+        let t = slint::Timer::default();
+        t.start(slint::TimerMode::SingleShot, std::time::Duration::from_secs(60), standby_clean);
+        STANDBY.with(|x| *x.borrow_mut() = Some(t));
+    } else {
+        STANDBY.with(|x| *x.borrow_mut() = None);
     }
 }
 
@@ -1581,7 +1585,7 @@ fn plug_changed(ui: &AppWindow, ch: bool) {
                 if let Some(ui) = ui_handle() {
                     let shell = ui.global::<Shell>();
                     shell.set_charge_anim(false);
-                    if was_off {
+                    if was_off && shared().is_some_and(|st| st.borrow().screen_off) {
                         shell.set_screen_off(true);
                         shell.set_wl_kb(false);
                     }
