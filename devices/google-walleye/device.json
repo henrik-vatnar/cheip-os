@@ -8,7 +8,7 @@
   "status": "port",
   "maintainer": "henrik-vatnar",
   "works": ["display", "touch", "gpu", "usb", "battery"],
-  "missing": ["installer-image", "ota", "fingerprint-unlock", "automatic-suspend"],
+  "missing": ["installer-image", "ota", "fingerprint-unlock"],
   "install": "manual",
   "notes": "Experimental slot-B port on the 5-inch walleye. The separate lab installation has working camera, audio, Wi-Fi and telephony integrations. They are not all provided by this device-only folder. There is no public system image or tested OTA path."
 }

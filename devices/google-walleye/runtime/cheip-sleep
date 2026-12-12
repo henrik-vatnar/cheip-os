@@ -1,0 +1,34 @@
+#!/bin/sh
+# ctl_sleep checks calls, shell media, reminders and time since screen-off.
+set -eu
+case "${1:-}" in ''|*[!0-9]*) exit 2 ;; esac
+[ "$#" = 1 ] && [ "$1" -gt 0 ] && [ "$1" -le 3600 ] || exit 2
+exec 9>/run/walleye-sleep.lock
+flock -n 9 || exit 1
+rtc=/sys/class/rtc/rtc0
+alarm=$rtc/wakealarm
+# If a wake event arrives during the eligibility checks, do not enter sleep.
+count=$(timeout 5 cat /sys/power/wakeup_count)
+[ "$(cat /sys/class/power_supply/pmi8998-charger/online)" = 0 ]
+[ "$(cat /sys/class/backlight/*/bl_power)" = 4 ]
+grep -Fq '[s2idle]' /sys/power/mem_sleep
+[ "$(cat "$rtc/device/power/wakeup")" = enabled ]
+# Probe only binds after the modem acknowledges notification registration.
+grep -qx enabled /sys/bus/qrtr/drivers/walleye-voice-wake/*-*/power/wakeup
+for status in /proc/asound/card*/pcm*/sub*/status; do
+    grep -qx closed "$status" || exit 1
+done
+for light in /sys/class/leds/*flash*/brightness /sys/class/leds/*torch*/brightness; do
+    [ ! -e "$light" ] || [ "$(cat "$light")" = 0 ]
+done
+[ -z "$(cat "$alarm")" ]
+# Use RTC time: the handset's PMIC and userspace clocks can have different epochs.
+due=$(($(cat "$rtc/since_epoch") + $1))
+echo "$due" >"$alarm"
+cleanup() {
+    if [ "$(cat "$alarm")" = "$due" ]; then echo 0 >"$alarm"; fi
+}
+trap cleanup EXIT
+[ "$(cat "$alarm")" = "$due" ]
+echo "$count" >/sys/power/wakeup_count
+echo mem >/sys/power/state

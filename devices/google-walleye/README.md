@@ -36,7 +36,15 @@ live cellular service was not retested on this image. On an unplugged RAM boot, 
 press woke the system and touch worked. A real incoming call woke the
 same kernel through its QMI VOICE listener, lit the panel and rang; the
 owner answered, heard speech in both directions and hung up on the Pixel.
-These were supervised `s2idle` requests. Automatic suspend is off.
+These call tests used supervised `s2idle` requests.
+
+The integrated root also installs `cheip-sleep` for Settings → System.
+On ordinary B the shell's screen-off idle timer requested sleep while
+unplugged. The helper refused twice during 80 seconds of ALSA playback,
+then suspended after playback ended; a 20-second test RTC alarm woke the
+same boot with zero suspend failures. The helper stays awake on USB and
+requires a blank panel, idle audio, and an enabled modem wake source.
+Live incoming calls during **automatically** initiated sleep remain untested.
 Fingerprint unlock, installation from a public release and OTA are unverified.
 
 ## Reproduce the kernel and board tree
