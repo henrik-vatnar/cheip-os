@@ -24,12 +24,15 @@ without it. With just that heap at `root:video 0660`, the UID 1000 shell
 could use the lab helpers for a front still and a video. The device udev rule
 sets those permissions. No access to the Pixel's trusted-app devices is granted.
 
-The lab installation additionally has working rear HDR+, front stills,
-H.264/AAC capture, Venus playback, Wi-Fi and call audio. Those results use
-the lab's device services, native media helpers and additional system
-changes. A stock Cheip release with this folder alone does not supply them.
-The integrated shell runs as UID 1000 and uses `cheip-helper` to start
-rear HDR+ in a private vendor runtime. On an unplugged RAM boot, a power
+On December 12 the fresh integration build booted from `boot_b` and
+`system_b`. After supervised RTC wake, its UID 1000 Camera saved a 960×1280
+rear HDR+ JPEG and a 922×1640 front JPEG. Rear and front H.264/AAC clips
+averaged 29.98 and 25.06 fps; Files used the Venus decoder with audio.
+Wi-Fi associated and obtained a lease again after a normal reboot. These
+tests used the fork's shell and `cheip-helper` with the device services.
+
+Without a SIM the installed modem acknowledged the call-wake listener;
+live cellular service was not retested on this image. On an unplugged RAM boot, a power
 press woke the system and touch worked. A real incoming call woke the
 same kernel through its QMI VOICE listener, lit the panel and rang; the
 owner answered, heard speech in both directions and hung up on the Pixel.
@@ -71,7 +74,7 @@ with identical machine code. Expected SHA-256:
 
 Patches 0011–0012 handle the Visual Core's intentional PCIe link drop for
 system suspend and restore the host's MSI receiver before firmware reprobe.
-For the installed kernel, apply only patches 0001–0010; its `Image.gz` is
+For the **previous** slot-B kernel, apply only patches 0001–0010; its `Image.gz` is
 `116084797c36e244ca475d65e6a10dcf99a4a4e576973b711c2c8cd48cb4206b`.
 Both kernels have the same release and accept the same device modules.
 

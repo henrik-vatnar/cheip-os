@@ -1,9 +1,11 @@
 # Slot-B integration build
 
-This is the combined development branch. The kernel and module builds, camera runtime and
-root filesystem can be prepared offline from the handset. There is no flash step in any
-of the builders. The normal boot image mounts `system_b` read-write, even when started
-with `fastboot boot`.
+These are the recipes for the [integrated development branch](https://github.com/henrik-vatnar/cheip-os/tree/walleye-fresh-system).
+Use its shell and shared system sources when reproducing the handset results;
+the device-only diff against upstream does not include them. The kernel, modules,
+camera runtime and root filesystem can be prepared without the handset. There is
+no flash step in the builders. The normal boot image mounts `system_b` read-write,
+even when started with `fastboot boot`.
 
 ## Inputs
 
@@ -13,6 +15,8 @@ in `cheip-lab/docker/{walleye-console,walleye-cheip}`; the Android boot packer i
 `cheip-lab/tools`. Use a private output directory, not a checkout of an installed root.
 The console builder needs the Nura APK public key and the registered `qemu-aarch64`
 binfmt handler. The Android client uses the Android LLVM NDK image.
+The lab builder definitions and Pixel loader recipe currently live in private
+repositories. This is a maintainer build, not yet a self-contained public build.
 
 | Source | Revision / file |
 |---|---|
