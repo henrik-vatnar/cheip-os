@@ -14,6 +14,15 @@ mkdir -p /dev/pts /dev/shm
 mount -t devpts devpts /dev/pts
 mount -t tmpfs -o mode=1777 tmpfs /dev/shm
 ip link set lo up
+# The UFS guard only permits cache flushes on LUN 0 (system_b). The
+# initramfs made the other five LUNs read-only. Tell sd not to flush them
+# on suspend; "temporary" changes the kernel queue, never the device.
+for disk in /sys/block/sd[b-f]; do
+    [ "$(cat "$disk/ro")" = 1 ] || continue
+    for cache in "$disk"/device/scsi_disk/*/cache_type; do
+        echo 'temporary write through' >"$cache"
+    done
+done
 if [ -c /dev/watchdog ]; then watchdog -F -T 10 -t 2 /dev/watchdog & fi
 /usr/libexec/walleye/usb-network 'Walleye Cheip' >/run/usb-network.log 2>&1 &
 udevd --daemon
