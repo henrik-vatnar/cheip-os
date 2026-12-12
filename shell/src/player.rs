@@ -64,6 +64,12 @@ mod stub {
         pub fn set_playing(&mut self, play: bool) {
             self.playing = play;
         }
+        pub fn release_video(&mut self, at_end: bool) {
+            self.playing = false;
+            if at_end {
+                self.pos.set(0.0);
+            }
+        }
         pub fn stop(&mut self) {
             self.playing = false;
             self.pos.set(0.0);
@@ -102,6 +108,14 @@ pub struct Player {
     playbin: gst::Element,
     _sink: gst_app::AppSink,
     playing: bool,
+    // Keep the video decoder and position on pause, but release exclusive audio.
+    video_pause: Option<VideoPause>,
+}
+
+struct VideoPause {
+    flags: gst::glib::Value,
+    audio_sink: Option<gst::Element>,
+    deadline: std::time::Instant,
 }
 
 /// Media volume of the players, against the hardware level (the system
@@ -162,12 +176,12 @@ impl Player {
         }
         playbin.set_property("volume", gain());
         PLAYBINS.lock().unwrap_or_else(|e| e.into_inner()).push(playbin.downgrade());
-        Ok(Player { playbin, _sink: sink, playing: false })
+        Ok(Player { playbin, _sink: sink, playing: false, video_pause: None })
     }
 
     pub fn load(&mut self, path: &Path) -> Result<(), String> {
         let uri = media::file_uri(path).ok_or("percorso non valido")?;
-        let _ = self.playbin.set_state(gst::State::Null);
+        self.stop();
         self.playbin.set_property("uri", &uri);
         self.playbin.set_state(gst::State::Playing).map_err(|e| e.to_string())?;
         self.playing = true;
@@ -176,7 +190,7 @@ impl Player {
 
     /// A stream or a podcast episode on the network (http, https)
     pub fn load_uri(&mut self, uri: &str) -> Result<(), String> {
-        let _ = self.playbin.set_state(gst::State::Null);
+        self.stop();
         self.playbin.set_property("uri", uri);
         self.playbin.set_state(gst::State::Playing).map_err(|e| e.to_string())?;
         self.playing = true;
@@ -188,12 +202,58 @@ impl Player {
     }
 
     pub fn set_playing(&mut self, play: bool) {
+        if play {
+            self.restore_video_audio();
+        }
         let _ = self.playbin.set_state(if play { gst::State::Playing } else { gst::State::Paused });
         self.playing = play;
     }
 
+    pub fn release_video(&mut self, at_end: bool) {
+        if at_end {
+            // The next play starts the clip again.
+            self.stop();
+            return;
+        }
+        if self.video_pause.is_none() {
+            let flags = self.playbin.property_value("flags");
+            if let Some(class) = gst::glib::FlagsClass::with_type(flags.type_()) {
+                if let Ok(video_only) = class.unset_by_nick(flags.clone(), "audio") {
+                    self.video_pause = Some(VideoPause {
+                        flags,
+                        audio_sink: self.playbin.property("audio-sink"),
+                        deadline: std::time::Instant::now() + std::time::Duration::from_secs(1),
+                    });
+                    self.playbin.set_property_from_value("flags", &video_only);
+                }
+            }
+        }
+        self.playing = false;
+        self.finish_video_pause();
+    }
+
+    fn finish_video_pause(&self) {
+        // playbin removes the audio branch on a streaming thread. Pausing the
+        // pipeline before that thread runs strands ALSA in PAUSED. Leave the
+        // UI free; the regular Files poll finishes the pause once audio closes.
+        let ready = self.video_pause.as_ref().is_none_or(|pause| {
+            pause.audio_sink.as_ref().is_none_or(|s| s.current_state() == gst::State::Null)
+                || std::time::Instant::now() >= pause.deadline
+        });
+        if ready && self.playbin.current_state() == gst::State::Playing {
+            let _ = self.playbin.set_state(gst::State::Paused);
+        }
+    }
+
+    fn restore_video_audio(&mut self) {
+        if let Some(pause) = self.video_pause.take() {
+            self.playbin.set_property_from_value("flags", &pause.flags);
+        }
+    }
+
     pub fn stop(&mut self) {
         let _ = self.playbin.set_state(gst::State::Null);
+        self.restore_video_audio();
         self.playing = false;
     }
 
@@ -213,6 +273,9 @@ impl Player {
 
     /// Da chiamare ogni tanto dal thread della UI
     pub fn poll(&self) -> Event {
+        if self.video_pause.is_some() {
+            self.finish_video_pause();
+        }
         let Some(bus) = self.playbin.bus() else { return Event::None };
         while let Some(msg) = bus.pop() {
             match msg.view() {

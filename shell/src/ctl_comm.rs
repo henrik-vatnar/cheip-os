@@ -265,6 +265,12 @@ pub fn push(ui: &AppWindow, st: &State) {
 }
 
 fn show_call(ui: &AppWindow, st: &mut State) {
+    if st.live && st.call.is_some() && st.fx.video {
+        if let Some(player) = st.fx.player.as_mut().filter(|p| p.is_playing()) {
+            player.release_video(false);
+            ui.global::<Files>().set_playing(false);
+        }
+    }
     let ringing_now = st.call.as_ref().map(|c| c.incoming && c.answered_at.is_none()).unwrap_or(false);
     if ringing_now {
         crate::controller::start_ring(st);
@@ -322,7 +328,7 @@ fn end_call(ui: &AppWindow, st: &mut State) {
         std::thread::spawn(|| modem::set_mic_mute(false));
     }
     if p.get_call_speaker() && st.live {
-        std::thread::spawn(|| modem::set_speaker(false));
+        modem::set_speaker(false);
     }
     p.set_call_muted(false);
     p.set_call_speaker(false);
@@ -490,7 +496,7 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
     p.on_set_speaker(with!(ui, st, |ui, s, on| {
         ui.global::<Phone>().set_call_speaker(on);
         if s.live {
-            std::thread::spawn(move || modem::set_speaker(on));
+            modem::set_speaker(on);
         }
     }));
     p.on_set_hold(with!(ui, st, |ui, s, on| {

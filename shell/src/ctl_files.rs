@@ -618,9 +618,14 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
         s.fx.pdf = None;
     }));
     f.on_play_pause(with!(ui, st, |ui, s| {
+        let video = s.fx.video;
         if let Some(p) = s.fx.player.as_mut() {
             let play = !p.is_playing();
-            p.set_playing(play);
+            if video && !play {
+                p.release_video(false);
+            } else {
+                p.set_playing(play);
+            }
             ui.global::<Files>().set_playing(play);
         }
     }));
@@ -793,7 +798,7 @@ pub fn timer(ui: &AppWindow, st: &Shared) -> slint::Timer {
                 Event::Eos => {
                     if s.fx.video {
                         if let Some(p) = s.fx.player.as_mut() {
-                            p.set_playing(false);
+                            p.release_video(true);
                         }
                         f.set_playing(false);
                     } else if s.fx.qidx + 1 < s.fx.queue.len() {

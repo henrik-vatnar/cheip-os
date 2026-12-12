@@ -274,7 +274,16 @@ pub fn set_mic_mute(on: bool) {
 
 /// Loudspeaker or earpiece during a call
 pub fn set_speaker(on: bool) {
-    crate::voice::route(on);
+    // A device voice service may own the modem PCMs and amplifier. Deliver
+    // taps in UI order; only the legacy amixer path needs a worker thread.
+    #[cfg(unix)]
+    if let Ok(socket) = std::os::unix::net::UnixDatagram::unbound() {
+        let route: &[u8] = if on { b"speaker" } else { b"handset" };
+        if socket.set_nonblocking(true).is_ok() && socket.send_to(route, "/run/cheip-call-route.sock").is_ok() {
+            return;
+        }
+    }
+    std::thread::spawn(move || crate::voice::route(on));
 }
 
 pub fn hangup(path: &str) -> bool {

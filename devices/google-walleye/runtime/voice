@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Route walleye's hostless modem audio and play caller-side ringback."""
 import ctypes
+import grp
 import math
 import os
 import re
@@ -15,6 +16,9 @@ from pathlib import Path
 
 CARD = "GooglePixel2"
 TONE = Path("/run/walleye-ringback.wav")
+ROUTE_SOCKET = Path("/run/cheip-call-route.sock")
+CALL_PROFILES = {"handset": "configuration_Tuning Mode_48 KHz_s2",
+                 "speaker": "configuration_Tuning Mode_48 KHz_s4"}
 ASOUND = ctypes.CDLL("libasound.so.2")
 
 
@@ -26,6 +30,12 @@ def checked(result):
 def amixer(action, name, *args):
     return subprocess.check_output(["amixer", "-c", CARD, action, "name=" + name, *args],
                                    text=True, timeout=4)
+
+
+def set_control(stack, name, value):
+    original = re.search(r"^\s*: values=(\S+)$", amixer("cget", name), re.M).group(1)
+    amixer("cset", name, value)
+    stack.callback(amixer, "cset", name, original)
 
 
 def open_voice(stack):
@@ -41,9 +51,7 @@ def open_voice(stack):
                 ("QUAT_MI2S_RX Voice Mixer VoiceMMode1", "on"),
                 ("VoiceMMode1 Capture Mixer SLIMBUS_0_TX", "on"))
     for name, value in controls:
-        original = re.search(r"^\s*: values=(\S+)$", amixer("cget", name), re.M).group(1)
-        amixer("cset", name, value)
-        stack.callback(amixer, "cset", name, original)
+        set_control(stack, name, value)
 
     handles = []
     for stream in (0, 1):
@@ -147,31 +155,50 @@ def serve():
                           stdout=subprocess.PIPE) as changes, selectors.DefaultSelector() as sel, ExitStack() as cleanup:
         cleanup.callback(stop_player, changes)
         audio = cleanup.enter_context(ExitStack())
+        routes = cleanup.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM))
+        ROUTE_SOCKET.unlink(missing_ok=True)
+        routes.bind(str(ROUTE_SOCKET))
+        cleanup.callback(ROUTE_SOCKET.unlink, missing_ok=True)
+        os.chown(ROUTE_SOCKET, 0, grp.getgrnam("audio").gr_gid)
+        os.chmod(ROUTE_SOCKET, 0o660)
+        sel.register(routes, selectors.EVENT_READ)
         sel.register(changes.stdout, selectors.EVENT_READ)
+        route, applied = "handset", None
         mode, player, next_tone = "idle", None, 0
         try:
             while changes.poll() is None:
                 desired = call_mode()
-                if desired != mode:
+                if desired != mode or (desired != "idle" and route != applied):
                     if player is not None:
                         stop_player(player)
                         player = None
                     # Re-open at answer: the modem then owns the same session
                     # that passed the two-way speech test on this board.
                     audio.close()
+                    if desired == "idle":
+                        route = "handset"
+                    else:
+                        # TAS2557 reloads firmware at hw_params, not at cset.
+                        # Close the old PCM first; select before the new open.
+                        set_control(audio, "Speaker Configuration", CALL_PROFILES[route])
                     mode = "idle"
                     if desired in ("network ringback", "active"):
                         open_voice(audio)
                     mode = desired
+                    applied = route
                     next_tone = 0
                     print(mode, flush=True)
                 if mode == "local ringback" and time.monotonic() >= next_tone:
                     if player is None or player.poll() is not None:
                         player = subprocess.Popen(["aplay", "-q", "-B", "60000", "-D", "default", str(TONE)])
                     next_tone = time.monotonic() + 5
-                if sel.select(1 if mode != "idle" else 5):
-                    if not os.read(changes.stdout.fileno(), 8192):
-                        break
+                for key, _ in sel.select(1 if mode != "idle" else 5):
+                    if key.fileobj is routes:
+                        request = routes.recv(32)
+                        if request in (b"handset", b"speaker"):
+                            route = request.decode("ascii")
+                    elif not os.read(changes.stdout.fileno(), 8192):
+                        return
         finally:
             if player is not None:
                 stop_player(player)
