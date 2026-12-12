@@ -5,9 +5,10 @@ Experimental port for the 5-inch MSM8998 Pixel 2, with 4 GB RAM, an Adreno
 different board. The stock unlocked bootloader loads a header-v0 Android
 boot image and applies entry 3 of the stock DTBO. There is no lk2nd.
 
-For the fresh slot-B candidate on this integration branch, including the
-standalone root filesystem and vendor firmware inputs, see [FRESH-BUILD.md](FRESH-BUILD.md).
-The installed-handset results below are the original baseline.
+See [FRESH-BUILD.md](FRESH-BUILD.md) for the standalone root filesystem,
+kernel, modules and required firmware inputs. The complete handset build
+uses the [walleye integration fork](https://github.com/henrik-vatnar/cheip-os/tree/walleye-fresh-system);
+the device-only submission does not include its shared shell changes.
 
 ## Status
 
@@ -27,11 +28,13 @@ The lab installation additionally has working rear HDR+, front stills,
 H.264/AAC capture, Venus playback, Wi-Fi and call audio. Those results use
 the lab's device services, native media helpers and additional system
 changes. A stock Cheip release with this folder alone does not supply them.
-The lab starts its UI as root. In particular, its rear HDR+ helper sets up
-a private vendor runtime; upstream's unprivileged shell cannot do that
-itself. The public port must use the shared privilege boundary before
-claiming those features. Fingerprint unlock, reliable suspend/resume,
-fresh installation from a public release and OTA are not verified.
+The integrated shell runs as UID 1000 and uses `cheip-helper` to start
+rear HDR+ in a private vendor runtime. On an unplugged RAM boot, a power
+press woke the system and touch worked. A real incoming call woke the
+same kernel through its QMI VOICE listener, lit the panel and rang; the
+owner answered, heard speech in both directions and hung up on the Pixel.
+These were supervised `s2idle` requests. Automatic suspend is off.
+Fingerprint unlock, installation from a public release and OTA are unverified.
 
 ## Reproduce the kernel and board tree
 
@@ -102,8 +105,9 @@ and startup program before switching root.
        /private/walleye-initramfs.gz /out/boot.img
    ```
 
-   The reference image is 32 MiB and hashes to
-   `953cfa131d3a3affcf8e0b5ecacb34660d2c692a6bde37c1a1640ba65832b258`.
+   With the suspend fixes and ramdisk from `build-initramfs`, the normal
+   image is 32 MiB and hashes to
+   `a54eadfc1c0f3611e0c78db714a3400cbd84bc451e3f6ebda31fb488420d27ab`.
    This packages the boot image only. It does not create or replace a root
    filesystem.
 2. With a charged, unlocked walleye that already boots this Cheip root
