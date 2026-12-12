@@ -31,4 +31,8 @@ fi
 if [ ! -d /sys/module/ipa ]; then insmod "$ipa"; fi
 udevadm trigger --subsystem-match=net --sysname-match=rmnet_ipa0 --action=add
 udevadm settle --timeout=10
+# Voice wake is optional; a load failure must not disable ordinary calls.
+if [ ! -d /sys/module/walleye_voice_wake ]; then
+    insmod "$modules/walleye-voice-wake.ko" || echo 'Incoming-call wake module unavailable' >&2
+fi
 exec /usr/sbin/ModemManager

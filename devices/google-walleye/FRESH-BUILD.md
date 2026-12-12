@@ -44,6 +44,9 @@ are copied into RAM. No old root or working B installation supplies these files.
    and the build workspace as `/stage`. Run `build-extra-modules /stage/modules-extra`
    with `ARCH=arm64 LLVM=1 LOCALVERSION=`. Run `stage-modules /stage` to strip and
    collect the exact startup set without replacing `Image.gz`.
+   This includes `walleye-voice-wake.ko` (Linux `12b00f921`), which subscribes
+   to QMI VOICE when the service appears. The modem startup script loads it;
+   automatic suspend remains off.
 3. Export pristine sources into `libcamera/`, `81voltd/`, `sns-reg/`, `qsee-supplicant/`
    under one source directory. In the musl cross builder, `build-native /out /sources`
    builds the media libraries, helpers, microphone plug-in and native services.

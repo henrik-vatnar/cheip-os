@@ -64,7 +64,9 @@ for set in audio hardware peripherals; do
         install -Dm644 "$build/device-modules/$file" "$base/$set/modules/$file"
     done < "$order"
 done
-for f in ipa.ko rmnet.ko walleye-radio-smem.ko; do install -Dm644 "$build/device-modules/$f" "$hw/modules/$f"; done
+for f in ipa.ko rmnet.ko walleye-radio-smem.ko walleye-voice-wake.ko; do
+    install -Dm644 "$build/device-modules/$f" "$hw/modules/$f"
+done
 install -Dm755 "$runtime/walleye-media" "$r/usr/bin/walleye-media"
 install -Dm755 "$cam/bin/cam" "$media/bin/cam"
 for f in media-ctl v4l2-ctl; do ln -sf "/usr/bin/$f" "$media/bin/$f"; done

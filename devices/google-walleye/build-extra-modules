@@ -23,7 +23,7 @@ build smb2
 cp -R "$src/q6voice" "$src/walleye-vl53l0" .
 build q6voice
 build walleye-vl53l0 CONFIG_WALLEYE_VL53L0=m
-mkdir board radio ngd regulator mipi
+mkdir board radio voice-wake ngd regulator mipi
 cp "$src/walleye-voice-board.c" board/board.c
 dtc -q -@ -I dts -O dtb "$src/voice-links.dtso" -o board/links.dtbo
 printf '%s\n' 'obj-m := walleye-voice-board.o' 'walleye-voice-board-y := board.o links.dtbo.o' > board/Makefile
@@ -31,6 +31,9 @@ build board
 cp "$src/walleye-radio-smem.c" radio/
 echo 'obj-m := walleye-radio-smem.o' > radio/Makefile
 build radio
+cp "$src/walleye-voice-wake.c" voice-wake/
+echo 'obj-m := walleye-voice-wake.o' > voice-wake/Makefile
+build voice-wake
 cp /module-linux/drivers/slimbus/qcom-ngd-ctrl.c /module-linux/drivers/slimbus/slimbus.h ngd/
 patch --batch --fuzz=0 -d ngd -p1 < "$src/slimbus-late-discovery.patch"
 printf '%s\n' 'obj-m := slim-qcom-ngd-ctrl.o' 'slim-qcom-ngd-ctrl-y := qcom-ngd-ctrl.o' > ngd/Makefile
