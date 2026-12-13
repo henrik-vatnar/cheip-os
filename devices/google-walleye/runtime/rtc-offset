@@ -1,0 +1,88 @@
+#!/usr/bin/python3
+"""Keep UTC across boots using the Pixel 2's read-only PMIC seconds counter."""
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+RTC = Path("/sys/class/rtc/rtc0/since_epoch")
+STATE = Path("/var/lib/misc/walleye-rtc-offset")
+MIN_UTC = 1767225600  # 2026-01-01, before the first walleye image
+MAX_SECONDS = (1 << 32) - 1
+
+
+def read_offset():
+    try:
+        offset, saved = map(int, STATE.read_text().split())
+    except (FileNotFoundError, ValueError):
+        return None
+    if 0 <= saved <= MAX_SECONDS and MIN_UTC <= saved + offset <= MAX_SECONDS:
+        return offset, saved
+    return None
+
+
+def sync_directory():
+    directory = os.open(STATE.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def update(action):
+    if action in ("stratum", "periodic"):
+        # BusyBox also invokes the hook while there is no usable peer.
+        if not 1 <= int(os.environ.get("stratum", "16")) < 16:
+            return
+    elif action == "unsync":
+        return
+    elif action not in ("restore", "step"):
+        raise ValueError(f"unexpected ntpd event: {action}")
+
+    rtc = int(RTC.read_text())
+    if not 0 <= rtc <= MAX_SECONDS:
+        raise ValueError("invalid RTC counter")
+    record = read_offset()
+    if action == "restore":
+        if record is None:
+            raise ValueError("no valid saved correction")
+        offset, saved = record
+        if rtc < saved:
+            # Don't reuse this calibration on a later offline boot after the
+            # restarted counter catches up to the old reading.
+            STATE.unlink()
+            sync_directory()
+            raise ValueError("RTC counter went backward")
+        utc = rtc + offset
+        if utc > MAX_SECONDS:
+            raise ValueError("restored time out of range")
+        time.clock_settime(time.CLOCK_REALTIME, utc)
+        print(f"walleye-rtc: restored UTC {utc} from RTC {rtc}")
+        return
+
+    now = int(time.time())
+    if not MIN_UTC <= now <= MAX_SECONDS:
+        raise ValueError("network time out of range")
+    offset = now - rtc
+    if record is not None:
+        old_offset, saved = record
+        # Refresh the rollback check daily, or immediately after a correction.
+        if 0 <= rtc - saved < 86400 and abs(offset - old_offset) <= 2:
+            return
+    with tempfile.NamedTemporaryFile(dir=STATE.parent, delete=False) as tmp:
+        try:
+            tmp.write(f"{offset} {rtc}\n".encode())
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            os.replace(tmp.name, STATE)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+    sync_directory()
+
+
+if __name__ == "__main__":
+    try:
+        update(sys.argv[1])
+    except (OSError, ValueError) as error:
+        sys.exit(f"walleye-rtc: {error}")

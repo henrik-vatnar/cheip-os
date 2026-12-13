@@ -2,9 +2,10 @@
 set -eu
 export PATH=/usr/bin:/usr/sbin:/bin:/sbin HOME=/root
 hostname google-walleye
-# This PMIC clock starts in 1970 without Android's time offset.
+# Restore UTC before networking and the UI. Keep the last shutdown time as
+# a fallback for the first boot or a PMIC that lost power.
 stamp=/var/lib/misc/openrc-shutdowntime
-if [ -f "$stamp" ]; then
+if ! /usr/libexec/walleye/rtc-offset restore >/dev/kmsg 2>&1 && [ -f "$stamp" ]; then
     saved=$(stat -c %Y "$stamp")
     if [ "$(date +%s)" -lt "$saved" ]; then date -u -s "@$saved"; fi
 fi

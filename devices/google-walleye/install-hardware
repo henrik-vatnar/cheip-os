@@ -36,7 +36,7 @@ for end in b00 b01 b02 b03 b04 b05 b06 b07 mdt; do
     dump "fpctzappfingerprint.$end" "$hw/firmware/fpctzappfingerprint.$end"
 done
 mkdir -p "$r/data" "$r/etc/waydroid-extra/images" "$r/var/lib/waydroid"
-for f in start ui radio modem lease shutdown voice ims audio peripherals usb-network radio-session wifi-session waydroid-manager shared-media; do
+for f in start ui radio modem lease rtc-offset shutdown voice ims audio peripherals usb-network radio-session wifi-session waydroid-manager shared-media; do
     install -Dm755 "$runtime/$f" "$r/usr/libexec/walleye/$f"
 done
 install -Dm755 "$build/81voltd" "$r/usr/libexec/walleye/81voltd"

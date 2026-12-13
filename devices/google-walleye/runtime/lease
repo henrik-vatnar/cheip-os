@@ -22,5 +22,7 @@ case $1 in
         set_dns ${dns:-${router:-}}
         echo "$ip" > /run/wlan-lease.new
         mv /run/wlan-lease.new /run/wlan-lease
-        if ! pidof ntpd >/dev/null; then ntpd -p pool.ntp.org; fi;;
+        if ! pidof ntpd >/dev/null; then
+            ntpd -S /usr/libexec/walleye/rtc-offset -p pool.ntp.org
+        fi;;
 esac

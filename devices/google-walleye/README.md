@@ -19,6 +19,12 @@ networking, battery and workstation USB charging have been exercised. The
 device package supplies settings for the shared launcher. It contains no
 native binaries, firmware or credentials.
 
+The PMIC clock counts seconds but does not expose writable calendar time.
+The Wi-Fi NTP client saves the difference between UTC and that counter in
+`/var/lib/misc/walleye-rtc-offset`. On boot the port applies the correction
+before starting networking. Without a valid record, or if the counter has
+gone backward, it falls back to the last clean shutdown time until NTP syncs.
+
 The shell's `video` group also needs the `reserved` CMA heap for the libcamera
 software ISP. In a private session on the handset, both preview paths failed
 without it. With just that heap at `root:video 0660`, the UID 1000 shell
