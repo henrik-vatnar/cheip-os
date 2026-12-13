@@ -9,7 +9,8 @@ cmp "$wifi/memory-region" "$dt/reserved-memory/wlan-msa/phandle"
 test ! -e "$wifi/qcom,msa-fixed-perm"
 # Do not let ath10k fall back to a DMA address if memblock didn't reserve
 # the intended physical pages. This interval was Linux CMA on the control.
-dmesg | grep -E 'OF: reserved mem: 0x0{8}f[ef][0-9a-f]00000\.\.0x0{8}f[ef][0-9a-f]fffff \(1024 KiB\) nomap non-reusable wlan-msa$'
+if [ "${1:-}" = --installed ]; then cat /run/walleye-wlan-msa; else dmesg; fi |
+    grep -E 'OF: reserved mem: 0x0{8}f[ef][0-9a-f]00000\.\.0x0{8}f[ef][0-9a-f]fffff \(1024 KiB\) nomap non-reusable wlan-msa$'
 test -d /sys/bus/platform/devices/18800000.wifi/iommu_group
 cp -R /probe/wifi/firmware/. /lib/firmware/
 while IFS= read -r mod; do

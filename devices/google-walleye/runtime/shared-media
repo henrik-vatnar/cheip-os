@@ -37,6 +37,9 @@ for pair in Download:Downloads Pictures:Pictures Music:Music Documents:Documents
     fi
     chgrp 1023 "$media"
     chmod 2775 "$media"
+    # A normal Cheip file is created with umask 022. Android's media
+    # service needs group write in these four directories to edit it.
+    setfacl -d -m u::rwx,g::rwx,o::rx "$media"
     mount --bind "$media" "$local_dir"
 done
 touch /run/walleye-shared-media-ready

@@ -1,6 +1,15 @@
 #!/bin/sh
 set -eu
 touch /var/lib/misc/openrc-shutdowntime
+# BusyBox runs this before it terminates clients. Release Android's open
+# databases and the shell's file mappings before remounting either filesystem.
+if [ -f /var/lib/waydroid/waydroid.cfg ]; then
+    timeout 30 waydroid container stop || :
+fi
+for pid in $(pidof cheip-shell || :); do
+    kill -TERM "$pid" 2>/dev/null || :
+    for i in $(seq 1 30); do [ -d "/proc/$pid" ] || break; sleep 0.2; done
+done
 sync
 if ! mount -o remount,ro /data || ! mount -o remount,ro /; then
     # BusyBox init runs shutdown hooks before stopping clients. A mapped

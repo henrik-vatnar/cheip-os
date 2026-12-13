@@ -9,6 +9,8 @@ if [ -f "$stamp" ]; then
     if [ "$(date +%s)" -lt "$saved" ]; then date -u -s "@$saved"; fi
 fi
 mount -t tmpfs -o mode=0755 tmpfs /run
+# Preserve the boot-time reservation proof before Android fills the log ring.
+dmesg |grep -E 'OF: reserved mem: 0x0{8}f[ef][0-9a-f]00000\.\.0x0{8}f[ef][0-9a-f]fffff \(1024 KiB\) nomap non-reusable wlan-msa$' > /run/walleye-wlan-msa || :
 mount -t tmpfs -o mode=1777 tmpfs /tmp
 mkdir -p /dev/pts /dev/shm
 mount -t devpts devpts /dev/pts
