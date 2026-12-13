@@ -27,8 +27,9 @@ def main():
     mounts = Path("/proc/mounts").read_text().splitlines()
     disks = list(Path("/sys/block").glob("sd?"))
     if (not board.is_file() or b"google,walleye" not in board.read_bytes().split(b"\0") or
-            "androidboot.slot_suffix=_b" not in Path("/proc/cmdline").read_text().split()):
-        raise SystemExit("expected walleye on slot B")
+            not {"androidboot.slot_suffix=_a", "androidboot.slot_suffix=_b"}.intersection(
+                Path("/proc/cmdline").read_text().split())):
+        raise SystemExit("expected walleye on a known slot")
     directory = Path("/etc/sns-reg.d")
     if sys.argv[1:] == ["--runtime-copy"]:
         directory = Path("/run/walleye-sensors/etc/sns-reg.d")

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Slot B initramfs: reject a different device, slot, partition or filesystem.
+# Select only the bootloader's active root and the identified Cheip data volume.
 set -eu
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 trap 'sleep 5; reboot -f' EXIT
@@ -8,8 +8,12 @@ exec >/dev/kmsg 2>&1
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 tr '\0' '\n' < /sys/firmware/devicetree/base/compatible | grep -Fxq google,walleye
-grep -Eq '(^| )androidboot.slot_suffix=_b( |$)' /proc/cmdline
-test "$(cat /sys/module/ufshcd_core/parameters/walleye_system_b_rw)" = Y
+case " $(cat /proc/cmdline) " in
+    *" androidboot.slot_suffix=_a "*) slot=a; dev=sda22; start=1356544 ;;
+    *" androidboot.slot_suffix=_b "*) slot=b; dev=sda43; start=7955840 ;;
+    *) exit 1 ;;
+esac
+test "$(cat /sys/module/ufshcd_core/parameters/walleye_shared_data_rw)" = Y
 if grep -Eq '(^| )androidboot.mode=charger( |$)' /proc/cmdline; then
     # The built-in PMI8998 driver handles charging. Keep storage unmounted
     # and the compositor, radios and display off on a charger-initiated boot.
@@ -40,22 +44,33 @@ i=0
 until [ -e /sys/block/sdf/sdf1/partition ]; do
     i=$((i+1)); test "$i" -lt 30; sleep 1
 done
-root=/dev/sda43
-p=/sys/block/sda/sda43
-grep -Fxq PARTNAME=system_b "$p/uevent"
-test "$(cat "$p/start")" = 7955840
+root=/dev/$dev
+p=/sys/block/sda/$dev
+data=/sys/block/sda/sda45
+grep -Fxq "PARTNAME=system_$slot" "$p/uevent"
+test "$(cat "$p/start")" = "$start"
 test "$(cat "$p/size")" = 5242880
+grep -Fxq PARTNAME=userdata "$data/uevent"
+test "$(cat "$data/start")" = 13205504
+test "$(cat "$data/size")" = 111468504
 for disk in /sys/block/sd?; do
     if [ "$disk" != /sys/block/sda ]; then blockdev --setro "/dev/${disk##*/}"; fi
     for part in "$disk"/*/partition; do
         [ -e "$part" ] || continue
         part=${part%/partition}
-        if [ "$part" != "$p" ]; then blockdev --setro "/dev/${part##*/}"; fi
+        if [ "$part" != "$p" ] && [ "$part" != "$data" ]; then blockdev --setro "/dev/${part##*/}"; fi
     done
 done
 blkid "$root" | grep -Fq 'LABEL="cheip-walleye"'
 mkdir /newroot
 mount -t ext4 -o rw,noatime,nodiscard,errors=remount-ro "$root" /newroot
 test -x /newroot/usr/libexec/walleye/start
+blkid /dev/sda45 | grep -Fq 'LABEL="cheip-data"'
+mount -t ext4 -o rw,noatime,nodiscard,nodev,nosuid,errors=remount-ro /dev/sda45 /newroot/data
+test -d /newroot/data/home/cheip
+mount --bind /newroot/data/home /newroot/home
+mount --bind /newroot/data/waydroid /newroot/var/lib/waydroid
+mount --bind /newroot/data/waydroid-images /newroot/etc/waydroid-extra/images
+mount -o remount,bind,ro /newroot/etc/waydroid-extra/images
 for fs in proc sys dev; do mount --move "/$fs" "/newroot/$fs"; done
 exec switch_root /newroot /bin/busybox init

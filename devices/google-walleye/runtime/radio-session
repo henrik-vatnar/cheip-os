@@ -4,11 +4,18 @@ set -eu
 mode=${1:-}
 test "$(uname -r)" = 7.4.0-rc5-pixel2-system24
 if [ "$mode" = --installed ]; then
-    grep -Eq '^/dev/sda43 / ext4 rw[, ]' /proc/mounts
-    grep -Fxq PARTNAME=system_b /sys/block/sda/sda43/uevent
+    case " $(cat /proc/cmdline) " in
+        *" androidboot.slot_suffix=_a "*) root=sda22; slot=a ;;
+        *" androidboot.slot_suffix=_b "*) root=sda43; slot=b ;;
+        *) exit 1 ;;
+    esac
+    grep -Eq "^/dev/$root / ext4 rw[, ]" /proc/mounts
+    grep -Fxq "PARTNAME=system_$slot" "/sys/block/sda/$root/uevent"
+    grep -Eq '^/dev/sda45 /data ext4 rw[, ]' /proc/mounts
     for disk in /sys/block/sd[b-f]; do test "$(cat "$disk/ro")" = 1; done
     for p in /sys/block/sda/*/partition; do
-        [ "${p%/partition}" = /sys/block/sda/sda43 ] || test "$(cat "${p%/partition}/ro")" = 1
+        case ${p%/partition} in "/sys/block/sda/$root"|/sys/block/sda/sda45) continue;; esac
+        test "$(cat "${p%/partition}/ro")" = 1
     done
 else
     test "$(awk '$2 == "/" {print $3}' /proc/mounts)" = rootfs

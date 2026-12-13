@@ -25,5 +25,5 @@ apk --arch aarch64 --root "$r" --no-cache --initdb add postmarketos-base-core
 apk --arch aarch64 --root "$r" --no-cache add $shell $ui \
     postmarketos-base postmarketos-base-openrc eudev seatd dbus unudhcpd \
     evtest libinput-tools kmscube libdrm-tests mesa-gles font-dejavu \
-    gnome-text-editor wayland-utils 81voltd bluez-btmgmt v4l-utils libevent yaml
+    gnome-text-editor wayland-utils 81voltd bluez-btmgmt v4l-utils libevent yaml iptables-legacy
 chroot "$r" /bin/busybox id

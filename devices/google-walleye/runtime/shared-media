@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+home=/home/cheip
+guest=$home/.local/share/waydroid/data
+grep -q '^/dev/sda45 /home ext4 rw,' /proc/mounts
+directory() {
+    test ! -L "$1"
+    if [ ! -d "$1" ]; then install -d -o "$2" -g "$3" -m "$4" "$1"; fi
+}
+test "$(realpath "$home")" = "$home"
+for d in "$home/.local" "$home/.local/share" "$home/.local/share/waydroid" "$guest"; do
+    directory "$d" cheip cheip 700
+done
+directory "$guest/media" 1023 1023 770
+directory "$guest/media/0" 1023 1023 770
+for pair in Download:Downloads Pictures:Pictures Music:Music Documents:Documents; do
+    src=$home/${pair#*:}
+    dst=$guest/media/0/${pair%:*}
+    directory "$src" cheip 1023 2775
+    directory "$dst" 1023 1023 775
+    if ! mountpoint -q "$dst"; then
+        cp -an "$dst/." "$src/"
+        chgrp 1023 "$src"
+        chmod 2775 "$src"
+        mount --bind "$src" "$dst"
+    fi
+done
+touch /run/walleye-shared-media-ready

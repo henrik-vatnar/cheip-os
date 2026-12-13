@@ -1,11 +1,11 @@
-# Slot-B integration build
+# Cheip and Waydroid integration build
 
 These are the recipes for the [integrated development branch](https://github.com/henrik-vatnar/cheip-os/tree/walleye-fresh-system).
 Use its shell and shared system sources when reproducing the handset results;
 the device-only diff against upstream does not include them. The kernel, modules,
 camera runtime and root filesystem can be prepared without the handset. There is
-no flash step in the builders. The normal boot image mounts `system_b` read-write,
-even when started with `fastboot boot`.
+no flash step in the builders. The normal boot image mounts the selected
+system partition and `userdata` read-write, even when started with `fastboot boot`.
 
 ## Inputs
 
@@ -73,6 +73,14 @@ are copied into RAM. No old root or working B installation supplies these files.
    creates the `cheip-walleye` filesystem and runs a read-only filesystem check.
    Use Android `img2simg` for `system_b.img` and verify that `simg2img` round-trips
    to the raw ext4 bytes. Record all three image digests.
+7. **Fresh installs only:** verify the official Waydroid ARM64 LineageOS 20 VANILLA
+   and MAINLINE OTA archive hashes, and unpack `system.img` and `vendor.img`
+   into `/guest-images`. In the console builder, run
+   `build-data-image /out/root/home /guest-images /out/userdata.ext4`.
+   Use `img2simg -s /out/userdata.ext4 /out/userdata.img 4096` in the Android
+   packer and verify a `simg2img` round trip before installing. The tested
+   partition size is 57,071,874,048 bytes. A new data image replaces all
+   previous apps and files; it is not part of a boot/system-only update.
 
 The package repository is rolling. Preserve the installed package list and builder
 image IDs alongside each candidate. Generating new filesystem metadata or resolving

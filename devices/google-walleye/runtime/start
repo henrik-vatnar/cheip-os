@@ -14,7 +14,12 @@ mkdir -p /dev/pts /dev/shm
 mount -t devpts devpts /dev/pts
 mount -t tmpfs -o mode=1777 tmpfs /dev/shm
 ip link set lo up
-# The UFS guard only permits cache flushes on LUN 0 (system_b). The
+# Prepare the four Cheip media mounts before starting user processes.
+# A bad path may disable Android, but must not prevent the phone booting.
+if ! /usr/libexec/walleye/shared-media >/run/shared-media.log 2>&1; then
+    echo 'walleye: failed to prepare Waydroid shared folders' >/dev/kmsg
+fi
+# The UFS guard only permits cache flushes on LUN 0. The
 # initramfs made the other five LUNs read-only. Tell sd not to flush them
 # on suspend; "temporary" changes the kernel queue, never the device.
 for disk in /sys/block/sd[b-f]; do

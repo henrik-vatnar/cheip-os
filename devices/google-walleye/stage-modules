@@ -6,6 +6,7 @@ mkdir "$out/device-modules"
 {
     cat "$device/hardware/audio/module-order" "$device/hardware/hardware/module-order" "$device/hardware/radio/peripheral-modules"
     printf '%s\n' ipa.ko rmnet.ko walleye-radio-smem.ko walleye-voice-wake.ko
+    printf '%s\n' fuse.ko llc.ko stp.ko bridge.ko veth.ko
 } | while read -r path; do
     name=${path##*/}
     set -- $(find "$out/modules-extra" -name "$name")

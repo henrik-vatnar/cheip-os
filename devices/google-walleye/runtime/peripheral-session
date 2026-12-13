@@ -5,7 +5,7 @@ payload=${1:?Pass the extracted peripherals.tar.gz directory}
 dt=/sys/firmware/devicetree/base
 tr '\000' '\n' < "$dt/compatible" | grep -Fxq google,walleye
 if [ "${2:-}" = --system ]; then
-    grep -qw androidboot.slot_suffix=_b /proc/cmdline
+    grep -Eq '(^| )androidboot.slot_suffix=_[ab]( |$)' /proc/cmdline
     test "$(uname -r)" = 7.4.0-rc5-pixel2-system24
     test -s /lib/firmware/qca/crbtfw21.tlv
     test -s /lib/firmware/qca/crnv21.bin

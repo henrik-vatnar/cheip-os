@@ -13,7 +13,8 @@ the device-only submission does not include its shared shell changes.
 ## Status
 
 The reference handset boots Linux `7.4.0-rc5-pixel2-system24` with Cheip on
-`system_b`; LineageOS remains on slot A. KMS/GPU, touchscreen, USB
+`system_a` and an unencrypted ext4 `userdata`. The older Cheip installation
+on `system_b` remains the recovery path and keeps its own home. KMS/GPU, touchscreen, USB
 networking, battery and workstation USB charging have been exercised. The
 device package supplies settings for the shared launcher. It contains no
 native binaries, firmware or credentials.
@@ -76,21 +77,20 @@ with identical machine code. Expected SHA-256:
 
 | File | SHA-256 |
 |---|---|
-| `/out/.config` | `a31d24c5a5fef1a09d4b0324f6b93781f71d58cdd5d449d3e0e70f0a4566c559` |
-| `/out/arch/arm64/boot/Image.gz` | `faf7d988382a42be1cec27ed4193fd24fb74524f05f6e9f21d8de3ed68ec2aa8` |
+| `/out/.config` | `46e5e9443454b9b8bacffe60f351cff291d065cd8dcd9e412d047c3d0cd6028a` |
+| `/out/arch/arm64/boot/Image.gz` | `e5e35cf426e2830a732b152e0eeef4d3f90b75543d209153cf83e1f80ba76b87` |
 | `/out/board.dtb` | `aa92c1499b674a696d9a95ca85bf6f10dac5cd3f494641305b4395e03adfc1c8` |
 
 Patches 0011–0012 handle the Visual Core's intentional PCIe link drop for
 system suspend and restore the host's MSI receiver before firmware reprobe.
-For the **previous** slot-B kernel, apply only patches 0001–0010; its `Image.gz` is
-`116084797c36e244ca475d65e6a10dcf99a4a4e576973b711c2c8cd48cb4206b`.
-Both kernels have the same release and accept the same device modules.
+Patch 0013 admits writes to the active system partition and `userdata` only
+when the new boot image opts in. Partition labels, starts and lengths must
+match the measured walleye layout. The inactive system and GPT remain guarded.
 
 The appended DTB is **unmerged**. Its base and stubs preserve the paths and
 symbols expected by the reference LineageOS `22.2-20261127` DTBO. Do not
 replace that DTBO. The UFS patches impose a storage filter in the core
-command path: this kernel is specific to this port. It allows writes to
-the tested `system_b` extent only when explicitly enabled.
+command path: this kernel is specific to this port.
 
 Source lineage: [walleye base DT and overlay stubs](https://github.com/linux-phone-oco/google-walleye-lab/tree/2c3dd49204b343e24299b67e1c06e71901c59784/research/walleye-bootimage/2026-12-02-proven-1),
 [MSM8998 reference patches](https://github.com/porthole-dev/pmaports/tree/0d62af2af5e72333a4d0e635f8bf338f191d4cc3/device/testing/linux-postmarketos-qcom-msm8998-7.2),
@@ -101,33 +101,14 @@ modules on the reference root filesystem.
 
 ## Install
 
-**There is no first-install or OTA image for this draft.** The following
-is a maintainer check for an **existing** guarded slot-B installation. It
-requires the matching local initramfs, which includes device firmware
-and is not distributed here. Its `/init` is included as `init` for review.
-It checks the product, active slot, partition geometry, filesystem label
-and startup program before switching root.
+There is no public installer or A/B updater. The local boot image uses a
+device-specific initramfs and requires both `cheip-walleye` on the selected
+system partition and `cheip-data` on `userdata`. Its normal startup mounts
+both read-write even if the boot image itself was loaded from RAM.
 
-1. Build `Image.gz` and `board.dtb` above. With `mkbootimg`, `avbtool`
-   and `unpack_bootimg` available, run:
-
-   ```sh
-   /device/build.sh /out/arch/arm64/boot/Image.gz /out/board.dtb \
-       /private/walleye-initramfs.gz /out/boot.img
-   ```
-
-   With the suspend fixes and ramdisk from `build-initramfs`, the normal
-   image is 32 MiB and hashes to
-   `a54eadfc1c0f3611e0c78db714a3400cbd84bc451e3f6ebda31fb488420d27ab`.
-   This packages the boot image only. It does not create or replace a root
-   filesystem.
-2. With a charged, unlocked walleye that already boots this Cheip root
-   from B, enter fastboot (Power + Volume Down). Check `fastboot getvar
-   product` says `walleye` and `fastboot getvar current-slot` says `b`.
-   Start one temporary boot with `fastboot boot /out/boot.img`. The image
-   runs from RAM but its normal startup **mounts `system_b` read-write**.
-3. Verify `uname -r`, `/proc/cmdline`, the mounted root, USB and the running
-   UI. Shut down cleanly and reboot to return to the installed B image. If
-   B cannot start, use fastboot to select the known-good LineageOS slot:
-   `fastboot set_active a`, then `fastboot reboot`. This test does not require
-   writing `boot_a`, `boot_b`, `dtbo`, or `userdata`.
+The 53.15 GiB data partition holds the Cheip home, Waydroid state and private
+Android `/data`, and the verified Android system/vendor image pair. The latter
+are presented read-only to Waydroid. The media shared with Android are
+Downloads, Pictures, Music and Documents. Replacing only boot and system on
+a later OS update must leave `userdata` alone. The old B image can still boot
+without this partition, but cannot use its contents.

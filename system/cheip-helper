@@ -268,6 +268,14 @@ case "${1:-}" in
 		done
 		;;
 	android)
+		# Ports without OpenRC can supply a manager using their own init.
+		case "${2:-}" in
+			start|stop)
+				if [ -x /usr/libexec/cheip/waydroid-control ]; then
+					exec /usr/libexec/cheip/waydroid-control "$2"
+				fi
+				;;
+		esac
 		case "${2:-}" in
 			start)
 				# Graphics: the GPU (Adreno 305 through Mesa) by default since

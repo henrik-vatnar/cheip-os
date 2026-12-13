@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+case "${1:-}" in
+    start)
+        for i in $(seq 1 45); do
+            if dbus-send --system --print-reply --dest=org.freedesktop.DBus \
+                /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner \
+                string:id.waydro.Container | grep -q 'boolean true'; then exit 0; fi
+            sleep 1
+        done
+        exit 1 ;;
+    stop) exec waydroid container stop ;;
+    *) exit 2 ;;
+esac

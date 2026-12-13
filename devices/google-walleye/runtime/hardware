@@ -2,7 +2,7 @@
 # Start the camera, video, haptic, range and sensor drivers on the rehearsal DT.
 set -eu
 exec >/run/walleye-hardware.log 2>&1
-grep -qw androidboot.slot_suffix=_b /proc/cmdline
+grep -Eq '(^| )androidboot.slot_suffix=_[ab]( |$)' /proc/cmdline
 tr '\000' '\n' </proc/device-tree/compatible | grep -Fxq google,walleye
 slpi=
 for proc in /sys/class/remoteproc/remoteproc*; do

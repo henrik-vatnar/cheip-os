@@ -1,0 +1,81 @@
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -3141,17 +3141,42 @@
+ static bool walleye_system_b_rw;
+ module_param(walleye_system_b_rw, bool, 0444);
+ 
+-static bool walleye_system_b_cmd(struct scsi_cmnd *cmd)
++static bool walleye_shared_data_rw;
++module_param(walleye_shared_data_rw, bool, 0444);
++static char walleye_root_slot;
++
++static int __init walleye_parse_slot(char *suffix)
++{
++	if (!strcmp(suffix, "_a") || !strcmp(suffix, "_b"))
++		walleye_root_slot = suffix[1];
++	return 1;
++}
++__setup("androidboot.slot_suffix=", walleye_parse_slot);
++
++/* start and size are in 512-byte sectors; UFS requests are in 4K blocks. */
++static bool walleye_extent(struct gendisk *disk, int index, const char *name,
++			   sector_t start, sector_t size, u64 lba, u32 count)
++{
++	struct block_device *part = xa_load(&disk->part_tbl, index);
++	u64 first = start >> 3, blocks = size >> 3;
++
++	return part && part->bd_meta_info &&
++	       !strcmp(part->bd_meta_info->volname, name) &&
++	       part->bd_start_sect == start && bdev_nr_sectors(part) == size &&
++	       count && lba >= first && lba - first < blocks &&
++	       count <= blocks - (lba - first);
++}
++
++static bool walleye_install_cmd(struct scsi_cmnd *cmd)
+ {
+ 	const unsigned char *cdb = cmd->cmnd;
+ 	struct gendisk *disk = cmd->device->request_queue->disk;
+-	struct block_device *part;
+-	sector_t first, blocks;
++	bool shared = walleye_shared_data_rw && walleye_root_slot;
+ 	u64 lba;
+ 	u32 count;
+ 	bool allowed = false;
+ 
+-	if (!walleye_system_b_rw || cmd->device->lun != 0 ||
++	if ((!shared && !walleye_system_b_rw) || cmd->device->lun != 0 ||
+ 	    cmd->device->sector_size != 4096 || !disk)
+ 		return false;
+ 
+@@ -3173,16 +3198,12 @@
+ 
+ 	/* Check the command sent to the device, including passthrough I/O. */
+ 	rcu_read_lock();
+-	part = xa_load(&disk->part_tbl, 43);
+-	if (part && part->bd_meta_info &&
+-	    !strcmp(part->bd_meta_info->volname, "system_b") &&
+-	    IS_ALIGNED(part->bd_start_sect, 8) &&
+-	    bdev_nr_sectors(part) == 5242880) {
+-		first = part->bd_start_sect >> 3;
+-		blocks = bdev_nr_sectors(part) >> 3;
+-		allowed = lba >= first && lba - first < blocks &&
+-			  count <= blocks - (lba - first);
+-	}
++	if (shared && walleye_root_slot == 'a')
++		allowed = walleye_extent(disk, 22, "system_a", 1356544, 5242880, lba, count);
++	else
++		allowed = walleye_extent(disk, 43, "system_b", 7955840, 5242880, lba, count);
++	if (shared && !allowed)
++		allowed = walleye_extent(disk, 45, "userdata", 13205504, 111468504, lba, count);
+ 	rcu_read_unlock();
+ 	return allowed;
+ }
+@@ -3202,7 +3223,7 @@
+ 	int err = 0;
+ 	struct ufs_hw_queue *hwq = NULL;
+ 
+-	if (!walleye_inventory_cmd(cmd->cmnd) && !walleye_system_b_cmd(cmd)) {
++	if (!walleye_inventory_cmd(cmd->cmnd) && !walleye_install_cmd(cmd)) {
+ 		scsi_set_sense(cmd, 0, DATA_PROTECT, LU_SOFTWARE_WRITE_PROTECTED);
+ 		scsi_done(cmd);
+ 		return 0;

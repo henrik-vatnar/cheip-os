@@ -2,6 +2,7 @@
 ::respawn:/usr/bin/dropbear -F -E -s -j -k -r /etc/dropbear/hostkey -p 22
 ::respawn:/usr/bin/env SEATD_VTBOUND=0 /usr/bin/seatd -g video
 ::respawn:/usr/libexec/walleye/ui
+::respawn:/usr/libexec/walleye/waydroid-manager
 ::once:/usr/libexec/walleye/radio
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/usr/libexec/walleye/shutdown

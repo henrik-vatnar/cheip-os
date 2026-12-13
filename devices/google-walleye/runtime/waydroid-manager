@@ -1,0 +1,25 @@
+#!/bin/sh
+# BusyBox init owns the privileged manager; Cheip owns the user's session.
+set -eu
+cd /
+exec >/run/walleye-waydroid.log 2>&1
+grep -q '^/dev/sda45 /data ext4 rw,' /proc/mounts
+test -e /run/walleye-shared-media-ready
+test -s /etc/waydroid-extra/images/system.img
+test -s /etc/waydroid-extra/images/vendor.img
+export PYTHONDONTWRITEBYTECODE=1
+mountpoint -q /sys/fs/cgroup || mount -t cgroup2 none /sys/fs/cgroup
+for name in fuse llc stp bridge veth; do
+    [ -d "/sys/module/$name" ] || insmod "/usr/lib/walleye/waydroid/$name.ko"
+done
+until [ -S /run/dbus/system_bus_socket ] && [ -c /dev/dri/renderD128 ]; do sleep 1; done
+cfg=/var/lib/waydroid/waydroid.cfg
+if [ ! -f /var/lib/waydroid/.walleye-initialized ]; then
+    waydroid --details-to-stdout init -f
+    grep -Fxq 'arch = arm64' "$cfg"
+    test -s /var/lib/waydroid/lxc/waydroid/config
+    # Use Waydroid's probed Mesa/minigbm properties for this GPU.
+    sed -i '/^persist.waydroid.multi_windows = /d; /^debug.sf.nobootanimation = /d; /^\[properties\]/a persist.waydroid.multi_windows = true\ndebug.sf.nobootanimation = 1' "$cfg"
+    touch /var/lib/waydroid/.walleye-initialized
+fi
+exec waydroid --details-to-stdout container start

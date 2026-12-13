@@ -35,7 +35,8 @@ for end in b00 b01 b02 b03 b04 mdt; do dump "venus.$end" "$hw/firmware/qcom/wall
 for end in b00 b01 b02 b03 b04 b05 b06 b07 mdt; do
     dump "fpctzappfingerprint.$end" "$hw/firmware/fpctzappfingerprint.$end"
 done
-for f in start ui radio modem lease shutdown voice ims audio peripherals usb-network radio-session wifi-session; do
+mkdir -p "$r/data" "$r/etc/waydroid-extra/images" "$r/var/lib/waydroid"
+for f in start ui radio modem lease shutdown voice ims audio peripherals usb-network radio-session wifi-session waydroid-manager shared-media; do
     install -Dm755 "$runtime/$f" "$r/usr/libexec/walleye/$f"
 done
 install -Dm755 "$build/81voltd" "$r/usr/libexec/walleye/81voltd"
@@ -76,6 +77,10 @@ install -Dm755 "$cam/lib/libcamera/ipa/ipa_softisp.so" "$media/ipa/ipa_softisp.s
 install -Dm755 "$cam/libexec/libcamera/softisp_ipa_proxy" "$media/proxy/softisp_ipa_proxy"
 install -Dm644 "$cam/share/libcamera/ipa/softisp/uncalibrated.yaml" "$media/config/softisp/uncalibrated.yaml"
 ops=$r/usr/libexec/cheip
+install -Dm755 "$runtime/waydroid-control" "$ops/waydroid-control"
+for f in fuse llc stp bridge veth; do
+    install -Dm644 "$build/device-modules/$f.ko" "$base/waydroid/$f.ko"
+done
 install -Dm755 "$runtime/cheip-sleep" "$ops/cheip-sleep"
 for f in camera-preview camera-viewfinder; do install -Dm755 "$runtime/$f" "$ops/$f"; done
 install -Dm755 "$build/camera-record" "$ops/camera-record"

@@ -1,0 +1,26 @@
+#!/bin/sh
+# Offline only. Build a fresh filesystem from verified, unpacked ARM64 images.
+set -eu
+home=$(realpath "${1:?configured rootfs home directory}")
+guest=$(realpath "${2:?Waydroid ARM64 image directory}")
+output=$(realpath -m "${3:?new raw userdata image}")
+test ! -e "$output"
+test ! -L "$output"
+test "$(stat -c %u "$home/cheip")" = 1000
+test -s "$guest/system.img" && test -s "$guest/vendor.img"
+tmp=$(mktemp -d "$(dirname "$output")/.cheip-data.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/seed/waydroid-images" "$tmp/seed/waydroid"
+cp -a "$home" "$tmp/seed/home"
+for image in system vendor; do
+    cp "$guest/$image.img" "$tmp/seed/waydroid-images/$image.img"
+done
+truncate -s 57071874048 "$tmp/data.ext4"
+mke2fs -q -F -t ext4 -b 4096 -m 1 -L cheip-data -d "$tmp/seed" "$tmp/data.ext4"
+e2fsck -fn "$tmp/data.ext4"
+for image in system vendor; do
+    debugfs -R "dump waydroid-images/$image.img $tmp/$image.img" "$tmp/data.ext4"
+    cmp "$guest/$image.img" "$tmp/$image.img"
+done
+chown --reference="$(dirname "$output")" "$tmp/data.ext4"
+ln "$tmp/data.ext4" "$output"
