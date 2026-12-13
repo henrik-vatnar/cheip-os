@@ -78,7 +78,7 @@ with identical machine code. Expected SHA-256:
 | File | SHA-256 |
 |---|---|
 | `/out/.config` | `46e5e9443454b9b8bacffe60f351cff291d065cd8dcd9e412d047c3d0cd6028a` |
-| `/out/arch/arm64/boot/Image.gz` | `e5e35cf426e2830a732b152e0eeef4d3f90b75543d209153cf83e1f80ba76b87` |
+| `/out/arch/arm64/boot/Image.gz` | `10c3729f15d66bc9a7776248140285d3296a55314f67c945a4388e3992251353` |
 | `/out/board.dtb` | `aa92c1499b674a696d9a95ca85bf6f10dac5cd3f494641305b4395e03adfc1c8` |
 
 Patches 0011–0012 handle the Visual Core's intentional PCIe link drop for
@@ -86,6 +86,10 @@ system suspend and restore the host's MSI receiver before firmware reprobe.
 Patch 0013 admits writes to the active system partition and `userdata` only
 when the new boot image opts in. Partition labels, starts and lengths must
 match the measured walleye layout. The inactive system and GPT remain guarded.
+Patch 0014 resets the Adreno command processor on runtime resume and
+resamples its devfreq busy counter. On walleye, resuming the GPU with
+its SMMU still active could reset the phone even with Waydroid stopped.
+The fix keeps GPU runtime power management enabled.
 
 The appended DTB is **unmerged**. Its base and stubs preserve the paths and
 symbols expected by the reference LineageOS `22.2-20261127` DTBO. Do not

@@ -15,7 +15,9 @@ guard=ufshcd_core.walleye_system_b_rw=1
 case "$kernel_sha" in
     116084797c36e244ca475d65e6a10dcf99a4a4e576973b711c2c8cd48cb4206b) ;; # installed kernel
     faf7d988382a42be1cec27ed4193fd24fb74524f05f6e9f21d8de3ed68ec2aa8) ;; # PCIe suspend/resume
-    e5e35cf426e2830a732b152e0eeef4d3f90b75543d209153cf83e1f80ba76b87) guard=ufshcd_core.walleye_shared_data_rw=1 ;;
+    e5e35cf426e2830a732b152e0eeef4d3f90b75543d209153cf83e1f80ba76b87|\
+    10c3729f15d66bc9a7776248140285d3296a55314f67c945a4388e3992251353)
+        guard=ufshcd_core.walleye_shared_data_rw=1 ;;
     *) echo 'Unexpected walleye kernel' >&2; exit 1 ;;
 esac
 cat "$1" "$2" > "$tmp/kernel-dtb"

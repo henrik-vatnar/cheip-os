@@ -1,0 +1,100 @@
+From 759a2ae2477096c196f5b249065af24b6354b521 Mon Sep 17 00:00:00 2001
+From: Fabricio Akio <fabricioakio@gmail.com>
+Date: Mon, 19 Oct 2026 23:05:08 -0300
+Subject: [PATCH] drm/msm/a5xx: Reset the GPU when resuming it
+
+On SDM630, SDM660 and MSM8998 the GPU's GX power domain belongs to its
+SMMU, not to the GPU, so GX switches off only once the SMMU suspends as
+well. A GPU resumed with GX still on keeps its state, and the CP keeps
+its ringbuffer read pointer. a5xx_hw_init() then rewinds the ringbuffer
+and writes CP_ME_INIT at its start, while the CP goes on from its old
+position, executes stale ringbuffer contents and hangs:
+
+  timeout waiting to drain ringbuffer 0 rptr/wptr = 23/C
+
+Soft reset the GPU in a5xx_pm_resume() once it is powered, so that
+every resume starts from the reset state. The downstream driver resets
+only when it finds the GPU's power left on; resetting a GPU that was
+powered off changes nothing, and on A508 the reset takes about 2 us of
+a resume of about 1.5 ms, so do it every time.
+
+The reset also clears the busy counter, which msm_gpu_pm_resume() has
+just sampled as devfreq's baseline. Take the baseline again after the
+reset, or the next devfreq poll subtracts the old count from the new
+one, wraps, and sets the GPU to its top frequency.
+
+Signed-off-by: Fabricio Akio <fabricioakio@gmail.com>
+Reviewed-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Tested-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+---
+ drivers/gpu/drm/msm/adreno/a5xx_gpu.c | 15 +++++++++++++++
+ drivers/gpu/drm/msm/msm_gpu.h         |  1 +
+ drivers/gpu/drm/msm/msm_gpu_devfreq.c | 17 +++++++++++++++++
+ 3 files changed, 33 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a5xx_gpu.c b/drivers/gpu/drm/msm/adreno/a5xx_gpu.c
+index 4af6501ef..a9d4d8673 100644
+--- a/drivers/gpu/drm/msm/adreno/a5xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a5xx_gpu.c
+@@ -1367,6 +1367,21 @@ static int a5xx_pm_resume(struct msm_gpu *gpu)
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * The GX power domain is not necessarily switched off while we are
++	 * suspended: on SDM630, SDM660 and MSM8998 it follows the GPU's SMMU
++	 * rather than the GPU. If it stayed on, the CP still holds its old
++	 * ringbuffer read pointer and would execute stale ringbuffer contents
++	 * once hw_init restarts it. Soft reset the GPU so that it always
++	 * resumes from its reset state.
++	 */
++	gpu_write(gpu, REG_A5XX_RBBM_SW_RESET_CMD, 1);
++	gpu_read(gpu, REG_A5XX_RBBM_SW_RESET_CMD);
++	gpu_write(gpu, REG_A5XX_RBBM_SW_RESET_CMD, 0);
++
++	/* The reset cleared the busy counter devfreq has just sampled */
++	msm_devfreq_resample_busy(gpu);
++
+ 	/* Adreno 505, 506, 508, 509, 510, 512 needs manual RBBM sus/res control */
+ 	if (!(adreno_is_a530(adreno_gpu) || adreno_is_a540(adreno_gpu))) {
+ 		/* Halt the sp_input_clk at HM level */
+diff --git a/drivers/gpu/drm/msm/msm_gpu.h b/drivers/gpu/drm/msm/msm_gpu.h
+index bc5b31eb1..3200b106d 100644
+--- a/drivers/gpu/drm/msm/msm_gpu.h
++++ b/drivers/gpu/drm/msm/msm_gpu.h
+@@ -731,6 +731,7 @@ static inline struct msm_context *msm_context_get(
+ void msm_devfreq_init(struct msm_gpu *gpu);
+ void msm_devfreq_cleanup(struct msm_gpu *gpu);
+ void msm_devfreq_resume(struct msm_gpu *gpu);
++void msm_devfreq_resample_busy(struct msm_gpu *gpu);
+ void msm_devfreq_suspend(struct msm_gpu *gpu);
+ void msm_devfreq_boost(struct msm_gpu *gpu, unsigned factor);
+ void msm_devfreq_active(struct msm_gpu *gpu);
+diff --git a/drivers/gpu/drm/msm/msm_gpu_devfreq.c b/drivers/gpu/drm/msm/msm_gpu_devfreq.c
+index f3c664b20..77e4e5607 100644
+--- a/drivers/gpu/drm/msm/msm_gpu_devfreq.c
++++ b/drivers/gpu/drm/msm/msm_gpu_devfreq.c
+@@ -242,6 +242,23 @@ void msm_devfreq_resume(struct msm_gpu *gpu)
+ 	devfreq_resume_device(df->devfreq);
+ }
+ 
++/*
++ * Take a new busy cycles baseline, for a GPU that resets its busy counter
++ * after msm_devfreq_resume() has sampled it.
++ */
++void msm_devfreq_resample_busy(struct msm_gpu *gpu)
++{
++	struct msm_gpu_devfreq *df = &gpu->devfreq;
++	unsigned long sample_rate;
++
++	if (!has_devfreq(gpu))
++		return;
++
++	mutex_lock(&df->lock);
++	df->busy_cycles = gpu->funcs->gpu_busy(gpu, &sample_rate);
++	mutex_unlock(&df->lock);
++}
++
+ void msm_devfreq_suspend(struct msm_gpu *gpu)
+ {
+ 	struct msm_gpu_devfreq *df = &gpu->devfreq;
