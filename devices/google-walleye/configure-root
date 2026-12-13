@@ -19,6 +19,8 @@ chroot "$r" /bin/sh -eu -c '
         adduser -D -u 1000 -s /bin/sh cheip
     fi
     test "$(id -u cheip)" = 1000
+    if ! grep -q "^android-media:x:1023:" /etc/group; then addgroup -g 1023 android-media; fi
+    addgroup cheip android-media
     for g in wheel video audio input tty render dialout; do addgroup cheip "$g"; done
     if ! id messagebus >/dev/null 2>&1; then
         grep -q "^messagebus:" /etc/group || addgroup -S messagebus

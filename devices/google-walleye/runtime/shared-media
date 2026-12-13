@@ -14,15 +14,29 @@ done
 directory "$guest/media" 1023 1023 770
 directory "$guest/media/0" 1023 1023 770
 for pair in Download:Downloads Pictures:Pictures Music:Music Documents:Documents; do
-    src=$home/${pair#*:}
-    dst=$guest/media/0/${pair%:*}
-    directory "$src" cheip 1023 2775
-    directory "$dst" 1023 1023 775
-    if ! mountpoint -q "$dst"; then
-        cp -an "$dst/." "$src/"
-        chgrp 1023 "$src"
-        chmod 2775 "$src"
-        mount --bind "$src" "$dst"
+    local_dir=$home/${pair#*:}
+    media=$guest/media/0/${pair%:*}
+    directory "$media" 1023 1023 2775
+    directory "$local_dir" cheip 1023 2775
+    mountpoint -q "$local_dir" && continue
+    # Android's FUSE passthrough bind of /data/media does not include its
+    # submounts. Keep the actual files under media/0 and bind out to Cheip.
+    if [ -n "$(ls -A "$local_dir")" ]; then
+        if [ -z "$(ls -A "$media")" ]; then
+            rmdir "$media"
+            mv "$local_dir" "$media"
+        else
+            # Merge without replacing Android files. Retain originals if
+            # both trees were populated before the first shared boot.
+            saved=$local_dir.before-waydroid
+            test ! -e "$saved" && test ! -L "$saved"
+            cp -an "$local_dir/." "$media/"
+            mv "$local_dir" "$saved"
+        fi
+        directory "$local_dir" cheip 1023 2775
     fi
+    chgrp 1023 "$media"
+    chmod 2775 "$media"
+    mount --bind "$media" "$local_dir"
 done
 touch /run/walleye-shared-media-ready

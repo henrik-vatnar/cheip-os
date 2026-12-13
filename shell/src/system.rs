@@ -1726,6 +1726,10 @@ pub fn install_apk(path: &Path) -> Result<(), String> {
     if !waydroid_installed() {
         return Err("The Android layer (Waydroid) is not installed on this build.".into());
     }
+    // A first boot can outlast the display timeout. Keep the container
+    // running until installation and launcher registration have finished.
+    #[cfg(feature = "native")]
+    let _awake = crate::ctl_wl::AndroidWork::begin();
     #[cfg(feature = "native")]
     {
         if !crate::ctl_wl::android_ready() {
